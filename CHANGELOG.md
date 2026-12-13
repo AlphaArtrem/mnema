@@ -8,6 +8,7 @@ First public release.
 
 ### Added
 
+- Claude Code harness doctor (`mnema doctor --harness claude [--json]`, `lib/memory/harness-doctor.mjs`): runs seven read-only checks across user-level Claude hooks and configured hook script targets, `autoMemoryEnabled`/`autoDreamEnabled` flags, `autoCompactWindow` configuration, global upkeep scheduler and registered project freshness, pending `claude-auto` notes, global `~/.claude/` file leaks, and recent `hook.log` / transcript `hook_non_blocking_error` entries while honoring `MNEMA_STORE_DIR`, `MNEMA_CLI_NAME`, and off-limits path exclusions.
 - Claude Code auto-memory importer (`mnema import claude-auto [--claude-dir <dir>] [--dry-run] [--json]`): decodes Claude project slugs via session JSONL `cwd` or filesystem walk, resolves linked worktrees to their main git checkout, redacts secrets, splits long notes into candidate records tagged `claude-auto-memory` and `imported`, deduplicates via a SHA-256 content-hash ledger, and archives each migrated `memory/` directory to `memory.migrated-to-aw-<YYYY-MM-DD>` only after a clean write.
 - Antigravity CLI (`agy`) as an AI reviewer, next to Claude Code and Codex. It runs headless (`agy -p --output-format json --mode plan`) in a throwaway folder. It is used only when picked (`--ai agy-cli`), because its tools cannot be switched off.
 - LM Studio and Ollama as AI reviewers through their OpenAI-compatible endpoints, picked after the coding-agent CLIs.

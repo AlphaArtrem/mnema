@@ -9,9 +9,10 @@ sidebar_position: 9
 Start with these three commands from the project root. None of them calls an AI or changes accepted memory:
 
 ```bash
-mnema doctor          # repairs crash leftovers, then reports conflicts, stale records, quarantine
-mnema hooks status    # which hooks are installed and whether the CLI path they call exists
-mnema ai status       # which AI reviewer and embeddings provider this machine resolves to
+mnema doctor                    # repairs crash leftovers, then reports conflicts, stale records, quarantine
+mnema doctor --harness claude   # checks user-level Claude Code hooks, settings, scheduler, notes, and logs
+mnema hooks status              # which hooks are installed and whether the CLI path they call exists
+mnema ai status                 # which AI reviewer and embeddings provider this machine resolves to
 ```
 
 Hook and background-run problems are logged, one line each, to `.mnema/cache/hook.log`.
@@ -157,6 +158,18 @@ The SQLite search cache is optional. Without the `sqlite3` command, `mnema index
 ### The nightly job does not run
 
 `mnema schedule status` shows the installed global entry, the CLI it calls, the projects registered in `~/.mnema/projects.json`, and the last run from `.mnema/cache/upkeep-last.json`. Each scheduled run also appends its start, output, and exit status to `~/.mnema/schedule/upkeep.log`; `upkeep skipped: node not found` there means neither the recorded node nor a `node` on the job's PATH exists (reinstall with `mnema schedule install` from a shell where `node` works). The job exits quietly when the CLI is gone and skips projects whose store is empty. A laptop that was off catches up at the next session start when `upkeep.catch_up_hours` is set (`36` by default). The real scheduler run has not been verified on a machine yet (see [Current Limitations](./index.md#current-limitations)); if it never runs, `mnema upkeep` by hand does the same work.
+
+### `mnema doctor --harness claude` reports setup issues
+
+Run `mnema doctor --harness claude --json` to inspect the full per-check details (none of the checks call an AI, modify files, or print note/prompt contents):
+
+- `hooks`: run `mnema hooks install --user --hooks claude` if any of the 7 user hooks or the CLI binary are missing, or fix any broken script paths referenced in `~/.claude/settings.json`.
+- `auto_memory`: set `"autoMemoryEnabled": false` and `"autoDreamEnabled": false` in `~/.claude/settings.json`.
+- `auto_compact_window`: configure a positive `autoCompactWindow` under `modelSettings.<model>.autoCompactWindow` (or `CLAUDE_CODE_AUTO_COMPACT_WINDOW`).
+- `scheduler`: run `mnema schedule install` if the global job is missing or not loaded; run `mnema upkeep` in any registered project whose upkeep is overdue.
+- `unmigrated_notes`: run `mnema import claude-auto` to migrate remaining Claude auto-memory notes into project memory.
+- `global_files`: move project-specific instructions or paths out of `~/.claude/CLAUDE.md`, `agents/`, and `rules/` into project memory or symlinked `~/.agents/` files.
+- `hook_errors`: inspect `<store>/cache/hook.log` or the named session file for recent hook failures.
 
 ### The guard blocks something you need to do
 
