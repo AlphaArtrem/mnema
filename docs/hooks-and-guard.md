@@ -82,6 +82,8 @@ mnema hooks uninstall --targets claude,git
 MNEMA_BIN is not set; harness hooks use `mnema` on PATH, then ~/.agents/bin/mnema, then the fallback; git hooks use the path baked in at install time.
 ```
 
+When project hooks are not installed for Claude Code, Codex, Cursor, or Antigravity, `mnema hooks status` also checks your user-level hook config and reports it as `installed (user-level)` with the resolved CLI path.
+
 Each target, and what it runs through the single entrypoint `mnema hook <event>`:
 
 | Target | Writes | Events |

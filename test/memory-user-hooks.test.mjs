@@ -9,7 +9,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
-import { applyHooks, applyUserHooks, SHIM_PATH } from '../lib/memory/hook-install.mjs';
+import {
+  antigravityUserSettingsPath, applyHooks, applyUserHooks, codexUserSettingsPath, cursorUserSettingsPath,
+  hookStatus, renderHookStatus, SHIM_PATH, userSettingsPath,
+} from '../lib/memory/hook-install.mjs';
 
 const execFile = promisify(execFileCallback);
 const cliPath = fromRepoRoot('bin', 'mnema.mjs');
@@ -154,4 +157,116 @@ test('init writes the shim and both .gitignore files, idempotently', async () =>
   await initMemoryProject(root);
   assert.equal(await readFile(shim, 'utf8'), shimText);
   assert.equal(await readFile(join(root, '.mnema', 'bin', '.gitignore'), 'utf8'), '*\n');
+});
+
+test('userSettingsPath helpers honour explicit home over env.HOME and env.MNEMA_HOME without leaking real HOME', () => {
+  const env = { HOME: '/env-home', USERPROFILE: '/env-profile', MNEMA_HOME: '/mnema-home' };
+  const home = '/custom-home';
+  assert.equal(userSettingsPath(env, home), join(home, '.claude', 'settings.json'));
+  assert.equal(codexUserSettingsPath(env, home), join(home, '.codex', 'hooks.json'));
+  assert.equal(cursorUserSettingsPath(env, home), join(home, '.cursor', 'hooks.json'));
+  assert.equal(antigravityUserSettingsPath({ HOME: '/env-home', MNEMA_HOME: '/mnema-home' }), join('/mnema-home', '.gemini', 'config', 'hooks.json'));
+  assert.equal(antigravityUserSettingsPath(env, home), join(home, '.gemini', 'config', 'hooks.json'));
+});
+
+test('hookStatus and renderHookStatus report user-level hooks for claude, codex, cursor, and antigravity while keeping installed project-scoped', async () => {
+  const dir = await tmp();
+  const home = join(dir, 'home');
+  const project = join(dir, 'project');
+  await mkdir(home, { recursive: true });
+  await mkdir(project, { recursive: true });
+  const env = { HOME: home, USERPROFILE: home, PATH: '' };
+  const fakeBin = join(dir, 'fake-mnema.mjs');
+  await writeFile(fakeBin, '#!/usr/bin/env node\n');
+
+  for (const target of ['claude', 'codex', 'cursor', 'antigravity']) {
+    const res = await applyUserHooks({ target, bin: fakeBin, env, home });
+    assert.equal(res.changes[0].result, 'created', `${target} user hook created`);
+  }
+
+  const status = await hookStatus(project, { env, home });
+  for (const [target, expectedPath] of [
+    ['claude', userSettingsPath(env, home)],
+    ['codex', codexUserSettingsPath(env, home)],
+    ['cursor', cursorUserSettingsPath(env, home)],
+    ['antigravity', antigravityUserSettingsPath(env, home)],
+  ]) {
+    const entry = status.targets.find((item) => item.target === target);
+    assert.ok(entry, `${target} present`);
+    assert.equal(entry.installed, false, `${target} project installed stays false`);
+    assert.equal(entry.user_installed, true, `${target} user_installed is true`);
+    assert.equal(entry.user_path, expectedPath);
+    assert.ok(entry.user_events.length > 0);
+    assert.deepEqual(entry.user_missing, []);
+    assert.equal(entry.user_bin, fakeBin);
+    assert.equal(entry.user_bin_exists, true);
+    assert.equal(entry.scope, 'user');
+  }
+
+  const rendered = renderHookStatus(status);
+  assert.match(rendered, new RegExp(`- claude: \`${userSettingsPath(env, home).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\` installed \\(user-level\\); CLI ${fakeBin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(rendered, /- codex: `.*` installed \(user-level\); CLI /);
+  assert.match(rendered, /- cursor: `.*` installed \(user-level\); CLI /);
+  assert.match(rendered, /- antigravity: `.*` installed \(user-level\); CLI /);
+
+  // Project-level install keeps scope='project' and renders project path.
+  await applyHooks(project, { targets: ['codex'], bin: fakeBin, userSettings: userSettingsPath(env, home) });
+  const mixed = await hookStatus(project, { env, home });
+  const codexEntry = mixed.targets.find((item) => item.target === 'codex');
+  assert.equal(codexEntry.installed, true);
+  assert.equal(codexEntry.user_installed, true);
+  assert.equal(codexEntry.scope, 'project');
+  assert.match(renderHookStatus(mixed), /- codex: `\.codex\/hooks\.json` installed; CLI /);
+
+  // userOnly skips project files even if root contains .codex/hooks.json.
+  const userOnly = await hookStatus(project, { env, home, userOnly: true });
+  const codexUserOnly = userOnly.targets.find((item) => item.target === 'codex');
+  assert.equal(codexUserOnly.installed, false);
+  assert.equal(codexUserOnly.user_installed, true);
+  assert.equal(codexUserOnly.scope, 'user');
+});
+
+test('hookStatus and renderHookStatus handle partial user hooks, invalid JSON user settings, and missing user CLI binary', async () => {
+  const dir = await tmp();
+  const home = join(dir, 'home');
+  const project = join(dir, 'project');
+  await mkdir(home, { recursive: true });
+  await mkdir(project, { recursive: true });
+  const env = { HOME: home, USERPROFILE: home, PATH: '' };
+  const missingBin = join(dir, 'missing-mnema.mjs');
+
+  // Missing CLI binary for user-level codex hooks.
+  await applyUserHooks({ target: 'codex', bin: missingBin, env, home });
+  // Partial user-level cursor hooks (drop stop event).
+  const presentBin = join(dir, 'present-mnema.mjs');
+  await writeFile(presentBin, '#!/usr/bin/env node\n');
+  await applyUserHooks({ target: 'cursor', bin: presentBin, env, home });
+  const cursorPath = cursorUserSettingsPath(env, home);
+  const cursorJson = await readJson(cursorPath);
+  delete cursorJson.hooks.stop;
+  await writeFile(cursorPath, JSON.stringify(cursorJson, null, 2));
+  // Invalid JSON in user-level claude settings.
+  const claudePath = userSettingsPath(env, home);
+  await mkdir(join(home, '.claude'), { recursive: true });
+  await writeFile(claudePath, '{ nope');
+
+  const status = await hookStatus(project, { env, home });
+  const codexEntry = status.targets.find((item) => item.target === 'codex');
+  assert.equal(codexEntry.user_installed, true);
+  assert.equal(codexEntry.user_bin, missingBin);
+  assert.equal(codexEntry.user_bin_exists, false);
+
+  const cursorEntry = status.targets.find((item) => item.target === 'cursor');
+  assert.equal(cursorEntry.user_installed, false);
+  assert.deepEqual(cursorEntry.user_missing, ['stop']);
+  assert.equal(cursorEntry.scope, null);
+
+  const claudeEntry = status.targets.find((item) => item.target === 'claude');
+  assert.equal(claudeEntry.user_installed, false);
+  assert.match(claudeEntry.user_detail, /invalid JSON/);
+
+  const rendered = renderHookStatus(status);
+  assert.match(rendered, /- codex: `.*` installed \(user-level\); CLI .*missing-mnema\.mjs \(MISSING: hooks do nothing until MNEMA_BIN or a reinstall fixes it\)/);
+  assert.match(rendered, /- cursor: `.*` partly installed \(user-level; missing stop\); CLI /);
+  assert.match(rendered, /- claude: `\.claude\/settings\.json` not installed; user-level: invalid JSON/);
 });

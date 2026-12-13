@@ -58,3 +58,5 @@ First public release.
 - MCP entries for a development checkout use the stable `node` link on PATH (for example `/opt/homebrew/bin/node`) when it is the same binary, so a Homebrew Node upgrade no longer breaks them.
 - `mnema ai status --help` and the docs list the current reviewer and embeddings order.
 - The concurrency test uses the offline embedder for its auto-review step and accepts a candidate that auto-review already merged, so it no longer depends on which local model servers the machine runs or on worker timing.
+- `mnema hooks status` and `mnema setup --status` (plus the interactive app picker) now detect user-level hooks for Claude Code, Codex, Cursor, and Antigravity, reporting `installed (user-level)` and `connected (user-level)` when no project-level hooks or project MCP entry are present while keeping project-level `installed` and uninstall planning unchanged.
+- `mnema ai status` no longer prints the false warning `(no auto_review section: hooks do not trigger auto-review)` when `policy.yaml` omits `auto_review`; it now reports `(using defaults; no auto_review section)`.

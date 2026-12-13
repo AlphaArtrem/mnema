@@ -361,7 +361,7 @@ Guided setup finds your AI apps, shows what is connected now, and lets you chang
 - At a terminal it asks questions: create project memory, which apps, lifecycle hooks, MCP server, git hooks and merge driver, nightly upkeep, the AI reviewer, and embeddings. It shows the plan and asks "Apply?" before writing. Removing an app that was connected needs that confirmation; only Mnema's own entries are removed.
 - `--yes` accepts what it found (or keeps what is connected). `--apps claude-code,cursor` names apps directly. App names: `claude-code`, `claude-desktop`, `codex`, `chatgpt-desktop`, `gemini-cli`, `antigravity`, `cursor`, `vscode`, `generic` (prints a config to copy).
 - `--scope user` puts hooks in your user-level files instead of the project; MCP entries follow `--mcp-scope user|project` (default user) and `--mcp` adds MCP for apps that have hooks. `--no-hooks`, `--no-mcp`, `--no-git` skip a part. `--schedule` turns on nightly upkeep. `--ai` and `--embeddings` set the provider in your user settings.
-- `--status` only reports (nothing is written). `--dry-run` shows the plan without writing. `--json` prints the full result as JSON; the text report shows one line per step, and `--verbose` lists every file touched. `--interactive` asks the questions even when input is piped.
+- `--status` only reports (nothing is written) and labels apps covered only by user-level hooks as `connected (user-level)`. `--dry-run` shows the plan without writing. `--json` prints the full result as JSON; the text report shows one line per step, and `--verbose` lists every file touched. `--interactive` asks the questions even when input is piped.
 - Desktop apps (Claude Desktop, Antigravity) have one entry for every project. If it points at another project, `--yes` keeps it and says so; name the app with `--apps` (or pick it in the wizard) to repoint it. Entries in user-level command-line files (`~/.codex/config.toml`, `~/.gemini/settings.json`) have no `--root`; on Windows the entry runs `node.exe` with the script directly (no shell).
 - A step that is skipped because of a problem (an invalid config file, a hand-written entry mnema will not overwrite, a failed schedule) is shown with its reason and makes `mnema setup` exit with 1. If project memory cannot be created, nothing else is installed. `--interactive` cannot be combined with `--json` (exit 2); when stdout is not a terminal the prompts go to stderr.
 - `mnema setup <targets>` works as before. With no arguments and no terminal it installs `claude` and `git` and prints a hint about `--yes`.
@@ -411,6 +411,8 @@ mnema hooks install|uninstall [--targets <claude,codex,git,pre-commit>] [--dry-r
 mnema hooks install|uninstall --user [--settings <path>]   (gated Claude hooks for every project; default ~/.claude/settings.json)
 mnema hooks status [--root <dir>] [--json]
                merges hooks into .claude/settings.json or .codex/hooks.json, keeping user hooks;
+               status also checks user-level hook configs (claude, codex, cursor, antigravity) and
+               reports them as installed (user-level) when no project hooks exist;
                git hooks honour core.hooksPath and chain an existing hook
 ```
 
