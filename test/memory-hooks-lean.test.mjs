@@ -170,7 +170,7 @@ async function inboxCount(root) {
 }
 
 test('Stop parses only the transcript lines added since its last run and keeps recurrence across runs', async () => {
-  const root = await project();
+  const root = await project({ policy: { auto_review: { ...defaultPolicy().auto_review, trigger: [] } } });
   const path = join(root, 'transcript.jsonl');
   await writeFile(path, `${[claudeLine('user', 'Fix the build.'), ...failingBuild('t1'), bashCall('t2', 'npm test'), toolResult('t2', 'ok')].join('\n')}\n`);
   assert.equal(runHook('stop', stopInput(root, path), { root }).code, 0);
@@ -194,7 +194,7 @@ test('Stop parses only the transcript lines added since its last run and keeps r
 });
 
 test('Stop re-reads the transcript when it shrank or a partial last line is pending', async () => {
-  const root = await project();
+  const root = await project({ policy: { auto_review: { ...defaultPolicy().auto_review, trigger: [] } } });
   const path = join(root, 'transcript.jsonl');
   await writeFile(path, `${failingBuild('t1').join('\n')}\n${bashCall('t9', 'npm run lint').slice(0, 20)}`);
   runHook('stop', stopInput(root, path), { root });
@@ -344,7 +344,7 @@ test('a command over 1 MiB is kept whole, so a command anywhere in it is still g
 });
 
 test('a turn larger than the tail window keeps the session\'s earlier edited files and failures', async () => {
-  const root = await project();
+  const root = await project({ policy: { auto_review: { ...defaultPolicy().auto_review, trigger: [] } } });
   const path = join(root, 'transcript.jsonl');
   const edit = [claudeLine('assistant', [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: join(root, 'src', 'early.js') } }]), toolResult('e1', 'The file has been updated.')];
   await writeFile(path, `${[...edit, ...failingBuild('t1')].join('\n')}\n`);
