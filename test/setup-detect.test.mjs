@@ -91,6 +91,25 @@ test('Cursor is detected under its newer macOS app name, Grok Build.app', async 
   assert.equal(apps.cursor.detected, true);
 });
 
+test('Cursor CLI is detected via cursor-agent and grok-build fallback names', { skip: process.platform === 'win32' && 'needs POSIX exec bits and a ":" PATH' }, async (t) => {
+  const s1 = await sandbox(t);
+  const cursorAgent = await fakeBinary(s1.bin, 'cursor-agent');
+  const res1 = await detectEnvironment(base(s1));
+  assert.deepEqual(res1.apps.cursor.cli, { found: true, path: cursorAgent });
+  assert.equal(res1.apps.cursor.detected, true);
+
+  const s2 = await sandbox(t);
+  const grokBuild = await fakeBinary(s2.bin, 'grok-build');
+  const res2 = await detectEnvironment(base(s2));
+  assert.deepEqual(res2.apps.cursor.cli, { found: true, path: grokBuild });
+  assert.equal(res2.apps.cursor.detected, true);
+
+  // When both cursor and grok-build exist, cursor is preferred first.
+  const cursorBin = await fakeBinary(s2.bin, 'cursor');
+  const res3 = await detectEnvironment(base(s2));
+  assert.deepEqual(res3.apps.cursor.cli, { found: true, path: cursorBin });
+});
+
 test('Codex.app and Antigravity.app count as desktop installs', async (t) => {
   const s = await sandbox(t);
   await mkdir(join(s.apps, 'Codex.app'));

@@ -60,7 +60,10 @@ test('mnema setup cursor installs hooks and the alwaysApply rule, and adds MCP o
   assert.ok(Array.isArray(res.changes));
   const hooks = JSON.parse(await readFile(join(root, '.cursor', 'hooks.json'), 'utf8'));
   assert.ok(hooks.hooks.sessionStart);
-  assert.ok(hooks.hooks.beforeShellExecution);
+  assert.ok(hooks.hooks.beforeSubmitPrompt);
+  assert.ok(hooks.hooks.preToolUse);
+  assert.equal(hooks.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|Read|Grep');
+  assert.equal(hooks.hooks.beforeShellExecution, undefined);
   assert.ok(hooks.hooks.preCompact);
   assert.ok(hooks.hooks.stop);
 

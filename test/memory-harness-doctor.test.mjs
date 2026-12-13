@@ -12,6 +12,7 @@ import {
   runAntigravityDoctor,
   runClaudeDoctor,
   runCodexDoctor,
+  runCursorDoctor,
   runHarnessDoctor,
 } from '../lib/memory/harness-doctor.mjs';
 import { applyUserHooks, hookCommand } from '../lib/memory/hook-install.mjs';
@@ -173,8 +174,8 @@ async function createHealthyFixture(base, { now = new Date('2026-12-13T12:00:00Z
   };
 }
 
-test('SUPPORTED_HARNESSES lists claude, codex, antigravity and runHarnessDoctor rejects unknown harness', async () => {
-  assert.deepEqual(SUPPORTED_HARNESSES, ['claude', 'codex', 'antigravity']);
+test('SUPPORTED_HARNESSES lists claude, codex, cursor, antigravity and runHarnessDoctor rejects unknown harness', async () => {
+  assert.deepEqual(SUPPORTED_HARNESSES, ['claude', 'codex', 'cursor', 'antigravity']);
   await assert.rejects(
     () => runHarnessDoctor({ harness: 'unknown-harness' }),
     /unsupported harness/i,
@@ -1394,4 +1395,167 @@ test('Codex and Antigravity doctors isolate MNEMA_HOME !== HOME, preserve custom
     scheduleStatusFn: async () => ({ ok: true, installed: false, schedulers: [], projects: [] }),
   });
   assert.ok(awNameReport.issues.some((item) => item.message.includes('aw-memory schedule install')));
+});
+
+async function createCursorFixture(base, { now = new Date('2026-12-13T12:00:00Z'), storeDir = '.mnema', cliName = 'mnema', withRtk = false } = {}) {
+  const home = join(base, 'home');
+  const cursorDir = join(home, '.cursor');
+  const sharedAgents = join(home, '.agents');
+  const sharedSkills = join(sharedAgents, 'skills');
+  const sharedRefs = join(sharedAgents, 'references');
+  const projectRoot = join(base, 'repo');
+  const binScript = join(base, 'bin', 'mnema.mjs');
+  const rtkBinDir = join(base, 'rtk-bin');
+  const rtkBin = join(rtkBinDir, process.platform === 'win32' ? 'rtk.exe' : 'rtk');
+
+  await mkdir(cursorDir, { recursive: true });
+  await mkdir(sharedSkills, { recursive: true });
+  await mkdir(sharedRefs, { recursive: true });
+  await mkdir(dirname(binScript), { recursive: true });
+  await writeFile(binScript, '#!/usr/bin/env node\n', 'utf8');
+
+  if (withRtk) {
+    await mkdir(rtkBinDir, { recursive: true });
+    await writeFile(rtkBin, '#!/bin/sh\nexit 0\n', 'utf8');
+    if (process.platform !== 'win32') await chmod(rtkBin, 0o755);
+  }
+
+  await createMemoryStore(projectRoot, {
+    storeDir,
+    upkeepLast: {
+      schema: 'mnema.upkeep-run.v1',
+      finished_at: new Date(now.getTime() - 2 * 3_600_000).toISOString(),
+      status: 'ok',
+    },
+    hookLog: `${new Date(now.getTime() - 3_600_000).toISOString()} session-start info ok\n`,
+  });
+
+  const settingsPath = join(cursorDir, 'hooks.json');
+  await applyUserHooks({ action: 'install', target: 'cursor', settingsPath, bin: binScript, env: process.env, home });
+  if (withRtk) {
+    const parsed = JSON.parse(await readFile(settingsPath, 'utf8'));
+    parsed.hooks.preToolUse.push({
+      matcher: 'Shell',
+      command: `"${rtkBin}" hook cursor`,
+      timeout: 5,
+    });
+    await writeFile(settingsPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+  }
+
+  await symlink(sharedSkills, join(cursorDir, 'skills'));
+  await symlink(sharedRefs, join(cursorDir, 'references'));
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    MNEMA_DISCOVERY: 'off',
+    PATH: withRtk ? `${rtkBinDir}:${process.env.PATH ?? ''}` : '/usr/bin:/bin',
+    ...(storeDir === '.aw/memory' ? { MNEMA_STORE_DIR: '.aw/memory' } : {}),
+    ...(cliName !== 'mnema' ? { MNEMA_CLI_NAME: cliName } : {}),
+  };
+
+  const scheduleStatusFn = async () => ({
+    ok: true,
+    installed: true,
+    bin: binScript,
+    bin_exists: true,
+    schedulers: [{ scheduler: 'launchd', installed: true, loaded: true }],
+    projects: [{ root: projectRoot, registered_at: new Date(now.getTime() - 48 * 3_600_000).toISOString() }],
+  });
+
+  return { home, cursorDir, settingsPath, projectRoot, binScript, rtkBin, env, now, scheduleStatusFn };
+}
+
+test('runCursorDoctor passes on healthy standalone and aw-memory fixtures (with and without rtk)', async (t) => {
+  for (const cfg of [
+    { storeDir: '.mnema', cliName: 'mnema', withRtk: false },
+    { storeDir: '.aw/memory', cliName: 'aw-memory', withRtk: true },
+  ]) {
+    const base = await tempDir('mnema-doctor-cursor-ok-');
+    t.after(() => rm(base, { recursive: true, force: true }));
+    const cur = await createCursorFixture(base, cfg);
+    const report = await runHarnessDoctor({
+      harness: 'cursor',
+      root: cur.projectRoot,
+      env: cur.env,
+      home: cur.home,
+      now: cur.now,
+      scheduleStatusFn: cur.scheduleStatusFn,
+    });
+    assert.equal(report.harness, 'cursor');
+    assert.equal(report.healthy, true, JSON.stringify(report.issues));
+    assert.deepEqual(Object.keys(report.checks), ['hooks', 'rtk', 'scheduler', 'global_files', 'hook_errors']);
+    assert.equal(report.summary.total, 5);
+    assert.equal(report.summary.passed, 5);
+    assert.equal(report.checks.rtk.rtk_available, cfg.withRtk);
+    assert.equal(report.checks.global_files.cursor_dir, cur.cursorDir);
+    const text = renderHarnessDoctorText(report);
+    assert.match(text, /Harness doctor \(cursor\): healthy \(5\/5 checks passed\)/);
+    assert.match(text, /\[pass\] rtk:/);
+  }
+});
+
+test('runCursorDoctor detects legacy beforeShellExecution, RTK on preToolUse, missing skills/references for aw-memory, Cellar Node, and broken targets', async (t) => {
+  const base = await tempDir('mnema-doctor-cursor-fail-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const cur = await createCursorFixture(base, { storeDir: '.aw/memory', cliName: 'aw-memory', withRtk: true });
+
+  // Inject legacy beforeShellExecution, remove RTK from preToolUse, add Cellar node + broken target
+  const settings = JSON.parse(await readFile(cur.settingsPath, 'utf8'));
+  settings.hooks.beforeShellExecution = [
+    { command: `node '${cur.binScript}' hook pre-tool-use --cursor-user # AW_CURSOR_USER_MEMORY_HOOK`, timeout: 10 },
+  ];
+  settings.hooks.preToolUse = settings.hooks.preToolUse.filter((item) => !String(item.command ?? '').includes('rtk'));
+  settings.hooks.preToolUse.push({
+    command: `'/opt/homebrew/Cellar/node/26.15.0/bin/node' '${join(base, 'missing-cursor-hook.mjs')}'`,
+    timeout: 10,
+  });
+  await writeFile(cur.settingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+
+  // Remove ~/.cursor/skills (required for aw-memory) and break ~/.cursor/references symlink
+  await rm(join(cur.cursorDir, 'skills'), { recursive: true, force: true });
+  await rm(join(cur.cursorDir, 'references'), { recursive: true, force: true });
+  await symlink(join(base, 'outside-agents', 'references'), join(cur.cursorDir, 'references'));
+
+  const report = await runCursorDoctor({
+    root: cur.projectRoot,
+    env: cur.env,
+    home: cur.home,
+    now: cur.now,
+    scheduleStatusFn: cur.scheduleStatusFn,
+  });
+
+  assert.equal(report.healthy, false);
+  assert.equal(report.checks.hooks.ok, false);
+  assert.ok(report.checks.hooks.problems.some((msg) => /beforeShellExecution/i.test(msg)));
+  assert.ok(report.checks.hooks.broken_targets.some((item) => item.path.endsWith('missing-cursor-hook.mjs')));
+  assert.ok(report.checks.hooks.cellar_node_paths.some((item) => item.path.includes('/Cellar/node/26.15.0/')));
+
+  assert.equal(report.checks.rtk.ok, false);
+  assert.equal(report.checks.rtk.rtk_available, true);
+  assert.equal(report.checks.rtk.hook_configured, false);
+
+  assert.equal(report.checks.global_files.ok, false);
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'missing_global_file' && f.file === 'skills'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'symlink_outside_agents' && f.file === 'references'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'broken_symlink' && f.file === 'references'));
+  assert.ok(!report.checks.global_files.findings.some((f) => f.file === 'AGENTS.md' || f.file === 'rules'));
+});
+
+test('CLI: mnema doctor --harness cursor --json', async (t) => {
+  const base = await tempDir('mnema-doctor-cursor-cli-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const emptyCwd = join(base, 'empty-cwd');
+  await mkdir(emptyCwd, { recursive: true });
+  const cur = await createCursorFixture(join(base, 'cur'));
+
+  const res = await runCli(['doctor', '--harness', 'cursor', '--json'], {
+    cwd: emptyCwd,
+    env: { ...cur.env, MNEMA_HOME: join(base, 'mnema-home-cur') },
+  });
+  assert.equal(res.code, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.harness, 'cursor');
+  assert.equal(parsed.checks.hooks.ok, true);
+  assert.equal(parsed.checks.hooks.path, join(cur.home, '.cursor', 'hooks.json'));
 });
