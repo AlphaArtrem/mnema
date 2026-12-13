@@ -17,6 +17,15 @@ import { withCacheLock } from '../lib/memory/write-layer.mjs';
 
 const execFile = promisify(execFileCallback);
 const cli = fromRepoRoot('bin', 'mnema.mjs');
+const noopSpawn = () => ({ on() {}, unref() {} });
+process.env.MNEMA_DISCOVERY = 'off';
+
+function cleanEnv() {
+  return {
+    MNEMA_DISCOVERY: 'off',
+    ...(process.env.MNEMA_HOME ? { MNEMA_HOME: process.env.MNEMA_HOME } : {}),
+  };
+}
 
 async function fixture(t) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'mnema-cursor-')));
@@ -84,13 +93,14 @@ test('Cursor runtime formats sessionStart, beforeShellExecution (allow/warn/ask/
     mode: 'block-capable',
     blocked_commands: ['rm -rf *'],
     human_only_commands: ['git push --force'],
+    upkeep: { catch_up_hours: 0 },
   })), 'utf8');
 
   const start = await runHook('session-start', JSON.stringify({
     hook_event_name: 'sessionStart',
     conversation_id: 'cursor-conv-1',
     workspace_roots: [root],
-  }), { cursor: true });
+  }), { cursor: true, env: cleanEnv(), spawnImpl: noopSpawn });
   assert.equal(start.exitCode, 0);
   const startOut = JSON.parse(start.stdout);
   assert.match(startOut.additional_context, /cursor stage active/);
@@ -140,7 +150,7 @@ test('Cursor runtime formats sessionStart, beforeShellExecution (allow/warn/ask/
     hook_event_name: 'stop',
     conversation_id: 'cursor-conv-1',
     workspace_roots: [root],
-  }), { cursor: true });
+  }), { cursor: true, env: cleanEnv(), spawnImpl: noopSpawn });
   assert.deepEqual(JSON.parse(stop.stdout), {});
 
   const badJson = await runHook('pre-tool-use', '{broken', { cursor: true, root });
@@ -230,6 +240,7 @@ test('Cursor hooks emit resume delta, cap heavy ledger at 4000 chars, emit MEMOR
     mode: 'block-capable',
     blocked_commands: ['rm -rf *'],
     human_only_commands: ['git push --force'],
+    upkeep: { catch_up_hours: 0 },
   })), 'utf8');
 
   // 1. Resume delta
@@ -238,7 +249,7 @@ test('Cursor hooks emit resume delta, cap heavy ledger at 4000 chars, emit MEMOR
     source: 'startup',
     conversation_id: 'cursor-delta-1',
     workspace_roots: [root],
-  }), { cursorUser: true });
+  }), { cursorUser: true, env: cleanEnv(), spawnImpl: noopSpawn });
   assert.match(JSON.parse(start.stdout).additional_context, /cursor delta stage/);
 
   const resume = await runHook('session-start', JSON.stringify({
@@ -246,7 +257,7 @@ test('Cursor hooks emit resume delta, cap heavy ledger at 4000 chars, emit MEMOR
     source: 'resume',
     conversation_id: 'cursor-delta-1',
     workspace_roots: [root],
-  }), { cursorUser: true });
+  }), { cursorUser: true, env: cleanEnv(), spawnImpl: noopSpawn });
   const resumeCtx = JSON.parse(resume.stdout).additional_context;
   assert.equal(resumeCtx, SESSION_START_DELTA_LINE);
   assert.ok(resumeCtx.length <= 120);
@@ -322,7 +333,7 @@ test('Cursor hooks emit resume delta, cap heavy ledger at 4000 chars, emit MEMOR
     source: 'startup',
     conversation_id: 'cursor-heavy',
     workspace_roots: [root],
-  }), { cursorUser: true });
+  }), { cursorUser: true, env: cleanEnv(), spawnImpl: noopSpawn });
   const heavyCtx = JSON.parse(heavyStart.stdout).additional_context;
   assert.ok(heavyCtx.startsWith(MEMORY_DATA_NOTICE));
   assert.ok(heavyCtx.length <= 4000, `heavy cursor context ${heavyCtx.length}`);
@@ -337,7 +348,7 @@ test('Cursor hooks emit resume delta, cap heavy ledger at 4000 chars, emit MEMOR
       source: 'startup',
       conversation_id: 'cursor-locked',
       workspace_roots: [root],
-    }), { cursorUser: true });
+    }), { cursorUser: true, env: cleanEnv(), spawnImpl: noopSpawn });
     assert.equal(lockedStart.exitCode, 0);
     assert.match(JSON.parse(lockedStart.stdout).additional_context, /cursor delta stage/);
 

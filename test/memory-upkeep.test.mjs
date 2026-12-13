@@ -3,7 +3,7 @@
 // fake launchctl, crontab, and systemctl binaries; nothing here touches the
 // real user crontab, systemd user units, or LaunchAgents.
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -11,14 +11,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
+import { machineContext, projectsRegistryPath } from '../lib/memory/ai-config.mjs';
+import { ensureProjectSetup, readPin } from '../lib/memory/hook-install.mjs';
 import { runHook } from '../lib/memory/hooks.mjs';
 import { validatePolicy } from '../lib/memory/policy.mjs';
+import { isNonEmptyStore, listRegisteredProjects, pruneProjectsRegistry, readProjectsRegistry, registerProject } from '../lib/memory/projects.mjs';
 import { UPKEEP_STEPS } from '../lib/memory/upkeep-config.mjs';
 import { UPKEEP_RECORD_SCHEMA } from '../lib/memory/upkeep.mjs';
 import { acquireFileLock } from '../lib/memory/lock.mjs';
 import {
   GITHUB_WORKFLOW_PATH,
+  GLOBAL_CRON_MARKER,
+  GLOBAL_LABEL,
+  GLOBAL_UNIT,
+  GLOBAL_WINDOWS_TASK,
   installSchedule,
+  runScheduledUpkeepAll,
   scheduleId,
   scheduleStatus,
   scheduleTime,
@@ -37,7 +45,7 @@ const T0 = '2026-09-01T10:00:00Z';
 // No harness variables, no CI flag, and no workspace override.
 function cleanEnv(extra = {}) {
   const env = { ...process.env };
-  for (const key of ['CLAUDE_PROJECT_DIR', 'MNEMA_BIN', 'CI', 'ANTHROPIC_API_KEY', 'VOYAGE_API_KEY', 'MNEMA_EMBEDDINGS_PROVIDER']) delete env[key];
+  for (const key of ['CLAUDE_PROJECT_DIR', 'MNEMA_BIN', 'MNEMA_HOME', 'CI', 'ANTHROPIC_API_KEY', 'VOYAGE_API_KEY', 'MNEMA_EMBEDDINGS_PROVIDER']) delete env[key];
   return { ...env, ...extra };
 }
 
@@ -472,6 +480,34 @@ case "$2" in
   *) true ;;
 esac
 `;
+const FAKE_SCHTASKS = `#!/bin/sh
+echo "schtasks $*" >> "$MNEMA_FAKE_LOG"
+case "$1" in
+  /Query)
+    if [ -f "$MNEMA_FAKE_STATE/schtasks.txt" ]; then
+      cat "$MNEMA_FAKE_STATE/schtasks.txt"
+      exit 0
+    fi
+    echo "ERROR: The system cannot find the file specified." >&2
+    exit 1
+    ;;
+  /Create)
+    tr=""
+    st=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        /TR) tr="$2"; shift 2 ;;
+        /ST) st="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    printf 'TaskName: \\\\Mnema Upkeep\\nTask To Run: %s\\nStart Time: %s:00\\n' "$tr" "$st" > "$MNEMA_FAKE_STATE/schtasks.txt"
+    ;;
+  /Delete)
+    rm -f "$MNEMA_FAKE_STATE/schtasks.txt"
+    ;;
+esac
+`;
 
 // A temporary HOME, fake scheduler binaries, and a call log.
 async function fakeUser({ systemd = false } = {}) {
@@ -482,14 +518,14 @@ async function fakeUser({ systemd = false } = {}) {
   await mkdir(home);
   await mkdir(bin);
   await mkdir(state);
-  for (const [name, body] of [['launchctl', FAKE_LAUNCHCTL], ['crontab', FAKE_CRONTAB], ['systemctl', FAKE_SYSTEMCTL]]) {
+  for (const [name, body] of [['launchctl', FAKE_LAUNCHCTL], ['crontab', FAKE_CRONTAB], ['systemctl', FAKE_SYSTEMCTL], ['schtasks', FAKE_SCHTASKS]]) {
     await writeFile(join(bin, name), body, 'utf8');
     await chmod(join(bin, name), 0o755);
   }
   const log = join(dir, 'calls.log');
   await writeFile(log, '', 'utf8');
-  const env = cleanEnv({ HOME: home, MNEMA_FAKE_LOG: log, MNEMA_FAKE_STATE: state, MNEMA_FAKE_SYSTEMD: systemd ? '1' : '0', XDG_CONFIG_HOME: '' });
-  const bins = { launchctl: join(bin, 'launchctl'), crontab: join(bin, 'crontab'), systemctl: join(bin, 'systemctl') };
+  const env = cleanEnv({ HOME: home, MNEMA_HOME: home, MNEMA_FAKE_LOG: log, MNEMA_FAKE_STATE: state, MNEMA_FAKE_SYSTEMD: systemd ? '1' : '0', XDG_CONFIG_HOME: '' });
+  const bins = { launchctl: join(bin, 'launchctl'), crontab: join(bin, 'crontab'), systemctl: join(bin, 'systemctl'), schtasks: join(bin, 'schtasks') };
   return {
     home,
     bin,
@@ -500,7 +536,7 @@ async function fakeUser({ systemd = false } = {}) {
   };
 }
 
-test('launchd schedule: install is idempotent, keeps other agents, and uninstall removes only ours', async () => {
+test('launchd schedule: single global agent is idempotent, registers project, keeps other agents, and uninstall removes only ours', async () => {
   const root = await fixture();
   const user = await fakeUser();
   const agents = join(user.home, 'Library', 'LaunchAgents');
@@ -508,24 +544,27 @@ test('launchd schedule: install is idempotent, keeps other agents, and uninstall
   const unrelated = join(agents, 'com.example.other.plist');
   await writeFile(unrelated, '<plist>other</plist>\n', 'utf8');
   const context = user.context('darwin');
-  const id = scheduleId(root);
 
   const first = await installSchedule(root, { context });
   assert.equal(first.ok, true);
   assert.equal(first.scheduler, 'launchd');
   assert.equal(first.load, 'loaded');
   assert.deepEqual(first.changes.map((change) => change.result), ['created', 'created']);
-  const plistPath = join(agents, `com.mnema.upkeep.${id}.plist`);
+  const plistPath = join(agents, `${GLOBAL_LABEL}.plist`);
   const plist = await readFile(plistPath, 'utf8');
-  assert.match(plist, new RegExp(`<string>com\\.mnema\\.upkeep\\.${id}</string>`));
+  assert.match(plist, /<string>com\.mnema\.upkeep<\/string>/);
   assert.match(plist, /<key>StartCalendarInterval<\/key>/);
-  const scriptPath = join(user.home, '.mnema', 'schedule', `${id}.sh`);
+  assert.match(plist, /<key>Hour<\/key>\s*<integer>3<\/integer>/);
+  assert.match(plist, /<key>Minute<\/key>\s*<integer>15<\/integer>/);
+  const scriptPath = join(user.home, '.mnema', 'schedule', 'upkeep.sh');
   const script = await readFile(scriptPath, 'utf8');
   assert.match(script, /MNEMA_BIN:-/);
-  assert.match(script, /upkeep --root "\$root" --background/);
-  assert.ok(script.includes(`root='${root}'`));
+  assert.match(script, /upkeep --all --background/);
   assert.match(first.remove, /mnema schedule uninstall/);
   assert.ok((await user.calls()).some((line) => line === `launchctl bootstrap gui/501 ${plistPath}`));
+
+  const reg = await readProjectsRegistry(machineContext({ env: user.env, home: user.home }));
+  assert.deepEqual(reg.projects.map((entry) => entry.root), [root]);
 
   const callsBefore = (await user.calls()).length;
   const second = await installSchedule(root, { context });
@@ -536,48 +575,48 @@ test('launchd schedule: install is idempotent, keeps other agents, and uninstall
   const status = await scheduleStatus(root, { context });
   assert.equal(status.installed, true);
   assert.deepEqual(status.schedulers.map((entry) => [entry.scheduler, entry.installed, entry.current, entry.loaded]), [['launchd', true, true, true]]);
+  assert.deepEqual(status.projects.map((entry) => entry.root), [root]);
 
   const removed = await uninstallSchedule(root, { context });
   assert.deepEqual(removed.changes.map((change) => change.result), ['removed', 'removed']);
   assert.equal(await exists(plistPath), false);
   assert.equal(await exists(scriptPath), false);
   assert.equal(await readFile(unrelated, 'utf8'), '<plist>other</plist>\n');
-  assert.ok((await user.calls()).includes(`launchctl bootout gui/501/com.mnema.upkeep.${id}`));
+  assert.ok((await user.calls()).includes(`launchctl bootout gui/501/${GLOBAL_LABEL}`));
   assert.deepEqual((await uninstallSchedule(root, { context })).changes, []);
   assert.equal((await scheduleStatus(root, { context })).installed, false);
 });
 
-test('cron schedule keeps existing entries, replaces only its own line, and uninstall removes only it', async () => {
+test('cron schedule keeps existing entries, replaces only its own global line, and uninstall removes only it', async () => {
   const root = await fixture();
   const user = await fakeUser();
   const existing = '# user jobs\n0 1 * * * /usr/bin/backup\n*/5 * * * * echo hi\n';
   await writeFile(join(user.state, 'crontab'), existing, 'utf8');
   const context = user.context('linux');
-  const marker = `# mnema-upkeep:${scheduleId(root)}`;
+  const marker = GLOBAL_CRON_MARKER;
 
   const first = await installSchedule(root, { context });
   assert.equal(first.scheduler, 'cron', 'no systemd user manager: cron');
   assert.equal(first.load, 'installed');
   let table = await readFile(join(user.state, 'crontab'), 'utf8');
   assert.ok(table.startsWith(existing));
-  const ours = table.split('\n').filter((line) => line.endsWith(marker));
+  const ours = table.split('\n').filter((line) => line.trimEnd().endsWith(marker));
   assert.equal(ours.length, 1);
-  assert.match(ours[0], /^\d+ \d+ \* \* \* \/bin\/sh '.+\.sh' # mnema-upkeep:/);
+  assert.match(ours[0], /^15 3 \* \* \* \/bin\/sh '.+upkeep\.sh' # mnema-upkeep$/);
 
   const writes = (await user.calls()).filter((line) => line === 'crontab -').length;
   const second = await installSchedule(root, { context });
   assert.deepEqual(second.changes.map((change) => change.result), ['unchanged', 'unchanged']);
   assert.equal((await user.calls()).filter((line) => line === 'crontab -').length, writes, 'no crontab write on an unchanged re-run');
 
-  // A new time replaces our line in place (one that differs from the derived time).
-  const derived = scheduleTime(root, { time: null });
-  const [hour, minute] = derived.hour === 4 && derived.minute === 5 ? [3, 6] : [4, 5];
+  // An explicit upkeep.time replaces our global line in place.
+  const [hour, minute] = [4, 5];
   await writeFile(join(user.state, 'crontab'), `${table}30 2 * * * echo after\n`, 'utf8');
   await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify({ ...POLICY, upkeep: { catch_up_hours: 36, time: `0${hour}:0${minute}` } })}\n`, 'utf8');
   const moved = await installSchedule(root, { context });
   assert.equal(moved.changes[1].result, 'updated', JSON.stringify({ moved, table }));
   table = await readFile(join(user.state, 'crontab'), 'utf8');
-  assert.deepEqual(table.split('\n').filter(Boolean).map((line) => (line.endsWith(marker) ? 'OURS' : line)), [
+  assert.deepEqual(table.split('\n').filter(Boolean).map((line) => (line.trimEnd().endsWith(marker) ? 'OURS' : line)), [
     '# user jobs', '0 1 * * * /usr/bin/backup', '*/5 * * * * echo hi', 'OURS', '30 2 * * * echo after',
   ]);
   assert.ok(table.includes(`${minute} ${hour} * * * /bin/sh`));
@@ -588,11 +627,10 @@ test('cron schedule keeps existing entries, replaces only its own line, and unin
   assert.equal(await readFile(join(user.state, 'crontab'), 'utf8'), `${existing}30 2 * * * echo after\n`);
 });
 
-test('systemd user timer is used when available and removed cleanly', async () => {
+test('systemd user timer is used globally when available and removed cleanly', async () => {
   const root = await fixture();
   const user = await fakeUser({ systemd: true });
   const context = user.context('linux');
-  const id = scheduleId(root);
   const units = join(user.home, '.config', 'systemd', 'user');
   await mkdir(units, { recursive: true });
   await writeFile(join(units, 'other.timer'), '[Timer]\n', 'utf8');
@@ -600,24 +638,24 @@ test('systemd user timer is used when available and removed cleanly', async () =
   const first = await installSchedule(root, { context });
   assert.equal(first.scheduler, 'systemd');
   assert.equal(first.load, 'enabled');
-  const timer = await readFile(join(units, `mnema-upkeep-${id}.timer`), 'utf8');
-  assert.match(timer, /OnCalendar=\*-\*-\* \d{2}:\d{2}:00/);
+  const timer = await readFile(join(units, `${GLOBAL_UNIT}.timer`), 'utf8');
+  assert.match(timer, /OnCalendar=\*-\*-\* 03:15:00/);
   assert.match(timer, /Persistent=true/);
-  assert.match(await readFile(join(units, `mnema-upkeep-${id}.service`), 'utf8'), /ExecStart=\/bin\/sh ".+\.sh"/);
-  assert.ok((await user.calls()).includes(`systemctl --user enable --now mnema-upkeep-${id}.timer`));
+  assert.match(await readFile(join(units, `${GLOBAL_UNIT}.service`), 'utf8'), /ExecStart=\/bin\/sh ".*upkeep\.sh"/);
+  assert.ok((await user.calls()).includes(`systemctl --user enable --now ${GLOBAL_UNIT}.timer`));
 
   const second = await installSchedule(root, { context });
   assert.equal(second.load, 'already enabled');
   assert.equal((await user.calls()).filter((line) => line.includes('enable --now')).length, 1);
 
   await uninstallSchedule(root, { context });
-  assert.equal(await exists(join(units, `mnema-upkeep-${id}.timer`)), false);
-  assert.equal(await exists(join(units, `mnema-upkeep-${id}.service`)), false);
+  assert.equal(await exists(join(units, `${GLOBAL_UNIT}.timer`)), false);
+  assert.equal(await exists(join(units, `${GLOBAL_UNIT}.service`)), false);
   assert.equal(await readFile(join(units, 'other.timer'), 'utf8'), '[Timer]\n');
-  assert.ok((await user.calls()).includes(`systemctl --user disable --now mnema-upkeep-${id}.timer`));
+  assert.ok((await user.calls()).includes(`systemctl --user disable --now ${GLOBAL_UNIT}.timer`));
 });
 
-test('schedule CLI and scaffold install through PATH fakes and print how to remove it', async () => {
+test('schedule CLI and scaffold install global schedule through PATH fakes and print how to remove it', async () => {
   const root = await fixture();
   const user = await fakeUser();
   const env = { ...user.env, PATH: `${user.bin}:${process.env.PATH}` };
@@ -632,18 +670,22 @@ test('schedule CLI and scaffold install through PATH fakes and print how to remo
   const after = JSON.parse((await runCli(['schedule', 'status', '--root', root, '--json'], { env })).stdout);
   assert.equal(after.installed, true);
   assert.ok(after.script.path.startsWith(user.home));
+  assert.equal(after.script.path, join(user.home, '.mnema', 'schedule', 'upkeep.sh'));
+  assert.deepEqual(after.projects.map((entry) => entry.root), [root]);
 
   const uninstall = await runCli(['schedule', 'uninstall', '--root', root, '--json'], { env });
   assert.equal(uninstall.code, 0, uninstall.stderr);
   assert.ok(JSON.parse(uninstall.stdout).changes.length >= 1);
 
-  // Scaffold installs the schedule by default and says how to remove it.
+  // Scaffold installs the global schedule by default and says how to remove it.
   const project = await mkdtemp(join(tmpdir(), 'mnema-upkeep-scaffold-'));
   const scaffold = await runCli(['scaffold', 'adopt-existing', '--import', 'none', '--hooks', 'none', '--root', project], { env });
   assert.equal(scaffold.code, 0, scaffold.stderr);
   assert.match(scaffold.stdout, /## Scheduled Upkeep/);
   assert.match(scaffold.stdout, /Remove it with mnema schedule uninstall/);
-  assert.ok(await exists(join(user.home, '.mnema', 'schedule', `${scheduleId(project)}.sh`)));
+  assert.ok(await exists(join(user.home, '.mnema', 'schedule', 'upkeep.sh')));
+  const regAfterScaffold = await readProjectsRegistry(machineContext({ env, home: user.home }));
+  assert.ok(regAfterScaffold.projects.some((entry) => entry.root === project));
   const policy = JSON.parse((await readFile(join(project, '.mnema', 'policy.yaml'), 'utf8')).split('\n').filter((line) => !line.startsWith('#')).join('\n'));
   assert.deepEqual(policy.upkeep, { catch_up_hours: 36 });
 
@@ -651,7 +693,6 @@ test('schedule CLI and scaffold install through PATH fakes and print how to remo
   const skipped = JSON.parse((await runCli(['scaffold', 'adopt-existing', '--import', 'none', '--hooks', 'none', '--schedule', 'none', '--root', none, '--json'], { env })).stdout);
   assert.equal(skipped.schedule.mode, 'none');
   assert.deepEqual(skipped.schedule.changes, []);
-  assert.equal(await exists(join(user.home, '.mnema', 'schedule', `${scheduleId(none)}.sh`)), false);
 
   const ci = await mkdtemp(join(tmpdir(), 'mnema-upkeep-scaffold-ci-'));
   const inCi = JSON.parse((await runCli(['scaffold', 'adopt-existing', '--import', 'none', '--hooks', 'none', '--root', ci, '--json'], { env: { ...env, CI: 'true' } })).stdout);
@@ -660,9 +701,242 @@ test('schedule CLI and scaffold install through PATH fakes and print how to remo
   assert.equal((await runCli(['scaffold', 'adopt-existing', '--schedule', 'hourly', '--root', none], { env })).code, 1);
 
   // Nothing reached the real user's LaunchAgents.
+  assert.equal(await exists(join(homedir(), 'Library', 'LaunchAgents', `${GLOBAL_LABEL}.plist`)), false);
   for (const dir of [root, project]) {
     assert.equal(await exists(join(homedir(), 'Library', 'LaunchAgents', `com.mnema.upkeep.${scheduleId(dir)}.plist`)), false);
   }
+});
+
+test('Windows schtasks scheduler installs upkeep.cmd, stays idempotent, and uninstalls cleanly', async () => {
+  const root = await fixture();
+  const user = await fakeUser();
+  const context = user.context('win32');
+
+  const first = await installSchedule(root, { context });
+  assert.equal(first.ok, true);
+  assert.equal(first.scheduler, 'schtasks');
+  assert.equal(first.load, 'installed');
+  const scriptPath = join(user.home, '.mnema', 'schedule', 'upkeep.cmd');
+  const script = await readFile(scriptPath, 'utf8');
+  assert.match(script, /upkeep --all --background/);
+  assert.ok((await user.calls()).some((line) => line.includes('/Create') && line.includes(GLOBAL_WINDOWS_TASK) && line.includes('03:15')));
+
+  const createsBefore = (await user.calls()).filter((line) => line.includes('/Create')).length;
+  const second = await installSchedule(root, { context });
+  assert.deepEqual(second.changes.map((change) => change.result), ['unchanged', 'unchanged']);
+  assert.equal((await user.calls()).filter((line) => line.includes('/Create')).length, createsBefore);
+
+  const status = await scheduleStatus(root, { context });
+  assert.equal(status.installed, true);
+  assert.deepEqual(status.schedulers.map((entry) => [entry.scheduler, entry.installed, entry.current, entry.loaded]), [['schtasks', true, true, true]]);
+
+  const removed = await uninstallSchedule(root, { context });
+  assert.deepEqual(removed.changes.map((change) => change.result), ['removed', 'removed']);
+  assert.equal(await exists(scriptPath), false);
+  assert.ok((await user.calls()).some((line) => line.includes('/Delete') && line.includes(GLOBAL_WINDOWS_TASK)));
+});
+
+test('legacy per-repo schedules migrate valid roots into projects.json before unloading and deleting legacy entries', async () => {
+  const validA = await fixture();
+  const validB = await mkdtemp(join(tmpdir(), "mnema-legacy-'quoted'-"));
+  const gone = join(tmpdir(), 'mnema-legacy-deleted-nonexistent');
+
+  // macOS legacy launchd + <12hex>.sh/.log migration during installSchedule
+  const macUser = await fakeUser();
+  const macSchedDir = join(macUser.home, '.mnema', 'schedule');
+  const agents = join(macUser.home, 'Library', 'LaunchAgents');
+  await mkdir(macSchedDir, { recursive: true });
+  await mkdir(agents, { recursive: true });
+  const idA = scheduleId(validA);
+  const idB = scheduleId(validB);
+  const idGone = scheduleId(gone);
+  await writeFile(join(macSchedDir, `${idA}.sh`), `#!/bin/sh\nroot='${validA}'\n`, 'utf8');
+  await writeFile(join(macSchedDir, `${idA}.log`), 'old log\n', 'utf8');
+  await writeFile(join(macSchedDir, `${idB}.sh`), `#!/bin/sh\nroot='${validB.replace(/'/g, "'\\''")}'\n`, 'utf8');
+  await writeFile(join(macSchedDir, `${idGone}.sh`), `#!/bin/sh\nroot='${gone}'\n`, 'utf8');
+  await writeFile(join(agents, `com.mnema.upkeep.${idA}.plist`), '<plist/>\n', 'utf8');
+  await writeFile(join(agents, `com.mnema.upkeep.${idGone}.plist`), '<plist/>\n', 'utf8');
+  await writeFile(join(agents, 'com.example.keep.plist'), '<plist>keep</plist>\n', 'utf8');
+  await writeFile(join(macUser.state, `loaded-com.mnema.upkeep.${idA}`), '', 'utf8');
+
+  const macInstall = await installSchedule(null, { context: macUser.context('darwin') });
+  assert.equal(macInstall.ok, true);
+  assert.equal(await exists(join(agents, `com.mnema.upkeep.${idA}.plist`)), false);
+  assert.equal(await exists(join(agents, `com.mnema.upkeep.${idGone}.plist`)), false);
+  assert.equal(await exists(join(agents, 'com.example.keep.plist')), true);
+  assert.equal(await exists(join(macSchedDir, `${idA}.sh`)), false);
+  assert.equal(await exists(join(macSchedDir, `${idA}.log`)), false);
+  assert.equal(await exists(join(macSchedDir, `${idB}.sh`)), false);
+  assert.equal(await exists(join(macSchedDir, `${idGone}.sh`)), false);
+  assert.equal(await exists(join(agents, `${GLOBAL_LABEL}.plist`)), true);
+  assert.ok((await macUser.calls()).includes(`launchctl bootout gui/501/com.mnema.upkeep.${idA}`));
+  const macReg = await readProjectsRegistry(machineContext({ env: macUser.env, home: macUser.home }));
+  assert.deepEqual(macReg.projects.map((entry) => entry.root).sort(), [validA, validB].sort());
+
+  // Linux legacy systemd + cron migration during uninstallSchedule
+  const linuxUser = await fakeUser({ systemd: true });
+  const linuxSchedDir = join(linuxUser.home, '.mnema', 'schedule');
+  const units = join(linuxUser.home, '.config', 'systemd', 'user');
+  await mkdir(linuxSchedDir, { recursive: true });
+  await mkdir(units, { recursive: true });
+  await writeFile(join(linuxSchedDir, `${idA}.sh`), `#!/bin/sh\nroot='${validA}'\n`, 'utf8');
+  await writeFile(join(units, `mnema-upkeep-${idA}.timer`), '[Timer]\n', 'utf8');
+  await writeFile(join(units, `mnema-upkeep-${idA}.service`), '[Service]\n', 'utf8');
+  await writeFile(join(units, 'unrelated.timer'), '[Timer]\n', 'utf8');
+  await writeFile(join(linuxUser.state, 'crontab'), `0 1 * * * /usr/bin/backup\n5 2 * * * /bin/sh '${linuxSchedDir}/${idA}.sh' # mnema-upkeep:${idA}\n`, 'utf8');
+
+  const linuxUninstall = await uninstallSchedule(null, { context: linuxUser.context('linux') });
+  assert.equal(linuxUninstall.ok, true);
+  assert.equal(await exists(join(units, `mnema-upkeep-${idA}.timer`)), false);
+  assert.equal(await exists(join(units, `mnema-upkeep-${idA}.service`)), false);
+  assert.equal(await exists(join(units, 'unrelated.timer')), true);
+  assert.equal(await exists(join(linuxSchedDir, `${idA}.sh`)), false);
+  assert.equal(await readFile(join(linuxUser.state, 'crontab'), 'utf8'), '0 1 * * * /usr/bin/backup\n');
+  const linuxReg = await readProjectsRegistry(machineContext({ env: linuxUser.env, home: linuxUser.home }));
+  assert.deepEqual(linuxReg.projects.map((entry) => entry.root), [validA]);
+});
+
+test('projects registry honors MNEMA_HOME, deduplicates, avoids no-op writes, and prunes missing directories', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'mnema-reg-'));
+  const home = join(base, 'home');
+  const mnemaHome = join(base, 'mnema-home');
+  const projA = await mkdtemp(join(tmpdir(), 'mnema-reg-a-'));
+  const projB = await mkdtemp(join(tmpdir(), 'mnema-reg-b-'));
+  const ctx = machineContext({ env: cleanEnv({ HOME: home, MNEMA_HOME: mnemaHome }) });
+  assert.equal(ctx.home, mnemaHome);
+  assert.equal(projectsRegistryPath(ctx), join(mnemaHome, '.mnema', 'projects.json'));
+
+  const bad = await registerProject('/bad\u0000path', ctx);
+  assert.equal(bad.ok, false);
+
+  const missing = await registerProject(join(base, 'does-not-exist'), ctx);
+  assert.equal(missing.changed, false);
+
+  const reg1 = await registerProject(projA, ctx, { now: new Date('2026-10-01T00:00:00Z') });
+  assert.equal(reg1.changed, true);
+  assert.equal(reg1.project.registered_at, '2026-10-01T00:00:00Z');
+  assert.equal(reg1.project.last_seen_at, '2026-10-01T00:00:00Z');
+
+  // Re-registering with last_seen_at already present does not rewrite.
+  const reg2 = await registerProject(projA, ctx, { now: new Date('2026-10-02T00:00:00Z') });
+  assert.equal(reg2.changed, false);
+  assert.equal(reg2.project.last_seen_at, '2026-10-01T00:00:00Z');
+
+  // Missing last_seen_at triggers an update write.
+  await writeFile(projectsRegistryPath(ctx), JSON.stringify({
+    version: 1,
+    projects: [
+      { root: projA, registered_at: '2026-10-01T00:00:00Z' },
+      { root: projA, registered_at: '2026-10-01T00:00:00Z' },
+      { root: projB, registered_at: '2026-10-01T00:00:00Z', last_seen_at: '2026-10-01T00:00:00Z' },
+    ],
+  }), 'utf8');
+  await rm(projB, { recursive: true, force: true });
+
+  const readOnly = await readProjectsRegistry(ctx);
+  assert.deepEqual(readOnly.projects.map((entry) => entry.root), [projA]);
+  assert.deepEqual(readOnly.pruned, [projB]);
+  assert.match(await readFile(projectsRegistryPath(ctx), 'utf8'), new RegExp(projB.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+  const pruned = await pruneProjectsRegistry(ctx);
+  assert.equal(pruned.changed, true);
+  assert.deepEqual(pruned.pruned, [projB]);
+  assert.deepEqual((await listRegisteredProjects(ctx)).projects.map((entry) => entry.root), [projA]);
+});
+
+test('runScheduledUpkeepAll prunes, skips empty stores, repairs git setup, and continues past per-project errors', async () => {
+  const user = await fakeUser();
+  const regCtx = machineContext({ env: user.env, home: user.home });
+
+  // (a) Deleted project -> pruned
+  const gone = await mkdtemp(join(tmpdir(), 'mnema-all-gone-'));
+  await registerProject(gone, regCtx);
+
+  // (b) Initialized but empty store -> skipped
+  const emptyProj = await mkdtemp(join(tmpdir(), 'mnema-all-empty-'));
+  assert.equal((await runCli(['init', '--root', emptyProj])).code, 0);
+  assert.equal(await isNonEmptyStore(emptyProj, user.env), false);
+  await registerProject(emptyProj, regCtx);
+
+  // (c) Non-empty git repo missing pin, merge driver, and post-commit hook -> repaired + run
+  const activeProj = await fixture();
+  await execFile('git', ['init', '-q'], { cwd: activeProj });
+  assert.equal(await isNonEmptyStore(activeProj, user.env), true);
+  await registerProject(activeProj, regCtx);
+
+  // (d) Non-empty store that fails during runProject -> failure isolated
+  const failingProj = await fixture();
+  await registerProject(failingProj, regCtx);
+
+  // Delete `gone` after registering all projects so runScheduledUpkeepAll performs the prune.
+  await rm(gone, { recursive: true, force: true });
+
+  const ranRoots = [];
+  const summary = await runScheduledUpkeepAll({
+    context: user.context('darwin'),
+    runProject: async (projRoot) => {
+      ranRoots.push(projRoot);
+      if (projRoot === failingProj) throw new Error('simulated failure');
+      return { ok: true, summary: 'upkeep ok' };
+    },
+  });
+
+  assert.equal(summary.ok, false);
+  assert.deepEqual(summary.pruned, [gone]);
+  assert.equal(summary.total, 3);
+  assert.equal(summary.skipped, 1);
+  assert.equal(summary.ran, 1);
+  assert.equal(summary.failed, 1);
+  assert.deepEqual(ranRoots, [activeProj, failingProj]);
+
+  // Verify ensureProjectSetup repaired activeProj without overwriting an existing valid pin.
+  assert.ok(await readPin(activeProj));
+  assert.ok(await exists(join(activeProj, '.git', 'hooks', 'post-commit')));
+  assert.match(await readFile(join(activeProj, '.gitattributes'), 'utf8'), /merge=mnema-ledger/);
+  assert.match(await readFile(join(activeProj, '.git', 'config'), 'utf8'), /merge "mnema-ledger"/);
+
+  // Existing valid pin is preserved (overwrite: false).
+  const customPin = join(user.home, 'custom-mnema.mjs');
+  await writeFile(customPin, '// custom\n', 'utf8');
+  await writeFile(join(activeProj, '.git', 'mnema-bin'), `${customPin}\n`, 'utf8');
+  const repaired = await ensureProjectSetup(activeProj);
+  assert.equal(repaired.ok, true);
+  assert.equal(repaired.pin.result, 'unchanged');
+  assert.equal(await readPin(activeProj), customPin);
+});
+
+test('runScheduledUpkeepAll records an unreadable store error and continues to remaining projects', { skip: process.platform === 'win32' }, async (t) => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+  const user = await fakeUser();
+  const regCtx = machineContext({ env: user.env, home: user.home });
+
+  const unreadable = await fixture();
+  const healthy = await fixture();
+  await registerProject(unreadable, regCtx);
+  await registerProject(healthy, regCtx);
+
+  const storeDir = join(unreadable, '.mnema');
+  await chmod(storeDir, 0o000);
+  t.after(() => chmod(storeDir, 0o755).catch(() => {}));
+
+  const ranRoots = [];
+  const summary = await runScheduledUpkeepAll({
+    context: user.context('darwin'),
+    runProject: async (projRoot) => {
+      ranRoots.push(projRoot);
+      return { ok: true, summary: 'upkeep ok' };
+    },
+  });
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.total, 2);
+  assert.equal(summary.failed, 1);
+  assert.equal(summary.ran, 1);
+  assert.deepEqual(ranRoots, [healthy]);
+  const bad = summary.results.find((entry) => entry.root === unreadable);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.status, 'error');
+  assert.match(bad.error, /EACCES|permission denied/i);
 });
 
 test('the CI workflow is written only when absent, with least privilege and no cache', async () => {
@@ -750,14 +1024,14 @@ test('session-start starts a background catch-up run only when upkeep is overdue
   await runHook('session-start', '{}', { root, env, now, spawnImpl: locked.spawnImpl });
   assert.equal(locked.calls.length, 0, 'a run in progress is not doubled');
 
-  const off = await fixture({ policy: { ...POLICY, upkeep: undefined } });
+  const off = await fixture({ policy: { ...POLICY, upkeep: { catch_up_hours: 0 } } });
   const disabled = spawnRecorder();
   await runHook('session-start', '{}', { root: off, env, now, spawnImpl: disabled.spawnImpl });
-  assert.equal(disabled.calls.length, 0, 'catch-up is off without upkeep.catch_up_hours');
+  assert.equal(disabled.calls.length, 0, 'catch-up is off when upkeep.catch_up_hours is 0');
 });
 
 test('session-start boot adds the review note when the last upkeep left escalations', async () => {
-  const root = await fixture({ policy: { ...POLICY, upkeep: undefined } });
+  const root = await fixture({ policy: { ...POLICY, upkeep: { catch_up_hours: 0 } } });
   const env = cleanEnv();
   const context = async () => JSON.parse((await runHook('session-start', '{}', { root, env })).stdout).hookSpecificOutput.additionalContext;
 

@@ -156,7 +156,7 @@ The SQLite search cache is optional. Without the `sqlite3` command, `mnema index
 
 ### The nightly job does not run
 
-`mnema schedule status` shows the installed entry, the CLI it calls, and the last run from `.mnema/cache/upkeep-last.json`. Each scheduled run also appends its start, output, and exit status to `.mnema/cache/schedule.log`; `upkeep skipped: node not found` there means neither the recorded node nor a `node` on the job's PATH exists (reinstall with `mnema schedule install` from a shell where `node` works). The job exits quietly when the CLI or the project's `.mnema/` is gone. A laptop that was off catches up at the next session start when `upkeep.catch_up_hours` is set. The real scheduler run has not been verified on a machine yet (see [Current Limitations](./index.md#current-limitations)); if it never runs, `mnema upkeep` by hand does the same work.
+`mnema schedule status` shows the installed global entry, the CLI it calls, the projects registered in `~/.mnema/projects.json`, and the last run from `.mnema/cache/upkeep-last.json`. Each scheduled run also appends its start, output, and exit status to `~/.mnema/schedule/upkeep.log`; `upkeep skipped: node not found` there means neither the recorded node nor a `node` on the job's PATH exists (reinstall with `mnema schedule install` from a shell where `node` works). The job exits quietly when the CLI is gone and skips projects whose store is empty. A laptop that was off catches up at the next session start when `upkeep.catch_up_hours` is set (`36` by default). The real scheduler run has not been verified on a machine yet (see [Current Limitations](./index.md#current-limitations)); if it never runs, `mnema upkeep` by hand does the same work.
 
 ### The guard blocks something you need to do
 
@@ -166,7 +166,7 @@ In warn-only mode (the default) only `needs_human` and `needs_review` stop a cal
 
 ```bash
 mnema hooks uninstall --hooks claude,codex,git,pre-commit
-mnema schedule uninstall
+mnema schedule uninstall   # optional: removes the machine-wide global nightly job
 rm -rf .mnema
 ```
 

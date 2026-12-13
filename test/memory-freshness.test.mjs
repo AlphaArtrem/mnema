@@ -46,7 +46,7 @@ function cleanEnv(extra = {}) {
   delete env.MNEMA_BIN;
   delete env.ANTHROPIC_API_KEY;
   // Fixed dates make commit ids, and so freshness output, reproducible.
-  return { ...env, GIT_AUTHOR_DATE: T0, GIT_COMMITTER_DATE: T0, ...extra };
+  return { ...env, MNEMA_DISCOVERY: 'off', GIT_AUTHOR_DATE: T0, GIT_COMMITTER_DATE: T0, ...extra };
 }
 
 async function git(cwd, args) {
@@ -357,7 +357,7 @@ test('check output and the freshness log are deterministic for the same project 
 // Labels and the guard
 
 test('possibly stale records are labeled in boot, search, tool find, doc blocks, and the session-start note', async () => {
-  const root = await project();
+  const root = await project({ policy: { upkeep: { catch_up_hours: 0 } } });
   await autoAccept(root, [
     record('mem_label_cache', { statement: 'scripts/clear-cache.sh clears the build cache.', evidence: cites('docs/cache.md:2', 'scripts/clear-cache.sh') }),
     record('mem_label_build', { statement: 'scripts/build.sh runs npm run build.', evidence: cites('docs/build.md:3', 'npm run build') }),
@@ -388,7 +388,7 @@ test('possibly stale records are labeled in boot, search, tool find, doc blocks,
   assert.ok((await readJsonl(root, 'events.jsonl')).every((item) => !('freshness' in item)));
   assert.deepEqual(validateMemoryRecord({ ...record('mem_label_x'), freshness: { state: 'needs_recheck' } }).map((item) => item.code), ['schema.reserved_field']);
 
-  const start = await runHook('session-start', '{}', { root, env: cleanEnv() });
+  const start = await runHook('session-start', '{}', { root, env: cleanEnv(), spawnImpl: () => ({ on() {}, unref() {} }) });
   const context = JSON.parse(start.stdout).hookSpecificOutput.additionalContext;
   assert.match(context, /1 possibly stale/);
 

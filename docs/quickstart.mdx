@@ -38,22 +38,22 @@ The guard only warns until you set `"mode": "block-capable"` in `.mnema/policy.y
 :::
 
 :::warning[Nightly upkeep is the only thing written outside the project]
-If you turn on the nightly job (`--schedule`), it adds a script under `~/.mnema/schedule/` and a scheduler entry. Remove it with `mnema schedule uninstall`; `mnema schedule status` shows what is installed.
+If you turn on the nightly job (`--schedule`), it adds one machine-wide script under `~/.mnema/schedule/`, registers the project in `~/.mnema/projects.json`, and installs a single global scheduler entry. Remove it with `mnema schedule uninstall`; `mnema schedule status` shows what is installed.
 
 <Tabs groupId="os">
 <TabItem value="macos" label="macOS" default>
 
-A `launchd` job at `~/Library/LaunchAgents/com.mnema.upkeep.<id>.plist`.
+A `launchd` job at `~/Library/LaunchAgents/com.mnema.upkeep.plist`.
 
 </TabItem>
 <TabItem value="linux" label="Linux">
 
-A systemd user timer in `~/.config/systemd/user/`, or one `crontab` line ending in `# mnema-upkeep:<id>`.
+A systemd user timer (`~/.config/systemd/user/mnema-upkeep.{service,timer}`), or one `crontab` line ending in `# mnema-upkeep`.
 
 </TabItem>
 <TabItem value="windows" label="Windows">
 
-No scheduler is installed. Run `mnema upkeep --root <project>` from Task Scheduler if you want it nightly.
+A Task Scheduler entry named `Mnema Upkeep` (installed via `schtasks`).
 
 </TabItem>
 </Tabs>
@@ -147,7 +147,7 @@ To replace a stale fact, record it again with current evidence and run `mnema re
 
 ```bash
 mnema hooks uninstall --targets claude,git   # removes only Mnema's hook entries
-mnema schedule uninstall                     # removes the nightly job, if installed
+mnema schedule uninstall                     # removes the global nightly job, if installed
 rm -rf .mnema                                # removes the memory itself
 ```
 

@@ -299,19 +299,19 @@ test('B8: the job uses a stable node path, sets PATH, and logs to the project ca
   assert.equal(stableNodePath(join(prefix, 'Cellar', 'node@20', '20.1.0', 'bin', 'node')), join(prefix, 'Cellar', 'node@20', '20.1.0', 'bin', 'node'), 'no stable link: unchanged');
   assert.equal(stableNodePath('/usr/local/bin/node'), '/usr/local/bin/node');
 
-  const root = await project();
   const home = await mkdtemp(join(tmpdir(), 'mnema-home-'));
   // The fake CLI records that the job ran it; node is gone at run time, so
   // the job must find one on its own PATH.
   const bin = join(home, 'fake-mnema.mjs');
-  await writeFile(bin, "import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv.at(-2) + '/.mnema/cache/ran.txt', process.argv.slice(2).join(' '));\n", 'utf8');
+  const ranFile = join(home, '.mnema', 'schedule', 'ran.txt');
+  await writeFile(bin, `import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync(${JSON.stringify(join(home, '.mnema', 'schedule'))}, { recursive: true });\nwriteFileSync(${JSON.stringify(ranFile)}, process.argv.slice(2).join(' '));\n`, 'utf8');
   const context = scheduleContext({ home, env: cleanEnv({ HOME: home }), node: join(prefix, 'Cellar', 'node', '1.0.0', 'bin', 'node'), bin });
-  const script = renderUpkeepScript(root, context);
-  assert.doesNotMatch(script, /upkeep --root .*\/dev\/null/, 'the run output is logged, not discarded');
+  const script = renderUpkeepScript(context);
+  assert.doesNotMatch(script, /upkeep --all .*\/dev\/null/, 'the run output is logged, not discarded');
   assert.match(script, /PATH='\/opt\/homebrew\/bin:\/usr\/local\/bin:/);
   assert.match(script, /command -v node/);
-  assert.match(script, /\.mnema\/cache\/schedule\.log/);
-  const plist = renderLaunchdPlist('com.mnema.upkeep.x', '/tmp/x.sh', { hour: 3, minute: 5 }, { path: '/opt/homebrew/bin:/usr/bin', log: '/tmp/x.log' });
+  assert.match(script, /\.mnema\/schedule\/upkeep\.log/);
+  const plist = renderLaunchdPlist('com.mnema.upkeep', '/tmp/upkeep.sh', { hour: 3, minute: 15 }, { path: '/opt/homebrew/bin:/usr/bin', log: '/tmp/launchd.log' });
   assert.match(plist, /<key>EnvironmentVariables<\/key>\n  <dict>\n    <key>PATH<\/key>\n    <string>\/opt\/homebrew\/bin:\/usr\/bin<\/string>/);
   assert.doesNotMatch(plist, /\/dev\/null/);
 
@@ -323,10 +323,10 @@ test('B8: the job uses a stable node path, sets PATH, and logs to the project ca
   const nodeDir = join(process.execPath, '..');
   const run = spawnSync('/bin/sh', [path], { encoding: 'utf8', env: { HOME: home, PATH: `/usr/bin:/bin:${nodeDir}` } });
   assert.equal(run.status, 0, run.stderr);
-  const log = await readFile(join(root, '.mnema', 'cache', 'schedule.log'), 'utf8');
+  const log = await readFile(join(home, '.mnema', 'schedule', 'upkeep.log'), 'utf8');
   assert.match(log, /upkeep start \(/);
   assert.match(log, /upkeep exit 0/);
-  assert.match(await readFile(join(root, '.mnema', 'cache', 'ran.txt'), 'utf8'), /upkeep --root .* --background/);
+  assert.equal(await readFile(ranFile, 'utf8'), 'upkeep --all --background');
 });
 
 // ---------------------------------------------------------------------------

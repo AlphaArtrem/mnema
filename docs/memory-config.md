@@ -12,6 +12,7 @@ Project memory reads its settings from three places:
 | --- | --- | --- |
 | `.mnema/policy.yaml` | One project; usually committed | Guard rules and the optional sections for retrieval, semantic judgement, maintenance, sharing, auto-review, freshness, upkeep, doc import, and docs access. Never an API key. |
 | `~/.mnema/config.json` | One machine's owner | Non-secret AI settings: provider pins, OpenAI-compatible endpoints, the Codex model. Never an API key. |
+| `~/.mnema/projects.json` | One machine's owner | Registry of Mnema-enabled project roots used by `mnema upkeep --all` and the global nightly schedule. Missing directories are pruned automatically. |
 | Environment variables | One process | Overrides for the same AI settings, API keys, CLI locations, and switches for hooks and discovery. |
 
 API keys come only from environment variables or, on macOS, the login Keychain. See [AI Providers](./ai-providers.mdx).
@@ -57,7 +58,7 @@ Local state in `cache/`. Never commit it: add `.mnema/cache/` (and `.mnema/bin/`
 | `cache/recovery.jsonl` | Log of every self-repair. | self-repair |
 | `cache/hook-state.json`, `hook-state.lock` | Per-session hook capture state (including one-time shadowed-worktree notice flags) and its lock. | hooks |
 | `cache/hook.log` | Hook errors, shadow-worktree notices, and background-start notes, including hooks skipped in a submodule. | hooks |
-| `cache/schedule.log` | One start line, the output, and the exit status of each scheduled upkeep run (rotated past 256 KB). | the scheduled job |
+| `cache/schedule.log` | Legacy per-repo schedule log (the single global schedule logs to `~/.mnema/schedule/upkeep.log`, rotated past 256 KB). | legacy scheduled job |
 | `cache/validated-snapshot.json` | The fingerprint of the records files and validator version from the last clean load, its validity flags, and the dispute map; a matching load skips re-validation. Disposable. |
 | `cache/embeddings/<provider>.vec` and `<provider>.idx.json`, `embeddings/auto-provider.json`, `embeddings.lock` | Record and archive chunk vectors per provider (half-precision rows appended to `.vec`, older Float32 files read and converted by `embeddings warm`, keys and the archive map in the small index; an older `<provider>.json` cache is converted once on the next write or `embeddings warm`), the cached `auto` provider choice, and their lock. `embeddings warm` and upkeep delete another provider's cache that has not been touched for 14 days. | semantic search, `embeddings warm`, `upkeep` |
 | `cache/corpus-records.bin`, `cache/ledger-records.bin` | The final annotated records of the corpus and records-file loads, with the records-file fingerprint and a hash of the memory source code; an unchanged store skips reading and annotating the JSONL. Rewritten when either changes; disposable. | every validated load |
@@ -70,7 +71,7 @@ A transfer bundle (`mnema export <dir>`) contains `events.jsonl`, `inbox.jsonl`,
 
 Records written from git worktrees or named branches may carry optional `origin_branch` and `origin_worktree` fields under `project-memory.event.v1` (`schemas.lock.json` is unchanged); older records without those fields remain valid. Evidence verification and freshness checks resolve unmerged branch records against `origin_worktree` or the `origin_branch` git blob until the branch merges into `HEAD`, and boot/attempts cards render `[branch: B] (branch only)` when viewed from other branches.
 
-Outside `.mnema/`, the scaffold and `mnema hooks install` write harness and Git hooks (`.claude/settings.json`, `.codex/hooks.json`, `.git/hooks/post-commit`, and optionally `pre-commit`) and the command shim `.mnema/bin/mnema`, and `schedule install` writes a user-level launchd agent, systemd timer, or crontab line, or with `--ci github` a GitHub Actions workflow. See [Hooks And The Guard](./hooks-and-guard.md) and [Maintenance](./project-memory-maintenance.md).
+Outside `.mnema/`, the scaffold and `mnema hooks install` write harness and Git hooks (`.claude/settings.json`, `.codex/hooks.json`, `.git/hooks/post-commit`, and optionally `pre-commit`) and the command shim `.mnema/bin/mnema`, `init` and `SessionStart` register the project in `~/.mnema/projects.json`, and `schedule install` writes a single global user-level launchd agent (`com.mnema.upkeep`), systemd timer (`mnema-upkeep`), crontab line (`# mnema-upkeep`), or Windows Task Scheduler entry (`Mnema Upkeep`), or with `--ci github` a GitHub Actions workflow. See [Hooks And The Guard](./hooks-and-guard.md) and [Maintenance](./project-memory-maintenance.md).
 
 ### The shared store
 
@@ -90,7 +91,7 @@ Check a policy with `mnema validate` (or `mnema doctor`). Diagnostics name the J
 
 ### What `init` and `scaffold` write
 
-`mnema init` writes the default policy (the top-level keys below) with explanatory comments. `mnema scaffold` writes the same policy with the chosen `--guard-mode` and `--human-only` commands, plus these sections:
+`mnema init` writes the default policy (`freshness.enabled: true`, `upkeep.catch_up_hours: 36`, `context.docs_access: "warn"`, and the top-level keys below) with explanatory comments; `mnema policy upgrade` (and `SessionStart` fail-open) adds any missing `context`, `upkeep`, and `freshness` sections to existing policies without overwriting existing values. `mnema scaffold` writes the same policy with the chosen `--guard-mode` and `--human-only` commands, plus these sections:
 
 ```json
 {
@@ -129,7 +130,7 @@ Check a policy with `mnema validate` (or `mnema doctor`). Diagnostics name the J
 }
 ```
 
-So a scaffolded project gets semantic search with the best embeddings provider available, auto-review from hooks with the machine's AI reviewer, freshness checks after each commit, upkeep catch-up at session start, and a note when an agent reads a doc the user did not ask for (`context.human_docs` also lists any root handoff, tracker, or traps file the scaffold found). A project set up with `init` alone has all of those off until it adds the sections.
+So a scaffolded project gets semantic search with the best embeddings provider available, auto-review from hooks with the machine's AI reviewer, freshness checks after each commit, upkeep catch-up at session start, and a note when an agent reads a doc the user did not ask for (`context.human_docs` also lists any root handoff, tracker, or traps file the scaffold found). A project set up with `init` alone already gets `freshness.enabled: true`, `upkeep.catch_up_hours: 36`, and `context.docs_access: "warn"`, while `auto_review`, embeddings, and `post-commit` triggers stay off until configured or scaffolded.
 
 ## Top-level keys
 
@@ -348,8 +349,8 @@ The optional AI reviewer, also used by the freshness recheck and semantic confir
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
 | `provider` | string | `none` | `none`, `auto`, `openai`, `claude-cli`, `codex-cli`, `anthropic`, or `command`. `none` in the policy is final; with `auto` the owner may pin a provider. |
-| `model` | string | `claude-haiku-4-5-20251001` | Model for low-risk items with `claude-cli` and `anthropic`. Letters, digits, and `. _ : @ / -`, at most 200 characters. |
-| `escalation_model` | string | `claude-opus-5` | Model for high-risk items and confirmations with `claude-cli` and `anthropic`. Same pattern. |
+| `model` | string | `haiku` | Model for low-risk items with `claude-cli` and `anthropic`. Letters, digits, and `. _ : @ / -`, at most 200 characters. |
+| `escalation_model` | string | `opus` | Model for high-risk items and confirmations with `claude-cli` and `anthropic`. Same pattern. |
 | `endpoint` | object or null | `null` | An OpenAI-compatible chat endpoint `{"base_url", "model", "escalation_model"}`. `base_url` and `model` are required together; credential-like field names are refused. A project-named endpoint only gets its provider's well-known key. |
 | `command` | argv or null | `null` | Required when `provider` is `command` and allowed only then. 1 to 20 single-line strings, run without a shell. |
 | `timeout_ms` | integer | `30000` | Per-call timeout, 1000 to 300000. |
@@ -383,9 +384,9 @@ The nightly `mnema upkeep` job and its session-start catch-up.
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | When false, `upkeep` does nothing and exits 0, `schedule install` installs nothing, and no catch-up starts. |
-| `time` | string or null | `null` | Local 24-hour `HH:MM` written into the schedule by `schedule install`. `null` derives a fixed time between 02:00 and 04:59 from the project path. Re-run `schedule install` after changing it. |
+| `time` | string or null | `null` | Local 24-hour `HH:MM` written into the schedule by `schedule install` (for `--ci github`, `null` derives a fixed time between 02:00 and 04:59 from the project path; the global local schedule defaults to `03:15`). Re-run `schedule install` after changing it. |
 | `time_budget_s` | integer | `600` | Seconds for the slow steps (freshness, doc-import, auto-review), 30 to 3600; the last 10% (5 to 60 s) is kept for embeddings. `--time-budget` overrides it for one run. |
-| `catch_up_hours` | integer | `0` | Above 0 (at most 720), the session-start hook starts a background run when the last one is older than this. `0` turns catch-up off. |
+| `catch_up_hours` | integer | `36` | Above 0 (at most 720), the session-start hook starts a background run when the last one is older than this. `0` turns catch-up off. |
 | `steps` | string[] | `["freshness", "doc-import", "auto-review", "embeddings", "index", "projections", "doc-blocks", "docs-drift", "compaction", "retention", "digest", "report"]` | Which steps run; they always run in this order. Validation always runs and cannot be listed (`validate` is an error). No duplicates. `doc-import` only continues docs already imported. |
 
 ## `doc_import`
@@ -429,7 +430,7 @@ What the hooks do when an agent reads a human doc the user did not ask for in th
 
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
-| `docs_access` | string | `off` | `off`, `warn`, or `block`. `warn` adds a short note once per doc per session; `block` denies the read. A read is always allowed when the user asked for docs in the session or the session is updating that doc. The scaffold writes `warn`. |
+| `docs_access` | string | `warn` | `off`, `warn`, or `block`. `warn` adds a short note once per doc per session; `block` denies the read. A read is always allowed when the user asked for docs in the session or the session is updating that doc. |
 | `human_docs` | string[] | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. `mnema import docs` with no path argument reads exactly this set plus the root project docs. |
 | `boot` | string | `lite` | `lite` or `full`. What `SessionStart` injects (both modes capped at 4,000 characters total, including the attempts card and any notice). `lite` is a compact card of up to 2,000 characters (stage, handoff, traps, recent decisions, write syntax) plus the attempts card; on `resume` with unchanged memory, only a one-line delta is emitted. `full` is the retrieval-ranked boot text plus attempts within the 4,000-character ceiling. `mnema boot --lite` prints the card. |
 | `watchdog.enabled` | boolean | `true` | Enables the `UserPromptSubmit` (`PreInvocation` turn 0 in Antigravity) context-window watchdog. Runs even when `docs_access` is `off`. |
@@ -504,7 +505,7 @@ Every key variable can also be stored in the macOS login Keychain with `mnema ai
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `MNEMA_HOME` | `$HOME` (`%USERPROFILE%` on Windows) | Home directory the installers and uninstallers link into. |
+| `MNEMA_HOME` | `$HOME` (`%USERPROFILE%` on Windows) | Home directory for `~/.mnema/` (`config.json`, `projects.json`, `schedule/`) and where installers and uninstallers link. |
 | `DOCS_SITE_URL` | `http://localhost:3000` | Docs site origin. |
 | `DOCS_BASE_URL` | `/` | Path the docs site is served under; a trailing slash is added. |
 | `DOCS_REPO_URL` | unset | Repository URL. Enables "Edit this page" links and the navbar and footer repository links. |

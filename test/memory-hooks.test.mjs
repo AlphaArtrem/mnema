@@ -45,7 +45,7 @@ function cleanEnv(extra = {}) {
   const env = { ...process.env };
   delete env.CLAUDE_PROJECT_DIR;
   delete env.MNEMA_BIN;
-  return { ...env, ...extra };
+  return { ...env, MNEMA_DISCOVERY: 'off', ...extra };
 }
 
 // Runs `mnema hook <event>` with JSON (or raw text) on stdin, the way a
@@ -254,20 +254,23 @@ test('session-start and pre-tool-use fail open when hook-state is locked, missin
   const cacheDir = join(root, '.mnema', 'cache');
   const statePath = join(cacheDir, 'hook-state.json');
 
+  const hookEnv = { MNEMA_DISCOVERY: 'off', ...(process.env.MNEMA_HOME ? { MNEMA_HOME: process.env.MNEMA_HOME } : {}) };
+  const noopSpawn = () => ({ on() {}, unref() {} });
+
   // 1. Missing hook-state.json
-  const missingStart = await runHookDirect('session-start', JSON.stringify({ session_id: 's-missing', source: 'resume', cwd: root }), { root, env: {} });
+  const missingStart = await runHookDirect('session-start', JSON.stringify({ session_id: 's-missing', source: 'resume', cwd: root }), { root, env: hookEnv, spawnImpl: noopSpawn });
   assert.equal(missingStart.exitCode, 0);
   assert.match(additionalContext(missingStart.stdout, 'SessionStart'), /mem hooks export trap/);
-  const missingTool = await runHookDirect('pre-tool-use', JSON.stringify(toolInput(root, 'Bash', { command: 'rm -rf tmp' })), { root, env: {} });
+  const missingTool = await runHookDirect('pre-tool-use', JSON.stringify(toolInput(root, 'Bash', { command: 'rm -rf tmp' })), { root, env: hookEnv });
   assert.equal(missingTool.exitCode, 2);
 
   // 2. Corrupt hook-state.json
   await mkdir(cacheDir, { recursive: true });
   await writeFile(statePath, '{corrupt json', 'utf8');
-  const corruptStart = await runHookDirect('session-start', JSON.stringify({ session_id: 's-corrupt', source: 'resume', cwd: root }), { root, env: {} });
+  const corruptStart = await runHookDirect('session-start', JSON.stringify({ session_id: 's-corrupt', source: 'resume', cwd: root }), { root, env: hookEnv, spawnImpl: noopSpawn });
   assert.equal(corruptStart.exitCode, 0);
   assert.match(additionalContext(corruptStart.stdout, 'SessionStart'), /mem hooks export trap/);
-  const corruptTool = await runHookDirect('pre-tool-use', JSON.stringify(toolInput(root, 'Bash', { command: 'ls' })), { root, env: {} });
+  const corruptTool = await runHookDirect('pre-tool-use', JSON.stringify(toolInput(root, 'Bash', { command: 'ls' })), { root, env: hookEnv });
   assert.equal(corruptTool.exitCode, 0);
 
   // 3. Locked hook-state
@@ -275,10 +278,10 @@ test('session-start and pre-tool-use fail open when hook-state is locked, missin
   const held = new Promise((resolve) => { release = resolve; });
   const lockPromise = withCacheLock(root, 'hook-state', () => held);
   try {
-    const lockedStart = await runHookDirect('session-start', JSON.stringify({ session_id: 's-locked', source: 'startup', cwd: root }), { root, env: {} });
+    const lockedStart = await runHookDirect('session-start', JSON.stringify({ session_id: 's-locked', source: 'startup', cwd: root }), { root, env: hookEnv, spawnImpl: noopSpawn });
     assert.equal(lockedStart.exitCode, 0);
     assert.match(additionalContext(lockedStart.stdout, 'SessionStart'), /mem hooks export trap/);
-    const lockedTool = await runHookDirect('pre-tool-use', JSON.stringify({ ...toolInput(root, 'Bash', { command: 'rm -rf tmp' }), session_id: 's-locked' }), { root, codexUser: true, env: {} });
+    const lockedTool = await runHookDirect('pre-tool-use', JSON.stringify({ ...toolInput(root, 'Bash', { command: 'rm -rf tmp' }), session_id: 's-locked' }), { root, codexUser: true, env: hookEnv });
     assert.equal(lockedTool.exitCode, 0);
     assert.match(additionalContext(lockedTool.stdout, 'PreToolUse'), /rm -rf \*/);
   } finally {
@@ -295,10 +298,10 @@ test('session-start and pre-tool-use fail open when hook-state is locked, missin
       await chmod(cacheDir, 0o755).catch(() => {});
       await chmod(statePath, 0o644).catch(() => {});
     });
-    const unwritableStart = await runHookDirect('session-start', JSON.stringify({ session_id: 's-unwritable', source: 'resume', cwd: root }), { root, env: {} });
+    const unwritableStart = await runHookDirect('session-start', JSON.stringify({ session_id: 's-unwritable', source: 'resume', cwd: root }), { root, env: hookEnv, spawnImpl: noopSpawn });
     assert.equal(unwritableStart.exitCode, 0);
     assert.match(additionalContext(unwritableStart.stdout, 'SessionStart'), /mem hooks export trap/);
-    const unwritableTool = await runHookDirect('pre-tool-use', JSON.stringify({ ...toolInput(root, 'Bash', { command: 'rm -rf tmp' }), session_id: 's-unwritable' }), { root, codexUser: true, env: {} });
+    const unwritableTool = await runHookDirect('pre-tool-use', JSON.stringify({ ...toolInput(root, 'Bash', { command: 'rm -rf tmp' }), session_id: 's-unwritable' }), { root, codexUser: true, env: hookEnv });
     assert.equal(unwritableTool.exitCode, 0);
     assert.match(additionalContext(unwritableTool.stdout, 'PreToolUse'), /rm -rf \*/);
     await chmod(cacheDir, 0o755);

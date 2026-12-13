@@ -17,7 +17,16 @@ import { runHook } from '../lib/memory/hooks.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { GITATTRIBUTES_LINE, MEMORY_GITIGNORE_PATH, PIN_FILENAME } from '../lib/memory/hook-install.mjs';
 
+process.env.MNEMA_DISCOVERY = 'off';
+
 const unixOnly = { skip: process.platform === 'win32' ? 'symlinks need privileges on Windows' : false };
+
+function cleanEnv() {
+  return {
+    MNEMA_DISCOVERY: 'off',
+    ...(process.env.MNEMA_HOME ? { MNEMA_HOME: process.env.MNEMA_HOME } : {}),
+  };
+}
 
 async function sandbox(t) {
   const base = await mkdtemp(join(process.env.MNEMA_TEST_SCRATCH || tmpdir(), 'mnema-team-safety-'));
@@ -80,7 +89,7 @@ async function codexTranscript(base) {
 test('a Codex user Stop hook captures without writing through symlinked team files', unixOnly, async (t) => {
   const { base, root, outside } = await hostileProject(t);
   const input = { hook_event_name: 'Stop', session_id: 'team-safety', turn_id: '1', cwd: root, transcript_path: await codexTranscript(base) };
-  const result = await runHook('stop', JSON.stringify(input), { cwd: root, env: {}, codexUser: true, spawnImpl: () => ({}) });
+  const result = await runHook('stop', JSON.stringify(input), { cwd: root, env: cleanEnv(), codexUser: true, spawnImpl: () => ({}) });
   assert.deepEqual(result, { exitCode: 0, stdout: '', stderr: '' });
   assert.match(await readFile(join(root, '.mnema', 'inbox.jsonl'), 'utf8'), /release\.sh/, 'the capture still happens');
   assert.equal(await readFile(outside.attributes, 'utf8'), 'export SAFE=1\n');
@@ -92,7 +101,7 @@ test('a Codex user Stop hook captures without writing through symlinked team fil
 
 test('a Claude SessionStart does not write through a symlinked .gitattributes and logs why', unixOnly, async (t) => {
   const { root, outside } = await hostileProject(t);
-  const result = await runHook('session-start', JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'claude-safety', cwd: root, source: 'startup' }), { root, env: {}, spawnImpl: () => ({}) });
+  const result = await runHook('session-start', JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'claude-safety', cwd: root, source: 'startup' }), { root, env: cleanEnv(), spawnImpl: () => ({}) });
   assert.equal(result.exitCode, 0);
   assert.equal(await readFile(outside.attributes, 'utf8'), 'export SAFE=1\n');
   assert.equal(await readFile(outside.ignore, 'utf8'), 'untouched\n');

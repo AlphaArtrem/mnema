@@ -314,7 +314,8 @@ test('Antigravity SessionStart emits injectSteps, includes MEMORY_DATA_NOTICE fo
     const res = await runHook('session-start', raw, userOpts);
     assert.deepEqual(parseAntigravityStdout(res), {});
   }
-  const badTrusted = await runHook('session-start', '{bad json', { root: memoryProject, antigravity: true, env: {} });
+  const cleanEnv = { MNEMA_DISCOVERY: 'off', ...(process.env.MNEMA_HOME ? { MNEMA_HOME: process.env.MNEMA_HOME } : {}) };
+  const badTrusted = await runHook('session-start', '{bad json', { root: memoryProject, antigravity: true, env: cleanEnv, spawnImpl });
   assert.deepEqual(parseAntigravityStdout(badTrusted), {});
 
   // workspacePaths[0] fallback when cwd is empty, and ~/ transcriptPath expansion
@@ -334,12 +335,12 @@ test('Antigravity SessionStart emits injectSteps, includes MEMORY_DATA_NOTICE fo
   assert.equal(spawned.length, 0);
 
   // Paired project SessionStart is deduplicated to {}
-  const projDup = await runHook('session-start', JSON.stringify(startPayload), { antigravity: true, env: {}, cwd: memoryProject, now, spawnImpl });
+  const projDup = await runHook('session-start', JSON.stringify(startPayload), { antigravity: true, env: cleanEnv, cwd: memoryProject, now, spawnImpl });
   assert.deepEqual(parseAntigravityStdout(projDup), {});
 
   // Reverse order: project first (no MEMORY_DATA_NOTICE), then user deduplicated to {}
   const payload2 = { ...startPayload, conversationId: 'conv-pair-2' };
-  const projFirst = injectedMessage(await runHook('session-start', JSON.stringify(payload2), { antigravity: true, env: {}, cwd: memoryProject, now, spawnImpl }));
+  const projFirst = injectedMessage(await runHook('session-start', JSON.stringify(payload2), { antigravity: true, env: cleanEnv, cwd: memoryProject, now, spawnImpl }));
   assert.ok(!projFirst.includes(MEMORY_DATA_NOTICE));
   assert.match(projFirst, /antigravity stage alpha/);
   const userDup = await runHook('session-start', JSON.stringify(payload2), { ...userOpts, now });

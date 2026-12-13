@@ -468,6 +468,7 @@ Once a project is scaffolded, memory keeps itself current with one unattended ni
 
 ```bash
 mnema upkeep                      # the full job; exit 0 for any finding, 1 only for invalid memory
+mnema upkeep --all                # repair and run background upkeep across all projects in ~/.mnema/projects.json
 mnema upkeep --dry-run            # what a run would do; writes nothing, not even caches
 mnema upkeep --time-budget 300    # bound the slow steps to 5 minutes (default upkeep.time_budget_s, 600)
 mnema embeddings warm             # only the embedding warm-up step
@@ -502,30 +503,32 @@ Behaviour:
 
 ### Local Schedule
 
-The scaffold installs the nightly schedule by default, and prints exactly what it installed and how to remove it. For an existing project:
+The scaffold installs a single global nightly schedule per machine (and registers the project in `~/.mnema/projects.json`), printing what it installed and how to remove it. For an existing project or machine-wide check:
 
 ```bash
-mnema schedule install      # --scheduler launchd|systemd|cron to choose; --dry-run to preview
-mnema schedule status       # scheduler entry, job script, CLI path, CI workflow, and the last run
-mnema schedule uninstall    # removes only this project's entry and script
+mnema schedule install      # --global for no --root; --scheduler launchd|systemd|cron|schtasks; --dry-run to preview
+mnema schedule status       # global scheduler entry, job script, CLI path, registered projects, CI workflow, and last run
+mnema schedule uninstall    # removes the global scheduler entry, script, and any legacy per-repo schedules
 ```
 
-This writes user-level configuration outside the project and uses no external service:
+This writes user-level configuration outside any repository and uses no external service:
 
-- The job script `~/.mnema/schedule/<id>.sh`, where `<id>` is the first 12 hex characters of sha256 of the project path. It runs `node "${MNEMA_BIN:-<absolute path of scripts/mnema.mjs>}" upkeep --root <project> --background`, the same CLI resolution as the harness hooks, and exits quietly when the CLI or the project's `.mnema/` is gone. It uses a node path that survives upgrades (the Homebrew `bin/node` link rather than a versioned `Cellar` path), falls back to `node` on a PATH it sets itself (schedulers start jobs with a minimal PATH), and logs each run's start, output, and exit status to `<project>/.mnema/cache/schedule.log`.
-- macOS: a per-user launchd agent `~/Library/LaunchAgents/com.mnema.upkeep.<id>.plist`, loaded with `launchctl bootstrap gui/<uid>`. launchd runs a calendar job it missed during sleep when the machine wakes.
-- Linux: a systemd user timer (`~/.config/systemd/user/mnema-upkeep-<id>.{service,timer}`, `Persistent=true`) when `systemctl --user` works; otherwise one line in the user crontab ending with `# mnema-upkeep:<id>`.
-- The time is `upkeep.time` (local, `HH:MM`) or a fixed time between 02:00 and 04:59 derived from the project path, so projects on one machine do not all start at once.
+- The registry `~/.mnema/projects.json` tracks Mnema-enabled project roots (`init` and `SessionStart` register projects automatically). `mnema upkeep --all` prunes missing directories, skips empty stores, repairs each active project's plumbing (`mnema-bin` pin without overwriting, `.mnema/.gitignore`, `.gitattributes`, merge driver, and `post-commit` hook), and runs `mnema upkeep --background` on each one without letting one project's failure block the rest.
+- One global job script (`~/.mnema/schedule/upkeep.sh` on Unix, `~/.mnema/schedule/upkeep.cmd` on Windows) runs `node "${MNEMA_BIN:-<absolute path of scripts/mnema.mjs>}" upkeep --all --background`, exiting quietly when the CLI is gone. It uses a node path that survives upgrades (the Homebrew `bin/node` link rather than a versioned `Cellar` path), falls back to `node` on a minimal PATH it sets itself, and logs each run's start, output, and exit status to `~/.mnema/schedule/upkeep.log` (rotated past 256 KB).
+- macOS: one per-user launchd agent `~/Library/LaunchAgents/com.mnema.upkeep.plist` (`com.mnema.upkeep`), loaded with `launchctl bootstrap gui/<uid>`. launchd runs a calendar job it missed during sleep when the machine wakes.
+- Linux: one systemd user timer (`~/.config/systemd/user/mnema-upkeep.{service,timer}`, `Persistent=true`) when `systemctl --user` works; otherwise one line in the user crontab ending with `# mnema-upkeep`.
+- Windows: one Task Scheduler entry (`Mnema Upkeep`) via `schtasks`.
+- The time is `upkeep.time` (local, `HH:MM`) when passed at install, or `03:15` local time by default.
 
-Install is idempotent: files are rewritten and the agent reloaded only when the content changes, other LaunchAgents, units, and crontab lines are never touched, and a changed time replaces this project's crontab line in place. Uninstall removes only this project's entry and script. Scaffold with `--schedule none` to skip it; when the `CI` environment variable is set the scaffold skips it unless `--schedule local` is passed.
+Install and uninstall are idempotent: files are rewritten and the scheduler entry reloaded only when the content changes, other LaunchAgents, units, scheduled tasks, and crontab lines are never touched, and installing or uninstalling migrates any legacy per-project schedules (`com.mnema.upkeep.<12hex>`, `mnema-upkeep-<12hex>`, `# mnema-upkeep:<12hex>`, and `~/.mnema/schedule/<12hex>.sh`) by registering valid roots into `~/.mnema/projects.json` before removing the legacy entries. Scaffold with `--schedule none` to skip it; when the `CI` environment variable is set the scaffold skips it unless `--schedule local` is passed.
 
 :::caution[Installed outside the repository, and not yet verified on a real machine]
-The schedule is the one piece written to your home directory. `mnema schedule install --dry-run` prints the exact files first, and the install output prints how to remove them by hand. The launchd, systemd, and cron paths are tested against fake scheduler binaries, and the launchd agent has been loaded and unloaded once on a real Mac; whether the job fires nightly on a real machine (including a Mac reached only over SSH, where `launchctl bootstrap` fails and the agent loads at next login) is unverified. `mnema schedule status` shows the last run, so you can check it yourself the morning after.
+The global schedule and `~/.mnema/projects.json` live in your home directory. `mnema schedule install --dry-run` prints the exact files first, and the install output prints how to remove them by hand. The launchd, systemd, cron, and schtasks paths are tested against fake scheduler binaries, and the launchd agent has been loaded and unloaded once on a real Mac; whether the job fires nightly on a real machine (including a Mac reached only over SSH, where `launchctl bootstrap` fails and the agent loads at next login) is unverified. `mnema schedule status` shows the registered projects and last run, so you can check it yourself the morning after.
 :::
 
 ### Catch-Up And The Review Note
 
-A laptop that was off at the scheduled time catches up at the next session: when `upkeep.catch_up_hours` is set (the scaffold writes 36) and the last run finished longer ago than that, or never ran, the session-start hook starts `mnema upkeep --background` detached (time-boxed, and skipped while a run holds the lock). The hook itself returns at once.
+A laptop that was off at the scheduled time catches up at the next session: when `upkeep.catch_up_hours` is set (`36` by default in new and `mnema policy upgrade`d policies) and the last run finished longer ago than that, or never ran, the session-start hook starts `mnema upkeep --background` detached (time-boxed, and skipped while a run holds the lock). The hook itself returns at once.
 
 When the last run left items for a human, session-start boot context ends with one line, for example `2 items need your review: see .mnema/projections/review-digest.md.` That line is the only human touchpoint; everything else is automatic.
 

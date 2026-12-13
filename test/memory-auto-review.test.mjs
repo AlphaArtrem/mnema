@@ -377,11 +377,11 @@ test('the command AI reviewer decides high-risk items only on a confident suppor
     const result = await review(root);
     assert.equal(result.provider, 'command');
     assert.equal(result.items[0].decision, decision, `AI mode ${mode}`);
-    assert.equal(result.items[0].model, 'command:claude-opus-5', 'high risk uses the escalation model');
+    assert.equal(result.items[0].model, 'command:opus', 'high risk uses the escalation model');
     if (mode === 'supports') {
       const events = await readJsonl(root, 'events.jsonl');
       assert.equal(events[0].review.auto_review.ai.verdict, 'supports');
-      assert.equal(events[0].review.auto_review.model, 'command:claude-opus-5');
+      assert.equal(events[0].review.auto_review.model, 'command:opus');
     } else {
       const [escalated] = await readJsonl(root, 'inbox.jsonl');
       assert.equal(escalated.review.state, 'needs-human');
