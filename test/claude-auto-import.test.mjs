@@ -22,7 +22,7 @@ const execFile = promisify(execFileCallback);
 const cliPath = fromRepoRoot('bin', 'mnema.mjs');
 
 async function tempDir(prefix = 'mnema-claude-auto-') {
-  return mkdtemp(join(tmpdir(), prefix));
+  return realpath(await mkdtemp(join(tmpdir(), prefix)));
 }
 
 async function exists(path) {
