@@ -21,7 +21,8 @@ npx mnema setup --apps cursor
 The hooks:
 
 - `sessionStart`: adds the boot card.
-- `beforeShellExecution`: runs the guard and answers Cursor with `allow`, `ask` (needs a person) or `deny` (blocked command or retired script).
+- `beforeSubmitPrompt`: checks prompt context, docs access requests, and context-window watchdogs.
+- `preToolUse`: runs the guard and docs-access check on `Shell|Write|Edit|Read|Grep`, answering Cursor with `allow`, `ask` (needs a person), or `deny` (blocked command or retired script).
 - `preCompact`: saves unrecorded outcomes before the chat is compacted.
 - `stop`: captures repeated shell failures and new scripts.
 

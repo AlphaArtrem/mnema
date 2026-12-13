@@ -2003,7 +2003,7 @@ async function commandHooks(options) {
     }
     const result = await applyUserHooks({ action, target: targets[0], settingsPath: options.settings, dryRun: Boolean(options.dryRun) });
     if (options.json) writeStructured(result);
-    else process.stdout.write(renderHookChanges(result, { heading: `# User-level Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})`, codexUser: targets[0] === 'codex', antigravityUser: targets[0] === 'antigravity' }));
+    else process.stdout.write(renderHookChanges(result, { heading: `# User-level Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})`, codexUser: targets[0] === 'codex', cursorUser: targets[0] === 'cursor', antigravityUser: targets[0] === 'antigravity' }));
     return;
   }
   const targets = unwrap(normalizeHookTargets(options.hooks)).targets;
