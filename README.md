@@ -26,7 +26,6 @@ Live docs: <https://alphaartrem.github.io/mnema/> | Visual walkthrough: <https:/
 | Cursor (also Grok Build) | Hooks + `mnema` CLI (automatic); MCP optional | Cursor rule |
 | Claude Desktop | MCP only | - |
 | ChatGPT desktop | MCP only (global); its chats do not run project hooks | - |
-| Gemini CLI | MCP only | - |
 | VS Code / GitHub Copilot | MCP only | Copilot instructions |
 | Any stdio MCP client | MCP only | - |
 

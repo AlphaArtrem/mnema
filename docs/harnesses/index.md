@@ -20,7 +20,6 @@ Three things can be connected, depending on the app:
 | Claude Desktop | MCP only | - | [Other apps](./other-apps.md#claude-desktop) |
 | Codex CLI / IDE extension | Hooks + CLI (automatic); MCP optional; approve hooks once | `AGENTS.md` | [Codex CLI](./codex.md) |
 | ChatGPT / Codex desktop | MCP only (global); its chats do not run project hooks, use the Codex CLI or IDE extension for hooks | - | [Other apps](./other-apps.md#chatgpt--codex-desktop) |
-| Gemini CLI | MCP only | - | [Other apps](./other-apps.md#gemini-cli) |
 | Antigravity (CLI and desktop) | Hooks + CLI (automatic); MCP optional | `.agents/rules` | [Antigravity](./antigravity.md) |
 | Cursor (also Grok Build) | Hooks + CLI (automatic); MCP optional | `.cursor/rules/mnema.mdc` | [Cursor](./cursor.md) |
 | VS Code / GitHub Copilot | MCP only | `.github/copilot-instructions.md` | [Other apps](./other-apps.md#vs-code-and-github-copilot) |
@@ -34,7 +33,7 @@ Apps with hooks reach memory automatically through hooks and the `mnema` command
 `--mcp-scope user|project` picks where MCP entries go (the wizard asks "all projects (global) or this project only?"). The default is **user** (global). `--scope` only controls hooks.
 
 - **Global entries** carry no `--root`. The server finds the project itself: `--root`, then `MNEMA_ROOT`, then the folder the client reports through MCP roots (the first one holding `.mnema/`), then the folder it was started in. VS Code and Cursor user files use `--root ${workspaceFolder}`.
-- **Project entries** (`.mcp.json`, `.codex/config.toml`, `.gemini/settings.json`, `.vscode/mcp.json`, `.cursor/mcp.json`) are shared with your team.
+- **Project entries** (`.mcp.json`, `.codex/config.toml`, `.vscode/mcp.json`, `.cursor/mcp.json`) are shared with your team.
 - Claude Desktop and Antigravity have only one user-level file, so a project choice falls back to it (pinned to this project with `--root`). Claude Code keeps user-level servers in `~/.claude.json`, which Mnema does not edit: setup prints the `claude mcp add --scope user` command instead.
 
 ## Project or user scope (hooks)
