@@ -119,6 +119,11 @@ mnema import sessions <paths...> [--root <dir>]
 mnema import tests <paths...> [--root <dir>]
 mnema import bundle <bundle-dir> [--dry-run] [--root <dir>]
                verifies checksums and validates; never overwrites existing records
+mnema import claude-auto [--claude-dir <dir>] [--dry-run] [--json]
+               imports Claude Code auto-memory notes (<dir>/projects/<slug>/memory/*.md, default
+               ~/.claude) into each git repository's memory store as reviewable candidates, deduplicated
+               by SHA-256 content hash and redacted for secrets, then archives each migrated memory/
+               directory to memory.migrated-to-aw-<YYYY-MM-DD>
 ```
 
 ## mnema export
