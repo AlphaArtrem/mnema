@@ -77,6 +77,7 @@ import { planAdoption, scaffoldProject } from '../lib/memory/scaffold.mjs';
 import { docImportPlanPayload, planDocImport, renderDocImportPlan } from '../lib/memory/doc-import-plan.mjs';
 import { applyInstructions, instructionsStatus, proposeInstructions } from '../lib/memory/instructions.mjs';
 import { antigravityEmptyStdout, cursorEmptyStdout, runHookCli, writeHookLog } from '../lib/memory/hooks.mjs';
+import { renderHarnessDoctorText, runHarnessDoctor } from '../lib/memory/harness-doctor.mjs';
 import { armBackgroundHardStop, backgroundHardStopSeconds, hardStopProcess } from '../lib/memory/background-hard-stop.mjs';
 import { isRedirected, isStore, resolveCliRoot, rootRefusal } from '../lib/memory/memory-root.mjs';
 import { recordWorktreeShadowNotice } from '../lib/memory/hook-state.mjs';
@@ -235,7 +236,7 @@ function usageBody() {
     '                  [--command <text>]... [--no-learning <reason>] [--commits <n>] [--strict] [--dry-run]',
     '                  [--created-by agent|human] [--root <dir>] [--json]',
     '                  exit 0 closed, 2 strict check failed, 1 error',
-    '  mnema doctor [--root <dir>] [--json]',
+    '  mnema doctor [--harness claude] [--root <dir>] [--json]',
     '  mnema project docs [--root <dir>] [--include-candidates] [--check]',
     '  mnema project docs --sync-blocks <doc...> [--check] [--root <dir>] [--json]',
     '                 --check writes nothing; exit 0 current, 2 out of date, 1 error',
@@ -785,6 +786,13 @@ function parseArgs(argv) {
     if (arg === '--hooks' || arg === '--targets') {
       options.hooks = rest[++index];
       if (options.hooks === undefined) throw new Error('--hooks requires a list, like claude,git or none');
+      continue;
+    }
+
+    if (arg === '--harness') {
+      const value = rest[++index];
+      if (value === undefined || value.trim() === '') throw new Error('--harness requires a value');
+      options.harness = value;
       continue;
     }
 
@@ -1695,6 +1703,21 @@ function renderDoctorText(report) {
 }
 
 async function commandDoctor(options) {
+  if (options.harness !== undefined) {
+    const report = await runHarnessDoctor({
+      harness: options.harness,
+      root: options.root,
+      ...(options.claudeDir ? { claudeDir: options.claudeDir } : {}),
+      ...(options.settings ? { settingsPath: options.settings } : {}),
+    });
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+      return;
+    }
+    process.stdout.write(renderHarnessDoctorText(report));
+    return;
+  }
+
   const repair = await repairMemory(options.root);
   const records = await readValidatedLedgerRecords(options.root);
   // Candidates live in the inbox, not the ledger (pilot bug B5: doctor
@@ -2293,7 +2316,8 @@ async function main() {
     // command reads memory (write-layer.mjs). Setup commands skip it.
     // A plan writes nothing at all, so it skips the recovery too.
     const isClaudeAutoImport = command === 'import' && options.positional[0] === 'claude-auto';
-    if (!STARTUP_RECOVERY_SKIPPED.has(command) && !options.plan && !isClaudeAutoImport) {
+    const isHarnessDoctor = command === 'doctor' && options.harness !== undefined;
+    if (!STARTUP_RECOVERY_SKIPPED.has(command) && !options.plan && !isClaudeAutoImport && !isHarnessDoctor) {
       for (const entry of await recoverPendingWrites(options.root)) process.stderr.write(`self-repair: ${describeRepair(entry)}\n`);
     }
   }

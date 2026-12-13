@@ -242,8 +242,18 @@ mnema close-session [--summary <file|->] [--decision <text>]... [--learned <text
 ## mnema doctor
 
 ```text
-mnema doctor [--root <dir>] [--json]
+mnema doctor [--harness claude] [--root <dir>] [--json]
 ```
+
+Without `--harness`, checks the project memory store for conflicts, disputes, doc contradictions, stale records, and crash leftovers. With `--harness claude`, runs seven read-only checks across the machine's Claude Code setup:
+
+1. `hooks`: all 7 user-level Claude hooks installed in `settings.json`, executable/readable CLI target, and valid literal script paths inside configured hooks.
+2. `auto_memory`: `autoMemoryEnabled` and `autoDreamEnabled` both explicitly `false`.
+3. `auto_compact_window`: positive finite `autoCompactWindow` configured in `settings.modelSettings`, `settings.autoCompactWindow`, `settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`, or `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
+4. `scheduler`: global upkeep scheduler installed and loaded, and every registered project in `~/.mnema/projects.json` exists, has a non-empty store, and is not stale.
+5. `unmigrated_notes`: dry-run check via `import claude-auto` for pending Claude auto-memory notes (skipping off-limits paths without printing note text).
+6. `global_files`: non-AW agents/rules, symlinks pointing outside `~/.agents/`, and project-directory path leaks in `~/.claude/{CLAUDE.md,agents/*.md,rules/**/*.md}`.
+7. `hook_errors`: `error` lines in `<store>/cache/hook.log` and matching `hook_non_blocking_error` entries in recent session transcript tails over the last 7 days.
 
 ## mnema project
 
