@@ -17,6 +17,7 @@ const QUICK_TESTS = [
   'mcp-install.test.mjs',
   'setup-wizard.test.mjs',
   'memory-ai-agy-local.test.mjs',
+  'claude-auto-import.test.mjs',
 ].map((name) => join(testDir, name));
 
 const testsToRun = quickMode

@@ -69,6 +69,7 @@ import { importGitCandidates } from '../lib/memory/importers/git.mjs';
 import { importScriptCandidates } from '../lib/memory/importers/scripts.mjs';
 import { importSessionCandidates } from '../lib/memory/importers/sessions.mjs';
 import { importTestOutputCandidates } from '../lib/memory/importers/tests.mjs';
+import { importClaudeAuto } from '../lib/memory/importers/claude-auto.mjs';
 import { exportSharedLessons, proposeSharedLesson, reviewSharedLesson } from '../lib/memory/federation.mjs';
 import { planAdoption, scaffoldProject } from '../lib/memory/scaffold.mjs';
 import { docImportPlanPayload, planDocImport, renderDocImportPlan } from '../lib/memory/doc-import-plan.mjs';
@@ -162,6 +163,8 @@ function usageBody() {
     '  mnema import tests <paths...> [--root <dir>]',
     '  mnema import bundle <bundle-dir> [--dry-run] [--root <dir>]',
     '                 verifies checksums and validates; never overwrites existing records',
+    '  mnema import claude-auto [--claude-dir <dir>] [--dry-run] [--json]',
+    '                 migrates Claude Code auto-memory notes from <dir>/projects/ (default ~/.claude) into each git repo\'s store as candidates and archives migrated memory/ directories',
     '  mnema export <bundle-dir> [--root <dir>]',
     '                 events, inbox, policy, and schema lock with sha256 manifest; no cache or projections',
     '  mnema record <type> --subject <text> --statement <text> --evidence <kind:ref> [--quote <text>]',
@@ -534,6 +537,13 @@ function parseArgs(argv) {
       const value = rest[++index];
       if (value === undefined) throw new Error('--store requires a directory');
       options.store = resolve(value);
+      continue;
+    }
+
+    if (arg === '--claude-dir') {
+      const value = rest[++index];
+      if (value === undefined) throw new Error('--claude-dir requires a directory');
+      options.claudeDir = resolve(value);
       continue;
     }
 
@@ -1302,7 +1312,19 @@ async function commandImport(options) {
     return appendNewImportCandidates(options, await importer(options.root, paths));
   }
 
-  throw new Error('import requires docs, scripts, git, sessions, tests, or bundle');
+  if (subcommand === 'claude-auto') {
+    if (paths.length > 0) throw new Error('import claude-auto takes no positional arguments');
+    const result = await importClaudeAuto({
+      ...(options.claudeDir ? { claudeDir: options.claudeDir } : {}),
+      dryRun: Boolean(options.dryRun),
+    });
+    if (options.json) writeStructured(result);
+    else process.stdout.write(result.text);
+    if (!result.ok) process.exitCode = 1;
+    return undefined;
+  }
+
+  throw new Error('import requires docs, scripts, git, sessions, tests, bundle, or claude-auto');
 }
 
 // A detached `--background` run has no terminal and no parent waiting on it,
@@ -2123,6 +2145,7 @@ function headlessWriteTarget(command, options) {
   if (command === 'attempt' && options.positional.length > 0) return command;
   if (command === 'migrate' && options.apply) return command;
   if (command === 'retention' && !options.dryRun) return command;
+  if (command === 'import' && options.positional[0] === 'claude-auto' && !options.dryRun) return 'import claude-auto';
   if (command === 'review' && !['list', 'digest'].includes(options.positional[0])) return `review ${options.positional[0] ?? ''}`.trim();
   return null;
 }
@@ -2148,7 +2171,12 @@ async function main() {
 
   // Without --root, find the project's memory instead of trusting cwd, so a
   // linked worktree or subfolder never starts a second, empty store.
-  const resolution = await resolveCliRoot({ cwd: options.root, explicitRoot: options.rootGiven ? options.root : null, command });
+  const resolution = await resolveCliRoot({
+    cwd: options.root,
+    explicitRoot: options.rootGiven ? options.root : null,
+    command,
+    positional: options.positional,
+  });
   // Evidence commits are taken from where the user stands, not from the store's checkout.
   if (!options.rootGiven) options.evidenceDir = options.root;
   options.root = resolution.root;
@@ -2171,7 +2199,8 @@ async function main() {
   // An interrupted write or spooled hook captures are recovered before any
   // command reads memory (write-layer.mjs). Setup commands skip it.
   // A plan writes nothing at all, so it skips the recovery too.
-  if (!STARTUP_RECOVERY_SKIPPED.has(command) && !options.plan) {
+  const isClaudeAutoImport = command === 'import' && options.positional[0] === 'claude-auto';
+  if (!STARTUP_RECOVERY_SKIPPED.has(command) && !options.plan && !isClaudeAutoImport) {
     for (const entry of await recoverPendingWrites(options.root)) process.stderr.write(`self-repair: ${describeRepair(entry)}\n`);
   }
 
