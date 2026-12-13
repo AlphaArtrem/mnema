@@ -15,8 +15,11 @@ import {
   ATTEMPT_CARD_CHARS,
   LINE_WIDTHS,
   RUNNING_STALE_HOURS,
+  attemptsCard,
+  attemptsHint,
   buildAttemptsCard,
   checkAttemptInput,
+  compactAttemptsCard,
   ideaKey,
   listAttempts,
   parseStatement,
@@ -581,4 +584,28 @@ test('a clipped line keeps at least 40 characters of idea and the start of the r
   assert.ok(line.length <= 400);
   assert.match(line, /Compare relay alpha alpha[^—]* — p50 212ms then/);
   assert.ok(line.split(' — ')[0].length - '- 2026-11-20 '.length >= 40);
+});
+
+test('attempts cards, hint, and writeAttempt evidence ref honor MNEMA_CLI_NAME', async () => {
+  const root = await project();
+  const prev = process.env.MNEMA_CLI_NAME;
+  process.env.MNEMA_CLI_NAME = 'aw-memory';
+  try {
+    assert.match(attemptsHint(), /`aw-memory attempt/);
+    assert.match(await sessionAttemptsCard(root), /`aw-memory attempt/);
+
+    const wrote = await writeAttempt(root, { thread: 'speed', idea: 'batch reads', verdict: 'disproved', result: 'n=5 12ms' });
+    assert.equal(wrote.ok, true);
+    const records = await ledger(root);
+    assert.match(records.at(-1).evidence[0].ref, /^cli: aw-memory attempt/);
+
+    const list = await listAttempts(root);
+    assert.match(buildAttemptsCard(list.attempts, { now: new Date() }), /`aw-memory attempt/);
+    assert.match(compactAttemptsCard(list.attempts, { now: new Date() }), /`aw-memory attempt/);
+    assert.match(attemptsCard(await ledger(root), { now: new Date() }), /`aw-memory attempt/);
+    assert.match(await subagentAttemptsCard(root, { now: new Date() }), /`aw-memory attempt`/);
+  } finally {
+    if (prev === undefined) delete process.env.MNEMA_CLI_NAME;
+    else process.env.MNEMA_CLI_NAME = prev;
+  }
 });

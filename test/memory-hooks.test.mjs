@@ -8,12 +8,20 @@ import assert from 'node:assert/strict';
 import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
-import { AUTO_CAPTURE_TAG, HOOK_LOG_FILENAME, MEMORY_CONTEXT_BUDGET, runHook as runHookDirect, SESSION_START_DELTA_LINE } from '../lib/memory/hooks.mjs';
-import { withCacheLock } from '../lib/memory/write-layer.mjs';
+import { AUTO_CAPTURE_TAG, HOOK_LOG_FILENAME, MEMORY_CONTEXT_BUDGET, postCommitHook, runHook as runHookDirect, SESSION_START_DELTA_LINE, sessionCaptureHook, sessionStartDeltaLine } from '../lib/memory/hooks.mjs';
+import { planDocUpdate } from '../lib/memory/doc-update.mjs';
+import { inSessionReviewReason } from '../lib/memory/in-session-review.mjs';
+import { importGitCandidates } from '../lib/memory/importers/git.mjs';
+import { withCacheLock, MEMORY_LOCK_FILENAME } from '../lib/memory/write-layer.mjs';
+import { acquireFileLock } from '../lib/memory/lock.mjs';
 import { BOOT_CARD_CHARS, buildBootCard } from '../lib/memory/boot-card.mjs';
 import { parseTranscript } from '../lib/memory/transcript.mjs';
 import { errorClass, isBenignRun, normalizeFailureCommand } from '../lib/memory/session-failures.mjs';
-import { selectHookFindings } from '../lib/memory/hook-guard.mjs';
+import { renderHookFindings, selectHookFindings } from '../lib/memory/hook-guard.mjs';
+import { checkFreshness, staleNote } from '../lib/memory/freshness.mjs';
+import { evaluateGuard } from '../lib/memory/guard.mjs';
+import { writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
+import { renderSearchMatchesCompact } from '../lib/memory/projections.mjs';
 import {
   CHAINED_SUFFIX,
   DEFAULT_MEMORY_BIN,
@@ -957,7 +965,8 @@ test('hooks install merges into settings.json, keeps user hooks, and is byte-sta
   assert.deepEqual(merged.hooks.Stop[0], userSettings.hooks.Stop[0]);
   assert.equal(merged.hooks.PreToolUse[1].matcher, 'Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob');
   assert.equal(merged.hooks.UserPromptSubmit[0].hooks[0].command, hookCommand('user-prompt-submit'));
-  assert.equal(merged.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact');
+  assert.equal(merged.hooks.SessionStart[0].matcher, undefined);
+  assert.equal('matcher' in merged.hooks.SessionStart[0], false);
   assert.equal(merged.hooks.SessionEnd[0].matcher, undefined);
   assert.equal(merged.hooks.SubagentStart.length, 1);
   assert.equal(merged.hooks.SubagentStart[0].matcher, undefined);
@@ -1221,4 +1230,225 @@ test('user-prompt-submit context watchdog tracks 150K/200K thresholds, handoff c
   });
   assert.equal(disabledRes.code, 0);
   assert.equal(disabledRes.stdout, '');
+});
+
+test('hooks install deletes legacy SessionStart matcher on re-run without emitting matcher: null', async () => {
+  const root = await project();
+  const settingsPath = join(root, '.claude', 'settings.json');
+  await mkdir(join(root, '.claude'), { recursive: true });
+  await writeFile(settingsPath, JSON.stringify({
+    hooks: {
+      SessionStart: [{ matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', command: hookCommand('session-start'), timeout: 10 }] }],
+    },
+  }, null, 2));
+
+  const install = await runCli(['hooks', 'install', '--hooks', 'claude', '--root', root, '--json']);
+  assert.equal(install.code, 0, install.stderr);
+  const raw = await readFile(settingsPath, 'utf8');
+  assert.doesNotMatch(raw, /"matcher":\s*null/);
+  const merged = JSON.parse(raw);
+  assert.equal('matcher' in merged.hooks.SessionStart[0], false);
+});
+
+test('hooks and helpers honor MNEMA_CLI_NAME across session-start, prompts, guard, pre-commit, doc-update, and review', async () => {
+  const root = await project({
+    policy: {
+      ...withAiOff(),
+      mode: 'block-capable',
+      context: { boot: 'lite', docs_access: 'warn', watchdog: { enabled: true, warn: 100, handoff: 200 } },
+      domains: [{ name: 'live', outcome: 'block', reason: 'Live only.', paths: ['live/**'] }],
+    },
+    records: [memoryRecord('mem_cli_guard_trap', { subject: 'live trap', statement: 'Do not touch live.', triggers: { paths: ['live/**'] } })],
+  });
+  await git(root, ['init', '-q']);
+  await git(root, ['config', 'user.email', 'test@example.com']);
+  await git(root, ['config', 'user.name', 'Test']);
+
+  const prev = process.env.MNEMA_CLI_NAME;
+  process.env.MNEMA_CLI_NAME = 'aw-memory';
+  try {
+    assert.equal(sessionStartDeltaLine(), 'Project memory unchanged since this session\'s earlier card (aw-memory boot --lite to reprint).');
+
+    const s1 = await runHookDirect('session-start', JSON.stringify({ session_id: 'cli-name-1', source: 'startup', cwd: root }), { root });
+    assert.match(additionalContext(s1.stdout, 'SessionStart'), /`aw-memory search "<topic>"`/);
+    const s1Resume = await runHookDirect('session-start', JSON.stringify({ session_id: 'cli-name-1', source: 'resume', cwd: root }), { root });
+    assert.equal(additionalContext(s1Resume.stdout, 'SessionStart'), sessionStartDeltaLine());
+
+    // Full boot mode also honors MNEMA_CLI_NAME (including staleNote)
+    await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({
+      ...defaultPolicy(),
+      ...withAiOff(),
+      mode: 'block-capable',
+      context: { boot: 'full', docs_access: 'warn', watchdog: { enabled: true } },
+      domains: [{ name: 'live', outcome: 'block', reason: 'Live only.', paths: ['live/**'] }],
+    }), 'utf8');
+    await mkdir(join(root, 'docs'), { recursive: true });
+    await writeFile(join(root, 'docs', 'mem_cli_guard_trap.md'), 'other content\n', 'utf8');
+    await checkFreshness(root);
+    const sFull = await runHookDirect('session-start', JSON.stringify({ session_id: 'cli-name-full', source: 'startup', cwd: root }), { root });
+    const sFullText = additionalContext(sFull.stdout, 'SessionStart');
+    assert.match(sFullText, /Hooks: the aw-memory guard/);
+    assert.match(sFullText, /`aw-memory freshness recheck` rechecks them/);
+    assert.match(staleNote(2), /`aw-memory freshness recheck`/);
+
+    // >3 guard findings, evaluateGuard notes, writeStageOrHandoff, compact search footer, and isBenignRun
+    const manyFindings = Array.from({ length: 4 }, (_, idx) => ({
+      outcome: 'warn',
+      rule: 'policy.command',
+      pattern: `cmd-${idx}`,
+      message: `warn ${idx}`,
+      record_ids: [],
+      matched: [],
+    }));
+    const rendered = renderHookFindings(manyFindings, [], 'aw-memory guard warning:');
+    assert.match(rendered.text, /\+1 more \(run aw-memory guard to list them all\)/);
+
+    const guardRes = evaluateGuard([
+      memoryRecord('mem_auto_warn', {
+        type: 'invariant',
+        statement: 'Editing live/a.txt breaks things.',
+        evidence: [{ kind: 'file', ref: 'live/a.txt:1', quote: 'x', observed_at: T0 }],
+        review: { state: 'reviewed', reviewed_by: 'auto', reviewed_at: T0 },
+      }),
+      memoryRecord('mem_stale_warn', {
+        type: 'invariant',
+        statement: 'Editing live/a.txt is guarded.',
+        evidence: [{ kind: 'file', ref: 'live/a.txt:1', quote: 'x', observed_at: T0 }],
+        freshness: { state: 'needs_recheck' },
+      }),
+    ], { ...defaultPolicy(), mode: 'block-capable', record_outcomes: { ...defaultPolicy().record_outcomes, invariant: 'block' } }, { paths: ['live/a.txt'] }, { root });
+    assert.match(guardRes.notes.find((n) => n.kind === 'auto_review').message, /\(aw-memory review\)/);
+    assert.match(guardRes.notes.find((n) => n.kind === 'freshness').message, /`aw-memory freshness recheck`/);
+
+    const stageRes = await writeStageOrHandoff(root, 'state', 'Phase C2 testing');
+    assert.equal(stageRes.ok, true);
+    const eventsAfterStage = (await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    assert.match(eventsAfterStage.at(-1).evidence[0].ref, /^cli: aw-memory stage/);
+
+    const compactSearch = renderSearchMatchesCompact([memoryRecord('mem_search_1')]);
+    assert.match(compactSearch, /details: `aw-memory show <id>`/);
+
+    assert.equal(isBenignRun({ command: 'rm -rf /tmp/x', output: 'aw-memory guard stopped this Bash call', exitCode: 2, error: '' }), true);
+
+    // user-prompt-submit docs note & watchdog
+    const transcript = join(root, 'wd.jsonl');
+    await writeFile(transcript, `${JSON.stringify({
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 160000 } },
+    })}\n`, 'utf8');
+    const up = await runHookDirect('user-prompt-submit', JSON.stringify({ session_id: 'cli-name-up', transcript_path: transcript, cwd: root, prompt: 'use the docs please' }), { root });
+    const upText = additionalContext(up.stdout, 'UserPromptSubmit');
+    assert.match(upText, /aw-memory: the user asked for the project docs/);
+    assert.match(upText, /aw-memory watchdog:/);
+
+    // pre-tool-use block message
+    const blocked = await runHookDirect('pre-tool-use', JSON.stringify({ session_id: 'cli-name-ptu', cwd: root, tool_name: 'Edit', tool_input: { file_path: join(root, 'live', 'a.txt') } }), { root });
+    assert.equal(blocked.exitCode, 2);
+    assert.match(blocked.stderr, /aw-memory guard stopped this Edit call/);
+
+    // pre-commit block message
+    await mkdir(join(root, 'live'), { recursive: true });
+    await writeFile(join(root, 'live', 'a.txt'), 'hi\n', 'utf8');
+    await git(root, ['add', 'live/a.txt']);
+    const pc = await runHookDirect('pre-commit', '', { root, cwd: root });
+    assert.equal(pc.exitCode, 2);
+    assert.match(pc.stderr, /aw-memory guard stopped this commit/);
+
+    // planDocUpdate & inSessionReviewReason
+    const docPlan = planDocUpdate({
+      input: {},
+      sessionEntry: {},
+      mode: 'warn',
+      files: ['src/app.js'],
+      coverage: { docs: { 'docs/app.md': { fact_ids: ['mem_doc_1'] } } },
+      records: [memoryRecord('mem_doc_1', { statement: 'src/app.js boots the app.' })],
+      docs: { globs: ['docs/*.md'], covered: new Set(['docs/app.md']) },
+      cli: '/path/to/aw-memory',
+    });
+    assert.equal(docPlan.ask, true);
+    assert.match(docPlan.reason, /^aw-memory: this session changed files/);
+    assert.match(inSessionReviewReason([{ id: 'mem_1', type: 'decision', subject: 'test' }], 1), /^aw-memory: 1 low-risk memory candidate/);
+    assert.match(inSessionReviewReason([{ id: 'mem_1', type: 'decision', subject: 'test' }], 1), /`aw-memory review list`/);
+  } finally {
+    if (prev === undefined) delete process.env.MNEMA_CLI_NAME;
+    else process.env.MNEMA_CLI_NAME = prev;
+  }
+});
+
+test('postCommitHook skips storeDir-only commits, skips archived/existing candidate IDs without duplicate_id, and surfaces corpus errors', async () => {
+  const root = await project({ policy: {} });
+  await git(root, ['init', '-q']);
+  await git(root, ['config', 'user.email', 'test@example.com']);
+  await git(root, ['config', 'user.name', 'Test']);
+
+  // Normal commit imported
+  await writeFile(join(root, 'src.js'), 'export const x = 1;\n', 'utf8');
+  await git(root, ['add', 'src.js']);
+  await git(root, ['commit', '-q', '-m', 'Add src']);
+
+  const first = await postCommitHook(root);
+  assert.equal(first.trigger, true);
+  assert.match(first.log, /imported 1 commit candidate/);
+
+  // Re-running when candidate is already in inbox skips before appendImportCandidates (no trigger)
+  const dupInbox = await postCommitHook(root);
+  assert.equal(dupInbox.trigger, false);
+  assert.equal(dupInbox.log, null);
+
+  // Move candidate to events.archive.jsonl and clear inbox -> still skipped with no ledger.duplicate_id and no trigger
+  const [candidate] = await importGitCandidates(root, { limit: 1 });
+  await writeFile(join(root, '.mnema', 'inbox.jsonl'), '', 'utf8');
+  await writeFile(join(root, '.mnema', 'events.archive.jsonl'), `${JSON.stringify(candidate)}\n`, 'utf8');
+  const dupArchived = await postCommitHook(root);
+  assert.equal(dupArchived.trigger, false);
+  assert.equal(dupArchived.log, null);
+
+  // Store-dir-only commit under MNEMA_STORE_DIR=.aw/memory is skipped
+  const storeRoot = await mkdtemp(join(tmpdir(), 'mnema-awstore-'));
+  await git(storeRoot, ['init', '-q']);
+  await git(storeRoot, ['config', 'user.email', 'test@example.com']);
+  await git(storeRoot, ['config', 'user.name', 'Test']);
+  await mkdir(join(storeRoot, '.aw', 'memory'), { recursive: true });
+  await writeFile(join(storeRoot, '.aw', 'memory', 'events.jsonl'), '', 'utf8');
+  await writeFile(join(storeRoot, '.aw', 'memory', 'inbox.jsonl'), '', 'utf8');
+  await writeFile(join(storeRoot, '.aw', 'memory', 'policy.yaml'), 'mode: warn-only\n', 'utf8');
+  await git(storeRoot, ['add', '.aw/memory']);
+  await git(storeRoot, ['commit', '-q', '-m', 'Memory update']);
+  const prevStore = process.env.MNEMA_STORE_DIR;
+  process.env.MNEMA_STORE_DIR = '.aw/memory';
+  try {
+    const skippedStore = await postCommitHook(storeRoot);
+    assert.equal(skippedStore.trigger, false);
+    assert.equal(skippedStore.log, null);
+  } finally {
+    if (prevStore === undefined) delete process.env.MNEMA_STORE_DIR;
+    else process.env.MNEMA_STORE_DIR = prevStore;
+  }
+
+  // Spooling under lock still works with the pre-check
+  await writeFile(join(root, 'src2.js'), 'export const y = 2;\n', 'utf8');
+  await git(root, ['add', 'src2.js']);
+  await git(root, ['commit', '-q', '-m', 'Add src2']);
+  const lock = await acquireFileLock(join(root, '.mnema', 'cache', MEMORY_LOCK_FILENAME), { waitMs: 500 });
+  assert.ok(lock, 'lock acquired for spool test');
+  try {
+    const spooled = await postCommitHook(root);
+    assert.equal(spooled.trigger, true);
+    assert.match(spooled.log, /spooled 1 commit candidate\(s\): memory was busy/);
+  } finally {
+    await lock.release();
+  }
+
+  // Corrupt corpus surfaces diagnostic in log
+  await writeFile(join(root, '.mnema', 'events.jsonl'), '{bad json\n', 'utf8');
+  const broken = await postCommitHook(root);
+  assert.equal(broken.trigger, false);
+  assert.match(broken.log, /^commit import failed:/);
+});
+
+test('sessionCaptureHook logs missing transcript ENOENT at level info', async () => {
+  const root = await project({ policy: {} });
+  const res = await sessionCaptureHook(root, { transcript_path: join(root, 'missing.jsonl') }, 'stop');
+  assert.equal(res.log, 'capture skipped: transcript not found');
+  assert.equal(res.level, 'info');
 });

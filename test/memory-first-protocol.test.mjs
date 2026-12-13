@@ -17,8 +17,8 @@ import { fromRepoRoot } from './helpers/paths.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { runHook } from '../lib/memory/hooks.mjs';
-import { detectDocsRequest, classifyToolCall, decideDocsAccess } from '../lib/memory/docs-access.mjs';
-import { findContextBlocks, patchInstructionText, renderAgentProtocolSection } from '../lib/memory/instructions.mjs';
+import { detectDocsRequest, classifyToolCall, decideDocsAccess, docsAccessMessage } from '../lib/memory/docs-access.mjs';
+import { findContextBlocks, hasAgentProtocol, patchInstructionText, renderAgentProtocolSection } from '../lib/memory/instructions.mjs';
 import { buildBootContext } from '../lib/memory/projections.mjs';
 import { bootMemory } from '../lib/memory/operations.mjs';
 import { retireCoveredPlaceholders } from '../lib/memory/placeholder-retire.mjs';
@@ -618,4 +618,42 @@ test('boot carries a one-line memory coverage note', async () => {
   const start = await hook(root, 'session-start', { source: 'startup' });
   assert.match(start.context, /Memory: 1\/3 docs current, 1 not imported, 1 changed since import/);
   assert.match(start.context, /project docs are for humans: read them only when the user asks/);
+});
+
+test('renderAgentProtocolSection, hasAgentProtocol, classifyToolCall, and docsAccessMessage honor MNEMA_CLI_NAME', () => {
+  assert.equal(hasAgentProtocol('run `mnema boot --task x`'), true);
+  assert.equal(hasAgentProtocol('run `aw-memory boot --task x`'), true);
+  assert.equal(hasAgentProtocol('call `mnema_boot`'), true);
+
+  const prevCli = process.env.MNEMA_CLI_NAME;
+  const prevDir = process.env.MNEMA_STORE_DIR;
+  process.env.MNEMA_CLI_NAME = 'custom-mem';
+  process.env.MNEMA_STORE_DIR = '.aw/memory';
+  try {
+    const section = renderAgentProtocolSection();
+    assert.match(section, /`\.aw\/memory\/`/);
+    assert.match(section, /`\.aw\/memory\/bin\/mnema`/);
+    assert.match(section, /`custom-mem boot --task "<task>"`/);
+    assert.match(section, /`custom-mem close-session`/);
+    assert.match(section, /`\.aw\/memory\/projections\/`/);
+    assert.equal(hasAgentProtocol('run `custom-mem boot --task x`'), true);
+
+    const call = classifyToolCall({ tool_name: 'Bash', tool_input: { command: 'custom-mem docs intent docs/traps.md' } }, { docs: { globs: ['docs/*.md'], covered: new Set() }, pathRoot: '/work' });
+    assert.deepEqual(call.edits, ['docs/traps.md']);
+    assert.equal(call.intent, true);
+
+    const awCall = classifyToolCall({ tool_name: 'Bash', tool_input: { command: 'aw-memory docs intent docs/traps.md' } }, { docs: { globs: ['docs/*.md'], covered: new Set() }, pathRoot: '/work' });
+    assert.deepEqual(awCall.edits, ['docs/traps.md']);
+    assert.equal(awCall.intent, true);
+
+    const blocked = docsAccessMessage({ action: 'block', paths: ['docs/traps.md'] }, { cli: '/bin/custom-mem', tool: 'Read' });
+    assert.match(blocked, /^custom-mem stopped this Read call:/);
+    const warned = docsAccessMessage({ action: 'warn', paths: ['docs/traps.md'] }, { cli: '/bin/custom-mem', tool: 'Read' });
+    assert.match(warned, /^custom-mem: `docs\/traps\.md`/);
+  } finally {
+    if (prevCli === undefined) delete process.env.MNEMA_CLI_NAME;
+    else process.env.MNEMA_CLI_NAME = prevCli;
+    if (prevDir === undefined) delete process.env.MNEMA_STORE_DIR;
+    else process.env.MNEMA_STORE_DIR = prevDir;
+  }
 });
