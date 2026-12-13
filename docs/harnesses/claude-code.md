@@ -21,7 +21,7 @@ Or choose Claude Code in the wizard. Claude Desktop is covered in [Other apps](.
 
 The hooks:
 
-- `SessionStart` (startup, resume, clear, compact): adds the boot card plus current stage and handoff.
+- `SessionStart`: adds the boot card plus current stage and handoff.
 - `UserPromptSubmit`: notices reads of docs you did not ask for and points the agent at memory first.
 - `PreToolUse` (`Bash`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Read`, `Grep`, `Glob`): runs the guard before the action.
 - `Stop` and `SessionEnd`: capture newly run scripts and repeated shell failures.

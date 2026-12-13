@@ -84,6 +84,7 @@ import { aiStatus, resetAvailability, setKey } from '../lib/memory/ai-status.mjs
 import { foldSupersession, readJsonlFile } from '../lib/memory/store.mjs';
 import { findArchived, runRetention } from '../lib/memory/retention.mjs';
 import { buildBootCard } from '../lib/memory/boot-card.mjs';
+import { cliName } from '../lib/memory/layout.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
 import { currentHandoff, currentStage, handoffCompleteness, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, writeAttempt } from '../lib/memory/attempts.mjs';
@@ -1093,11 +1094,12 @@ function retrievalJson(options, payload, result) {
 async function commandBoot(options) {
   if (options.lite) {
     const inputs = unwrap(await loadBootCardInputs(options.root));
+    const name = cliName();
     if (options.json) {
-      const card = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: 'mnema', notes: inputs.liveStateNotes });
+      const card = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: name, name, notes: inputs.liveStateNotes });
       process.stdout.write(`${JSON.stringify({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, card_chars: card.length }, null, 2)}\n`);
     } else {
-      process.stdout.write(buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: 'mnema', notes: inputs.liveStateNotes }));
+      process.stdout.write(buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: name, name, notes: inputs.liveStateNotes }));
     }
     return;
   }

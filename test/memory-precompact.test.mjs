@@ -254,3 +254,15 @@ test('every session card says to save before a manual /compact, with and without
   assert.match(withAttempts, /cache warmup/);
   assert.match(withAttempts, BEFORE_MANUAL);
 });
+
+test('compactInstructions honors MNEMA_CLI_NAME', () => {
+  const prev = process.env.MNEMA_CLI_NAME;
+  process.env.MNEMA_CLI_NAME = 'aw-memory';
+  try {
+    assert.match(compactInstructions('aw-memory'), /^aw-memory project memory is re-injected/);
+  } finally {
+    if (prev === undefined) delete process.env.MNEMA_CLI_NAME;
+    else process.env.MNEMA_CLI_NAME = prev;
+  }
+  assert.match(compactInstructions('mnema'), /^Mnema project memory is re-injected/);
+});

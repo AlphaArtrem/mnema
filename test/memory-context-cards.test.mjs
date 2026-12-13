@@ -2,6 +2,8 @@
 // budget, handoff staleness, local dates, the write-syntax line, redaction
 // that keeps filenames, and lightweight loaders.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { fromRepoRoot } from './helpers/paths.mjs';
+import { cliName } from '../lib/memory/layout.mjs';
 import { MEMORY_TYPES } from '../lib/memory/schema.mjs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -376,4 +378,49 @@ test('MEMORY_CONTEXT_BUDGET is 4000 and reserves >= 5900 chars under harness lim
   assert.equal(MEMORY_CONTEXT_BUDGET, 4000);
   const reserved = HOOK_LIMITS.totalContextChars - HOOK_LIMITS.contextMargin - MEMORY_CONTEXT_BUDGET;
   assert.ok(reserved >= 5900, `expected >= 5900 reserved chars, got ${reserved}`);
+});
+
+test('cliName, buildBootCard, buildSubagentCard, buildStatusLine, and boot --lite honor MNEMA_CLI_NAME', async () => {
+  assert.equal(cliName({}), 'mnema');
+  assert.equal(cliName({ MNEMA_CLI_NAME: '   ' }), 'mnema');
+  assert.equal(cliName({ MNEMA_CLI_NAME: ' aw-memory ' }), 'aw-memory');
+
+  const prev = process.env.MNEMA_CLI_NAME;
+  process.env.MNEMA_CLI_NAME = 'aw-memory';
+  try {
+    const card = buildBootCard({
+      stage: null,
+      handoff: { text: '# Next\n1. ship it', created_at: '2026-12-04T10:00:00Z' },
+      notes: [buildStatusLine({ stale: 2 })],
+    });
+    assert.doesNotMatch(card, /`mnema`/);
+    assert.match(card, /aw-memory stage "<where we are>"/);
+    assert.match(card, /`aw-memory search "<topic>"`/);
+    assert.match(card, /full: `aw-memory handoff`/);
+    assert.match(card, /2 possibly stale \(`aw-memory freshness recheck`\)/);
+
+    const shimmed = buildBootCard({ cli: '/opt/bin/aw-memory.mjs' });
+    assert.match(shimmed, /^`aw-memory` = \/opt\/bin\/aw-memory\.mjs/m);
+    assert.match(shimmed, /`aw-memory search "<topic>"`/);
+
+    const directOverride = buildBootCard({ cli: 'custom-cli' });
+    assert.doesNotMatch(directOverride, /^`custom-cli` =/m);
+    assert.match(directOverride, /`custom-cli search "<topic>"`/);
+
+    const sub = buildSubagentCard({ stage: { text: 'Phase one' } });
+    assert.equal(sub, 'Stage: Phase one\nProject memory: `aw-memory search "<topic>"`');
+  } finally {
+    if (prev === undefined) delete process.env.MNEMA_CLI_NAME;
+    else process.env.MNEMA_CLI_NAME = prev;
+  }
+
+  const root = await mkdtemp(join(tmpdir(), 'mnema-boot-cliname-'));
+  await initMemoryProject(root);
+  const res = spawnSync(process.execPath, [fromRepoRoot('bin', 'mnema.mjs'), 'boot', '--lite', '--root', root], {
+    env: { ...process.env, MNEMA_CLI_NAME: 'aw-memory', MNEMA_DISCOVERY: 'off', MNEMA_SCHEDULE: 'off' },
+    encoding: 'utf8',
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /aw-memory search "<topic>"/);
+  assert.doesNotMatch(res.stdout, /`mnema`/);
 });
