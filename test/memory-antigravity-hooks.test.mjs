@@ -21,9 +21,11 @@ import {
 import {
   HOOK_EVENTS,
   HOOK_LOG_FILENAME,
+  PROMPT_CONTEXT_BUDGET,
   readHookStdin,
   runHook,
   salvageHookInput,
+  SESSION_START_DELTA_LINE,
   slimHookInput,
   userWrittenPrompt,
 } from '../lib/memory/hooks.mjs';
@@ -1068,4 +1070,80 @@ test('Antigravity PreInvocation gates on invocationNum === 0 and runs context wa
     invocationNum: 0,
   })));
   assert.equal(salvaged.invocationNum, 0);
+});
+
+test('Antigravity unchanged resume <= 120 chars, PreInvocation enforces <= 3000 budget, and non-git directive <= 450 chars', async (t) => {
+  const dir = await fixture(t);
+  const root = join(dir, 'proj');
+  await mkdir(root);
+  await initMemoryProject(root);
+  await writeStageOrHandoff(root, 'state', 'antigravity resume stage');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({
+    ...defaultPolicy(),
+    context: { docs_access: 'warn', human_docs: ['docs/**'] },
+  }));
+  await mkdir(join(root, 'docs'));
+  await writeFile(join(root, 'docs', 'guide.md'), '# Guide\n');
+
+  const userOpts = {
+    antigravityUser: true,
+    env: { MNEMA_DISCOVERY: 'off', MNEMA_HOME: join(dir, 'mnema-home') },
+    cwd: root,
+  };
+
+  const startupMsg = injectedMessage(await runHook('session-start', JSON.stringify({
+    conversationId: 'agy-resume-budget',
+    workspacePaths: [root],
+    cwd: root,
+    hookEventName: 'SessionStart',
+    source: 'startup',
+  }), userOpts));
+  assert.ok(startupMsg.length <= 4000, `startup message exceeded 4000: ${startupMsg.length}`);
+
+  const resumeMsg = injectedMessage(await runHook('session-start', JSON.stringify({
+    conversationId: 'agy-resume-budget',
+    workspacePaths: [root],
+    cwd: root,
+    hookEventName: 'SessionStart',
+    source: 'resume',
+  }), userOpts));
+  assert.equal(resumeMsg, SESSION_START_DELTA_LINE);
+  assert.ok(resumeMsg.length <= 120, `resume delta exceeded 120: ${resumeMsg.length}`);
+
+  const transcript = join(dir, 'agy-budget-tx.jsonl');
+  await writeFile(transcript, `${JSON.stringify({
+    step_index: 1,
+    type: 'PLANNER_RESPONSE',
+    input_tokens: 10_000,
+    cache_read_tokens: 150_000,
+    tool_calls: [],
+  })}\n`, 'utf8');
+  const promptMsg = injectedMessage(await runHook('user-prompt-submit', JSON.stringify({
+    conversationId: 'agy-resume-budget',
+    transcriptPath: transcript,
+    workspacePaths: [root],
+    cwd: root,
+    hookEventName: 'PreInvocation',
+    invocationNum: 0,
+    lastUserInput: '<USER_REQUEST>Please read docs/guide.md</USER_REQUEST>',
+  }), userOpts));
+  assert.match(promptMsg, /160K/);
+  assert.match(promptMsg, /asked for the project docs/);
+  assert.ok(promptMsg.length <= PROMPT_CONTEXT_BUDGET, `PreInvocation exceeded ${PROMPT_CONTEXT_BUDGET}: ${promptMsg.length}`);
+
+  const nonGitDir = join(dir, 'non-git-agy');
+  await mkdir(nonGitDir);
+  const nonGitMsg = injectedMessage(await runHook('session-start', JSON.stringify({
+    conversationId: 'agy-nongit-1',
+    workspacePaths: [nonGitDir],
+    cwd: nonGitDir,
+    hookEventName: 'SessionStart',
+    source: 'startup',
+  }), {
+    antigravityUser: true,
+    env: { MNEMA_DISCOVERY: 'off', MNEMA_AUTO_INIT_ALLOW_TMP: '1', MNEMA_HOME: join(dir, 'mnema-home') },
+    cwd: nonGitDir,
+  }));
+  assert.match(nonGitMsg, /not a git repo/);
+  assert.ok(nonGitMsg.length <= 450, `non-git directive exceeded 450: ${nonGitMsg.length}`);
 });
