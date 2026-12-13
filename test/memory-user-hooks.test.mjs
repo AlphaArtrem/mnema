@@ -39,10 +39,14 @@ test('user install creates the file with gated commands and is idempotent', asyn
   const json = await readJson(settings);
   assert.deepEqual(Object.keys(json.hooks).sort(), ['PreCompact', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'UserPromptSubmit', 'PreToolUse'].sort());
   assert.equal('matcher' in json.hooks.SessionStart[0], false, 'SessionStart omits matcher');
-  for (const groups of Object.values(json.hooks)) {
+  for (const [eventName, groups] of Object.entries(json.hooks)) {
     for (const hook of groups.flatMap((group) => group.hooks)) {
-      assert.match(hook.command, /^d="\$\{CLAUDE_PROJECT_DIR:-\$PWD\}"; if \[ ! -d "\$d\/\.mnema" \]; then r=\$\(git -C "\$d" rev-parse --show-toplevel.*--git-common-dir/);
-      assert.match(hook.command, /\[ -d "\$r\/\.mnema" \] \|\| \[ -d "\$\{c%\/\.git\}\/\.mnema" \] \|\| exit 0; fi; if \[ -d "\$d\/\.git" \]; then g=.*MNEMA_BIN/);
+      if (eventName === 'SessionStart') {
+        assert.match(hook.command, /^d="\$\{CLAUDE_PROJECT_DIR:-\$PWD\}"; .*MNEMA_AUTO_INIT_ALLOW_TMP.*if \[ -d "\$d\/\.git" \]; then g=.*MNEMA_BIN/);
+      } else {
+        assert.match(hook.command, /^d="\$\{CLAUDE_PROJECT_DIR:-\$PWD\}"; if \[ ! -d "\$d\/\.mnema" \]; then r=\$\(git -C "\$d" rev-parse --show-toplevel.*--git-common-dir/);
+        assert.match(hook.command, /\[ -d "\$r\/\.mnema" \] \|\| \[ -d "\$\{c%\/\.git\}\/\.mnema" \] \|\| exit 0; fi; if \[ -d "\$d\/\.git" \]; then g=.*MNEMA_BIN/);
+      }
     }
   }
   const before = await readFile(settings, 'utf8');
