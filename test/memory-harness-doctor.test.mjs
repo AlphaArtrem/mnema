@@ -1,5 +1,5 @@
 import { execFile as execFileCallback } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, realpath, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -838,4 +838,51 @@ test('wrapped attachment/data hook errors, empty-store hook.log, mixed .aw/memor
   assert.equal(report.checks.hook_errors.transcript_errors.length, 2);
   assert.ok(report.checks.hook_errors.transcript_errors.some((e) => e.error === 'attachment failure'));
   assert.ok(report.checks.hook_errors.transcript_errors.some((e) => e.error === 'data failure'));
+});
+
+test('extractHookScriptTargets detects f="${VAR:-<path>}" hooks and AW_HOME/AW_USER_SETTINGS resolve claudeDir', async (t) => {
+  const base = await tempDir('mnema-doctor-aw-env-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const fx = await createHealthyFixture(base);
+  const awHome = join(base, 'aw-home');
+  const awClaudeDir = join(awHome, '.claude');
+  const awSettingsPath = join(awClaudeDir, 'settings.json');
+  await mkdir(awClaudeDir, { recursive: true });
+  await mkdir(join(awClaudeDir, 'agents'), { recursive: true });
+  await mkdir(join(awClaudeDir, 'rules'), { recursive: true });
+  await writeFile(join(awClaudeDir, 'CLAUDE.md'), '# Global\n', 'utf8');
+  await writeFile(join(awClaudeDir, 'agents', 'custom-project.md'), '# Leak agent\n', 'utf8');
+
+  const missingHook = join(base, 'missing-aw-health-hook.mjs');
+  const settingsDoc = JSON.parse(await readFile(fx.settingsPath, 'utf8'));
+  settingsDoc.hooks.SessionStart.push({
+    hooks: [{ type: 'command', command: `f="\${AW_HEALTH_HOOK:-${missingHook}}"; [ -f "$f" ] || exit 0; exec node "$f"`, timeout: 5 }],
+  });
+  await writeFile(awSettingsPath, `${JSON.stringify(settingsDoc, null, 2)}\n`, 'utf8');
+
+  let seenHookEnv = null;
+  const report = await runClaudeDoctor({
+    root: fx.projectRoot,
+    env: { HOME: fx.home, AW_HOME: awHome, AW_USER_SETTINGS: awSettingsPath, MNEMA_DISCOVERY: 'off' },
+    now: fx.now,
+    hookStatusFn: async (root, opts) => {
+      seenHookEnv = opts.env;
+      return fx.hookStatusFn(root, opts);
+    },
+    scheduleStatusFn: fx.scheduleStatusFn,
+    importClaudeAutoFn: async ({ claudeDir: dir }) => ({
+      ok: true,
+      claude_dir: dir,
+      totals: { projects_scanned: 0, imported_notes: 0, off_limits: 0, errors: 0 },
+      projects: [],
+    }),
+  });
+
+  assert.equal(seenHookEnv.AW_HOME, awHome);
+  assert.equal(seenHookEnv.AW_USER_SETTINGS, awSettingsPath);
+  assert.equal(report.checks.global_files.claude_dir, awClaudeDir);
+  assert.equal(report.checks.hooks.ok, false);
+  assert.ok(report.checks.hooks.broken_targets.some((t) => t.path === missingHook && t.reason === 'missing'));
+  assert.equal(report.checks.global_files.ok, false);
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'non_aw_agent' && f.file === 'agents/custom-project.md'));
 });
