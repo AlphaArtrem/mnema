@@ -22,7 +22,7 @@ npx mnema setup --apps antigravity
 The hooks:
 
 - `SessionStart`: adds the boot card.
-- `PreInvocation`: watches for reads of docs you did not ask for.
+- `PreInvocation`: on turn 0 (`invocationNum === 0`), watches for reads of docs you did not ask for and runs the context watchdog; later tool-loop invocations emit `{}`.
 - `PreToolUse` (`run_command`, `edit_file`, `write_file`, `read_file`): runs the guard.
 - `PostInvocation`: delivers non-blocking guard notes.
 - `Stop`: captures session outcomes, scripts and repeated failures.

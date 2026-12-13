@@ -84,7 +84,7 @@ import { foldSupersession, readJsonlFile } from '../lib/memory/store.mjs';
 import { findArchived, runRetention } from '../lib/memory/retention.mjs';
 import { buildBootCard } from '../lib/memory/boot-card.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
-import { currentHandoff, currentStage, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
+import { currentHandoff, currentStage, handoffCompleteness, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, writeAttempt } from '../lib/memory/attempts.mjs';
 import {
   applyCursorExtras,
@@ -211,9 +211,9 @@ function usageBody() {
     '  mnema stage ["<text>"] [--root <dir>] [--json]',
     '                 records the project stage (one line, up to 500 characters); with no text prints the current one;',
     '                 accepted at once, latest wins, never enters the review queue',
-    '  mnema handoff ["<text>" | --file <path> | --stdin] [--root <dir>] [--json]',
+    '  mnema handoff ["<text>" | --file <path> | --stdin | --check] [--root <dir>] [--json]',
     '                 records what the next session needs (up to 6000 characters and 80 lines); with no input prints',
-    '                 the latest handoff; accepted at once, latest wins, never enters the review queue',
+    '                 the latest handoff; --check verifies the 5 required fields without writing (exit 0 complete, 2 incomplete)',
     '  mnema attempt "<idea>" --thread <name> --verdict running|disproved|confirmed|inconclusive',
     '                  [--result "<numbers>"] [--ref "<path or note>"] [--root <dir>] [--json]',
     '                 records one idea tested in a line of work and its outcome; accepted at once, latest wins per',
@@ -1487,18 +1487,36 @@ async function commandAmend(options) {
 // record it; bare, they print the current one.
 async function commandStageOrHandoff(options, kind) {
   const name = kind === 'state' ? 'stage' : 'handoff';
+  if (kind === 'state' && options.check) throw new Error('stage does not support --check');
   let text;
   if (options.positional.length > 0) text = options.positional.join(' ');
   else if (kind === 'handoff' && options.file) text = await readFile(options.file, 'utf8');
   else if (kind === 'handoff' && options.stdin) text = await readStdin();
 
   if (text === undefined) {
+    if (kind === 'handoff' && options.check) {
+      const current = await currentHandoff(options.root);
+      const status = handoffCompleteness(current);
+      if (options.json) {
+        process.stdout.write(`${JSON.stringify({ ok: status.complete, complete: status.complete, missing: status.missing, present: status.present, handoff: current }, null, 2)}\n`);
+      } else if (!current) {
+        process.stdout.write(`Handoff incomplete: no handoff recorded (missing: ${status.missing.join(', ')}).\n`);
+      } else if (status.complete) {
+        process.stdout.write(`Handoff complete (${current.id}, ${current.created_at}).\n`);
+      } else {
+        process.stdout.write(`Handoff incomplete (${current.id}, ${current.created_at}); missing: ${status.missing.join(', ')}.\n`);
+      }
+      if (!status.complete) process.exitCode = 2;
+      return;
+    }
     const current = kind === 'state' ? await currentStage(options.root) : await currentHandoff(options.root);
     if (options.json) process.stdout.write(`${JSON.stringify({ ok: true, [name]: current }, null, 2)}\n`);
     else if (!current) process.stdout.write(`No ${name} recorded.\n`);
     else process.stdout.write(`${current.text}\n(${current.created_at}, ${current.id})\n`);
     return;
   }
+
+  if (options.check) throw new Error(`${name} --check cannot be combined with text, --file, or --stdin`);
 
   const result = await withOneLineErrors(() => writeStageOrHandoff(options.root, kind, text, { evidenceDir: options.evidenceDir }));
   if (!result.ok) printDiagnosticsAndExit(result.diagnostics);

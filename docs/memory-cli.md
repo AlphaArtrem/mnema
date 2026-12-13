@@ -203,10 +203,12 @@ mnema stage ["<text>"] [--root <dir>] [--json]
 ## mnema handoff
 
 ```text
-mnema handoff ["<text>" | --file <path> | --stdin] [--root <dir>] [--json]
+mnema handoff ["<text>" | --file <path> | --stdin | --check] [--root <dir>] [--json]
                records what the next session needs (up to 6000 characters and 80 lines); with no input prints
-               the latest handoff; accepted at once, latest wins, never enters the review queue
+               the latest handoff; --check verifies the 5 required fields without writing (exit 0 complete, 2 incomplete)
 ```
+
+With `--check`, `mnema handoff` inspects the current handoff read-only for the five required fields (`stage`, `open tasks`, `files touched`, `failing tests`, `next command`, where `"none"` is valid for `failing tests`), exiting `0` when complete or `2` with the missing field list when incomplete or absent.
 
 ## mnema attempt
 
