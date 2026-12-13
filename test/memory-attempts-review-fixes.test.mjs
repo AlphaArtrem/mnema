@@ -160,16 +160,22 @@ test('hooks in a worktree with an untracked store use the main checkout and log 
   assert.ok(log.includes(join(wt, '.mnema')), log);
 });
 
-test('a git-tracked store in a linked worktree keeps winning but warns that it hides the main store', async () => {
+test('a git-tracked store in a linked worktree is shadowed by main and records provenance on main', async () => {
   const { main, wt } = await repoWithWorktree();
   assert.equal((await run(['init', '--root', wt])).code, 0);
   git(wt, 'add', '-f', '.mnema/events.jsonl');
   git(wt, 'commit', '-q', '-m', 'track store');
+  const beforeWt = (await events(wt)).length;
   const written = await run(['attempt', 'Tracked store idea', '--thread', 'speed', '--verdict', 'disproved', '--result', 'slower'], { cwd: wt });
   assert.equal(written.code, 0, written.stderr);
-  assert.ok((await events(wt)).some((line) => line.includes('Tracked store idea')));
-  assert.ok(!(await events(main)).some((line) => line.includes('Tracked store idea')));
-  assert.match(written.stderr, /hides/);
+  assert.equal((await events(wt)).length, beforeWt, 'tracked worktree store is never written');
+  const mainLines = await events(main);
+  const hit = mainLines.find((line) => line.includes('Tracked store idea'));
+  assert.ok(hit, 'the attempt went to the main checkout');
+  const parsed = JSON.parse(hit);
+  assert.equal(parsed.origin_branch, 'feature');
+  assert.equal(parsed.origin_worktree, wt);
+  assert.match(written.stderr, /ignoring the git-tracked store/i);
   assert.ok(written.stderr.includes(main), written.stderr);
 });
 

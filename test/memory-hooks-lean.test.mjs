@@ -258,17 +258,16 @@ test('resume and compact cards say they replace the earlier copy and drop the st
 // ---------------------------------------------------------------------------
 // 7. Linked worktree notice
 
-test('a linked worktree without its own store says capture is off there', async () => {
+test('a linked worktree without its own store routes reads and writes to the main checkout', async () => {
   const root = await project({ gitInit: true });
   const tree = `${root}-wt`;
   await git(root, ['worktree', 'add', '-q', '-b', 'feature-x', tree]);
   const inTree = runHook('session-start', { source: 'startup', cwd: tree }, { cwd: tree });
   const text = context(inTree.stdout, 'SessionStart');
-  assert.match(text, /capture is off/i);
-  assert.match(text, /close-session/);
-  assert.match(text, /attempt/);
+  assert.match(text, /Linked worktree: reading and writing the main checkout's memory/i);
+  assert.doesNotMatch(text, /capture is off/i);
   const main = context(runHook('session-start', { source: 'startup', cwd: root }, { cwd: root }).stdout, 'SessionStart');
-  assert.doesNotMatch(main, /capture is off/i);
+  assert.doesNotMatch(main, /Linked worktree:/i);
 });
 
 // ---------------------------------------------------------------------------
@@ -393,4 +392,34 @@ test('session-start in a project that is not a git work tree logs no team-files 
     assert.equal(result.code, 0, result.stderr);
   }
   assert.doesNotMatch(await hookLog(root), /team files not ensured/);
+});
+
+test('tracked worktree store shadow notice is emitted once per session and recorded in hook-state and hook.log', async () => {
+  const root = await project({ gitInit: true });
+  const tree = `${root}-wt-tracked`;
+  await git(root, ['worktree', 'add', '-q', '-b', 'feature-shadow', tree]);
+  assert.equal(spawnSync(process.execPath, [fromRepoRoot('bin', 'mnema.mjs'), 'init', '--root', tree], {
+    env: { ...process.env, MNEMA_SCHEDULE: 'off', MNEMA_DISCOVERY: 'off' },
+    encoding: 'utf8',
+  }).status, 0);
+  await git(tree, ['add', '-f', '.mnema/events.jsonl']);
+  await git(tree, ['commit', '-q', '-m', 'track worktree store']);
+
+  const first = runHook('session-start', { source: 'startup', session_id: 's-shadow-1', cwd: tree }, { cwd: tree });
+  assert.equal(first.code, 0, first.stderr);
+  const firstText = context(first.stdout, 'SessionStart');
+  assert.match(firstText, /Shadowed store in worktree .* is ignored; using main checkout store/);
+  const stateAfterFirst = await readHookState(root);
+  assert.equal(stateAfterFirst.sessions['s-shadow-1']?.worktree_shadow_noticed, true);
+  assert.match(await hookLog(root), /Shadowed store in worktree/);
+
+  // Same session on resume or second startup does not repeat the shadow notice.
+  const resumed = runHook('session-start', { source: 'resume', session_id: 's-shadow-1', cwd: tree }, { cwd: tree });
+  assert.doesNotMatch(context(resumed.stdout, 'SessionStart'), /Shadowed store in worktree/);
+  const secondStart = runHook('session-start', { source: 'startup', session_id: 's-shadow-1', cwd: tree }, { cwd: tree });
+  assert.doesNotMatch(context(secondStart.stdout, 'SessionStart'), /Shadowed store in worktree/);
+
+  // A new session sees the shadow notice once.
+  const otherSession = runHook('session-start', { source: 'startup', session_id: 's-shadow-2', cwd: tree }, { cwd: tree });
+  assert.match(context(otherSession.stdout, 'SessionStart'), /Shadowed store in worktree/);
 });

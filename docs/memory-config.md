@@ -55,8 +55,8 @@ Local state in `cache/`. Never commit it: add `.mnema/cache/` (and `.mnema/bin/`
 | `cache/spool/` | Hook captures written while another process held the lock; the next lock holder drains them into the inbox. | hooks |
 | `cache/quarantine/` | Bytes that self-repair removed: a `.data` file and a `.json` report each. Never deleted automatically. | self-repair |
 | `cache/recovery.jsonl` | Log of every self-repair. | self-repair |
-| `cache/hook-state.json`, `hook-state.lock` | Per-session hook capture state and its lock. | hooks |
-| `cache/hook.log` | Hook errors and background-start notes, including hooks skipped in a linked worktree. | hooks |
+| `cache/hook-state.json`, `hook-state.lock` | Per-session hook capture state (including one-time shadowed-worktree notice flags) and its lock. | hooks |
+| `cache/hook.log` | Hook errors, shadow-worktree notices, and background-start notes, including hooks skipped in a submodule. | hooks |
 | `cache/schedule.log` | One start line, the output, and the exit status of each scheduled upkeep run (rotated past 256 KB). | the scheduled job |
 | `cache/validated-snapshot.json` | The fingerprint of the records files and validator version from the last clean load, its validity flags, and the dispute map; a matching load skips re-validation. Disposable. |
 | `cache/embeddings/<provider>.vec` and `<provider>.idx.json`, `embeddings/auto-provider.json`, `embeddings.lock` | Record and archive chunk vectors per provider (half-precision rows appended to `.vec`, older Float32 files read and converted by `embeddings warm`, keys and the archive map in the small index; an older `<provider>.json` cache is converted once on the next write or `embeddings warm`), the cached `auto` provider choice, and their lock. `embeddings warm` and upkeep delete another provider's cache that has not been touched for 14 days. | semantic search, `embeddings warm`, `upkeep` |
@@ -67,6 +67,8 @@ Local state in `cache/`. Never commit it: add `.mnema/cache/` (and `.mnema/bin/`
 | `cache/upkeep.lock`, `upkeep-last.json` | The upkeep lock and the last run's record (times, per-step results, `needs_review`). | `upkeep` |
 
 A transfer bundle (`mnema export <dir>`) contains `events.jsonl`, `inbox.jsonl`, `freshness.jsonl` when present, `policy.yaml`, `schemas.lock.json`, and a `manifest.json` with sha256 checksums. It never contains the cache or projections.
+
+Records written from git worktrees or named branches may carry optional `origin_branch` and `origin_worktree` fields under `project-memory.event.v1` (`schemas.lock.json` is unchanged); older records without those fields remain valid. Evidence verification and freshness checks resolve unmerged branch records against `origin_worktree` or the `origin_branch` git blob until the branch merges into `HEAD`, and boot/attempts cards render `[branch: B] (branch only)` when viewed from other branches.
 
 Outside `.mnema/`, the scaffold and `mnema hooks install` write harness and Git hooks (`.claude/settings.json`, `.codex/hooks.json`, `.git/hooks/post-commit`, and optionally `pre-commit`) and the command shim `.mnema/bin/mnema`, and `schedule install` writes a user-level launchd agent, systemd timer, or crontab line, or with `--ci github` a GitHub Actions workflow. See [Hooks And The Guard](./hooks-and-guard.md) and [Maintenance](./project-memory-maintenance.md).
 

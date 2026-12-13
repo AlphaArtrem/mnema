@@ -469,7 +469,7 @@ test('Codex PreCompact stays silent on stdout when capture fails', async (t) => 
   assert.match(hookLog, /ENOTDIR|transcript not found/);
 });
 
-test('Codex linked worktree borrows the card and guard without filing its edits in main memory', async (t) => {
+test('Codex linked worktree routes card, guard, and captures to main memory while rejecting forged pointers', async (t) => {
   const dir = await fixture(t);
   const main = join(dir, 'main');
   const worktree = join(dir, 'linked');
@@ -488,19 +488,25 @@ test('Codex linked worktree borrows the card and guard without filing its edits 
   const tool = { ...event, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf build' } };
   const guard = await runHook('pre-tool-use', JSON.stringify(tool), options);
   assert.match(hookContext(guard, 'PreToolUse'), /rm -rf \*/);
+  const transcriptPath = join(worktree, 'codex-session.jsonl');
+  const codexLog = [
+    { type: 'session_meta', payload: { id: 'linked' } },
+    { type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', call_id: '1', input: '*** Begin Patch\n*** Add File: bin/wt-script.sh\n+echo hi\n*** End Patch' } },
+    { type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: '1', output: 'Exit code: 0\nSuccess.' } },
+  ];
+  await writeFile(transcriptPath, codexLog.map((entry) => JSON.stringify(entry)).join('\n'));
   const inbox = join(main, '.mnema', 'inbox.jsonl');
-  const before = await readFile(inbox, 'utf8');
-  const stop = await runHook('stop', JSON.stringify({ ...event, hook_event_name: 'Stop' }), options);
+  const stop = await runHook('stop', JSON.stringify({ ...event, hook_event_name: 'Stop', transcript_path: transcriptPath }), options);
   assert.equal(stop.exitCode, 0);
   assert.equal(stop.stdout, '');
-  assert.equal(await readFile(inbox, 'utf8'), before);
+  const inboxLines = (await readFile(inbox, 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  assert.equal(inboxLines.length, 1);
+  assert.match(inboxLines[0].origin_worktree, /linked$/);
+  assert.equal(inboxLines[0].origin_branch, undefined, 'detached worktree omits origin_branch');
   const preCompact = { ...event, hook_event_name: 'PreCompact', trigger: 'manual' };
   const compact = await runHook('pre-compact', JSON.stringify(preCompact), options);
   assert.equal(compact.exitCode, 0);
   assert.equal(compact.stdout, '');
-  assert.equal(await readFile(inbox, 'utf8'), before);
-  const hookLog = await readFile(join(main, '.mnema', 'cache', 'hook.log'), 'utf8');
-  assert.match(hookLog, /skipped in linked worktree/);
   const imitation = join(dir, 'imitation');
   await mkdir(imitation);
   await writeFile(join(imitation, '.git'), await readFile(join(worktree, '.git')));

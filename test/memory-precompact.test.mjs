@@ -188,7 +188,7 @@ test('with attempts the compact line is added once and a full card stays under t
   assert.match(compact, /Record each test the same turn/);
 });
 
-test('pre-compact in a linked worktree that borrows the main memory prints the instructions and files nothing', async () => {
+test('pre-compact in a linked worktree routes captures to the main memory with provenance and prints instructions', async () => {
   const base = await mkdtemp(join(tmpdir(), 'mnema-precompact-wt-'));
   const main = join(base, 'main');
   const wt = join(base, 'wt');
@@ -197,15 +197,17 @@ test('pre-compact in a linked worktree that borrows the main memory prints the i
   git(main, 'commit', '-q', '--allow-empty', '-m', 'init');
   assert.equal(cli(['init', '--root', main]).code, 0);
   git(main, 'worktree', 'add', '-q', wt, '-b', 'wt');
-  const transcript = join(wt, 'session.jsonl');
-  await writeFile(transcript, `${line('user', 'ran a benchmark: 36 vs 38 min, ruled out')}\n`);
-  const before = await readFile(inboxPath(main), 'utf8').catch(() => '');
+  const wtTranscript = await transcript(wt);
   // No --root: the hook resolves the worktree the way a real session does.
-  const input = JSON.stringify({ hook_event_name: 'PreCompact', trigger: 'auto', session_id: 's1', transcript_path: transcript, cwd: wt });
+  const input = JSON.stringify({ hook_event_name: 'PreCompact', trigger: 'auto', session_id: 's1', transcript_path: wtTranscript, cwd: wt });
   const result = spawnSync(process.execPath, [cliPath, 'hook', 'pre-compact'], { cwd: wt, env: cleanEnv(), input, encoding: 'utf8' });
   assert.equal(result.status, 0);
   assert.match(result.stdout, /Not yet in memory/);
-  assert.equal(await readFile(inboxPath(main), 'utf8').catch(() => ''), before, 'the worktree must not file candidates into the main memory');
+  const inboxText = await readFile(inboxPath(main), 'utf8');
+  assert.match(inboxText, /npm run build/);
+  const [candidate] = inboxText.trim().split('\n').map((row) => JSON.parse(row));
+  assert.equal(candidate.origin_branch, 'wt');
+  assert.match(candidate.origin_worktree, /\/wt$/);
 });
 
 test('the user-level gated command runs pre-compact in a linked worktree of a memory project', async () => {

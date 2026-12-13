@@ -332,7 +332,7 @@ test('B8: the job uses a stable node path, sets PATH, and logs to the project ca
 // ---------------------------------------------------------------------------
 // B9: hooks in linked worktrees
 
-test('B9: a commit in a linked worktree never writes the main checkout memory', async () => {
+test('B9: a commit in a linked worktree imports into the main checkout memory with provenance', async () => {
   const main = await mkdtemp(join(tmpdir(), 'mnema-worktree-'));
   await git(main, ['init', '-q']);
   await writeFile(join(main, 'app.js'), 'console.log(1);\n', 'utf8');
@@ -350,13 +350,15 @@ test('B9: a commit in a linked worktree never writes the main checkout memory', 
   const installed = await applyHooks(main, { targets: ['git'] });
   assert.equal(installed.changes[0].result, 'created');
 
-  // A real commit in the worktree fires the shared post-commit hook.
+  // A real commit in the worktree fires the shared post-commit hook and records worktree provenance in main.
   await writeFile(join(worktree, 'feature.js'), 'export const x = 1;\n', 'utf8');
   await git(worktree, ['add', 'feature.js']);
   await git(worktree, ['commit', '-q', '-m', 'Worktree feature']);
-  assert.deepEqual(await readJsonl(join(main, '.mnema', 'inbox.jsonl')), [], 'no candidate in the main checkout');
-  const log = await readFile(join(main, '.mnema', 'cache', 'hook.log'), 'utf8');
-  assert.match(log, /post-commit info skipped in linked worktree .*agent-one/);
+  const wtInbox = await readJsonl(join(main, '.mnema', 'inbox.jsonl'));
+  assert.equal(wtInbox.length, 1, 'worktree commit imported into main inbox');
+  assert.match(wtInbox[0].statement, /Worktree feature/);
+  assert.equal(wtInbox[0].origin_branch, 'agent-one');
+  assert.match(wtInbox[0].origin_worktree, /agent-one$/);
 
   // Read-only events still use the main checkout's memory, with worktree paths.
   const env = cleanEnv({ CLAUDE_PROJECT_DIR: worktree });
@@ -372,8 +374,9 @@ test('B9: a commit in a linked worktree never writes the main checkout memory', 
   await git(main, ['add', 'main.js']);
   await git(main, ['commit', '-q', '-m', 'Main change']);
   const inbox = await readJsonl(join(main, '.mnema', 'inbox.jsonl'));
-  assert.equal(inbox.length, 1);
-  assert.match(inbox[0].statement, /Main change/);
+  assert.equal(inbox.length, 2);
+  assert.match(inbox[1].statement, /Main change/);
+  assert.equal(inbox[1].origin_worktree, undefined);
 });
 
 // ---------------------------------------------------------------------------
