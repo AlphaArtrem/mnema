@@ -47,7 +47,7 @@ test('dev-checkout entries use a stable node link on PATH when it is this same n
   const env = { ...s.env, PATH: `${other}:${same}` };
   assert.equal(stableNodePath({ env, platform: 'darwin' }), join(same, 'node'));
   assert.equal(stableNodePath({ env: { PATH: other }, platform: 'darwin' }), process.execPath, 'no matching link: this node');
-  const r = await applyMcp(s.root, { ...s, env, clients: ['gemini-cli'], scope: 'project', action: 'install' });
+  const r = await applyMcp(s.root, { ...s, env, clients: ['claude-code'], scope: 'project', action: 'install' });
   assert.equal((await readJson(r.changes[0].path)).mcpServers.mnema.command, join(same, 'node'));
 });
 
@@ -69,7 +69,6 @@ test('mcpConfigPath resolves each client on darwin, win32, and linux', () => {
   assert.equal(mcpConfigPath('claude-desktop', win).path, win32.join('C:\\Users\\a\\AppData\\Roaming', 'Claude', 'claude_desktop_config.json'));
   for (const ctx of [darwin, linux]) {
     assert.equal(mcpConfigPath('codex', ctx).path, posix.join(ctx.home, '.codex', 'config.toml'));
-    assert.equal(mcpConfigPath('gemini-cli', ctx).path, posix.join(ctx.home, '.gemini', 'settings.json'));
     assert.equal(mcpConfigPath('antigravity', ctx).path, posix.join(ctx.home, '.gemini', 'config', 'mcp_config.json'));
   }
   assert.equal(mcpConfigPath('codex', win).path, win32.join('C:\\Users\\a', '.codex', 'config.toml'));
@@ -78,7 +77,6 @@ test('mcpConfigPath resolves each client on darwin, win32, and linux', () => {
   const project = { ...linux, scope: 'project' };
   assert.equal(mcpConfigPath('claude-code', project).path, posix.join(root, '.mcp.json'));
   assert.equal(mcpConfigPath('codex', project).path, posix.join(root, '.codex', 'config.toml'));
-  assert.equal(mcpConfigPath('gemini-cli', project).path, posix.join(root, '.gemini', 'settings.json'));
   assert.equal(mcpConfigPath('vscode', project).path, posix.join(root, '.vscode', 'mcp.json'));
   const winProject = { ...win, scope: 'project', root: 'C:\\work\\proj' };
   assert.equal(mcpConfigPath('claude-code', winProject).path, 'C:\\work\\proj\\.mcp.json');
@@ -91,7 +89,21 @@ test('mcpConfigPath resolves each client on darwin, win32, and linux', () => {
   // Desktop apps have one config: project scope still points at the user file.
   assert.equal(mcpConfigPath('claude-desktop', project).path, mcpConfigPath('claude-desktop', linux).path);
   assert.equal(mcpConfigPath('antigravity', project).path, mcpConfigPath('antigravity', linux).path);
-  assert.deepEqual(MCP_CLIENTS, ['claude-code', 'claude-desktop', 'codex', 'gemini-cli', 'antigravity', 'vscode']);
+  assert.deepEqual(MCP_CLIENTS, ['claude-code', 'claude-desktop', 'codex', 'antigravity', 'vscode']);
+  assert.equal(MCP_CLIENTS.includes('gemini-cli'), false);
+});
+
+test('gemini-cli is retired and rejected with guidance to use antigravity', async (t) => {
+  const s = await sandbox(t);
+  assert.throws(
+    () => mcpConfigPath('gemini-cli', { root: s.root, scope: 'user', env: s.env, platform: 'darwin', home: s.home }),
+    (err) => /gemini-cli/i.test(err.message) && /retired|no longer supported/i.test(err.message) && /antigravity/i.test(err.message),
+  );
+  await assert.rejects(
+    () => applyMcp(s.root, { ...s, clients: ['gemini-cli'], scope: 'project', action: 'install' }),
+    (err) => /gemini-cli/i.test(err.message) && /retired|no longer supported/i.test(err.message) && /antigravity/i.test(err.message),
+  );
+  assert.throws(() => mcpConfigPath('bogus-client', { root: s.root }), /unknown MCP client: bogus-client/);
 });
 
 test('JSON clients: install is idempotent, preserves siblings, and uninstall removes only mnema', async (t) => {
@@ -121,13 +133,13 @@ test('JSON clients: install is idempotent, preserves siblings, and uninstall rem
 
 test('creating a project file then uninstalling leaves no empty file; dry run writes nothing', async (t) => {
   const s = await sandbox(t);
-  const opts = { ...s, clients: ['gemini-cli'], scope: 'project' };
+  const opts = { ...s, clients: ['claude-code'], scope: 'project' };
   const dry = await applyMcp(s.root, { ...opts, action: 'install', dryRun: true });
   assert.equal(dry.changes[0].result, 'created');
-  assert.equal(await exists(join(s.root, '.gemini', 'settings.json')), false);
+  assert.equal(await exists(join(s.root, '.mcp.json')), false);
   assert.equal((await applyMcp(s.root, { ...opts, action: 'install' })).changes[0].result, 'created');
   assert.equal((await applyMcp(s.root, { ...opts, action: 'uninstall' })).changes[0].result, 'removed');
-  assert.equal(await exists(join(s.root, '.gemini', 'settings.json')), false);
+  assert.equal(await exists(join(s.root, '.mcp.json')), false);
 });
 
 test('invalid JSON is refused and left untouched', async (t) => {
@@ -194,12 +206,11 @@ test('vscode writes servers with type stdio; user scope follows the open folder 
   assert.equal(await exists(join(s.home, '.claude.json')), false);
 });
 
-test('a global codex or gemini-cli entry has no --root so each project is picked up at run time', async (t) => {
+test('a global codex entry has no --root so each project is picked up at run time', async (t) => {
   const s = await sandbox(t);
-  const r = await applyMcp(s.root, { ...s, clients: ['codex', 'gemini-cli'], scope: 'user', action: 'install' });
-  assert.deepEqual(r.changes.map((c) => c.result), ['created', 'created']);
+  const r = await applyMcp(s.root, { ...s, clients: ['codex'], scope: 'user', action: 'install' });
+  assert.deepEqual(r.changes.map((c) => c.result), ['created']);
   assert.doesNotMatch(await readFile(r.changes[0].path, 'utf8'), /--root/);
-  assert.equal((await readJson(r.changes[1].path)).mcpServers.mnema.args.includes('--root'), false);
 });
 
 test('codex TOML: managed block inserts, replaces, and removes; other content is kept', async (t) => {
@@ -283,17 +294,15 @@ test('copilot instructions: managed block create, idempotent, preserve, remove',
 
 import { chmod } from 'node:fs/promises';
 
-test('user-level CLI files (Codex, Gemini CLI) omit --root; desktop app files keep it', async (t) => {
+test('user-level CLI files (Codex) omit --root; desktop app files keep it', async (t) => {
   const s = await sandbox(t);
-  const cli = await applyMcp(s.root, { ...s, clients: ['codex', 'gemini-cli'], scope: 'user', action: 'install' });
-  assert.deepEqual(cli.changes.map((c) => c.result), ['created', 'created']);
-  const gemini = await readJson(cli.changes[1].path);
-  assert.deepEqual(gemini.mcpServers.mnema.args, [DEV_BIN]);
+  const cli = await applyMcp(s.root, { ...s, clients: ['codex'], scope: 'user', action: 'install' });
+  assert.deepEqual(cli.changes.map((c) => c.result), ['created']);
   assert.doesNotMatch(await readFile(cli.changes[0].path, 'utf8'), /--root/);
   const desktop = await applyMcp(s.root, { ...s, clients: ['claude-desktop'], scope: 'user', action: 'install' });
   assert.deepEqual((await readJson(desktop.changes[0].path)).mcpServers.mnema.args.slice(-2), ['--root', s.root]);
-  const project = await applyMcp(s.root, { ...s, clients: ['gemini-cli'], scope: 'project', action: 'install' });
-  assert.deepEqual((await readJson(project.changes[0].path)).mcpServers.mnema.args.slice(-2), ['--root', s.root]);
+  const project = await applyMcp(s.root, { ...s, clients: ['codex'], scope: 'project', action: 'install' });
+  assert.match(await readFile(project.changes[0].path, 'utf8'), /--root/);
 });
 
 test('desktop apps launch with an absolute node found on PATH (symlink kept) and an absolute script', { skip: process.platform === 'win32' && 'needs a POSIX symlink and exec bit' }, async (t) => {

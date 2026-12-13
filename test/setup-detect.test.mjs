@@ -29,7 +29,9 @@ const base = (s, extra = {}) => ({
 });
 
 test('APP_IDS lists every supported client', () => {
-  assert.deepEqual(APP_IDS, ['claude-code', 'claude-desktop', 'codex', 'chatgpt-desktop', 'gemini-cli', 'antigravity', 'cursor', 'vscode']);
+  assert.deepEqual(APP_IDS, ['claude-code', 'claude-desktop', 'codex', 'chatgpt-desktop', 'antigravity', 'cursor', 'vscode']);
+  assert.equal(APP_IDS.includes('gemini-cli'), false);
+  assert.equal(APP_IDS.includes('antigravity'), true);
 });
 
 test('nothing installed: every app is undetected and nothing throws', async (t) => {
@@ -58,7 +60,7 @@ test('CLIs on an injected PATH and fake .app bundles are detected', { skip: proc
   const { apps, aiClis } = await detectEnvironment(base(s));
   assert.deepEqual(apps['claude-code'].cli, { found: true, path: claude });
   assert.equal(apps['claude-code'].detected, true);
-  assert.equal(apps['gemini-cli'].detected, true);
+  assert.equal('gemini-cli' in apps, false);
   assert.equal(apps['claude-desktop'].desktop.path, join(s.apps, 'Claude.app'));
   assert.equal(apps.cursor.desktop.found, true);
   assert.equal(apps.cursor.cli.found, false);
@@ -69,6 +71,15 @@ test('CLIs on an injected PATH and fake .app bundles are detected', { skip: proc
   assert.equal(aiClis.claude.found, true);
   assert.equal(aiClis.codex.found, false);
   assert.equal(typeof aiClis.agy.found, 'boolean');
+});
+
+test('antigravity agy CLI on PATH is detected as both app CLI and aiCli', { skip: process.platform === 'win32' && 'needs POSIX exec bits and a ":" PATH' }, async (t) => {
+  const s = await sandbox(t);
+  const agy = await fakeBinary(s.bin, 'agy');
+  const { apps, aiClis } = await detectEnvironment(base(s));
+  assert.deepEqual(apps.antigravity.cli, { found: true, path: agy });
+  assert.equal(apps.antigravity.detected, true);
+  assert.deepEqual(aiClis.agy, { found: true, path: agy });
 });
 
 test('Cursor is detected under its newer macOS app name, Grok Build.app', async (t) => {

@@ -10,7 +10,7 @@ import { APP_IDS } from '../lib/memory/setup-detect.mjs';
 import { applyActions, readCurrentState } from '../lib/memory/setup-apply.mjs';
 import { applyUserHooks } from '../lib/memory/hook-install.mjs';
 import {
-  appConnected, defaultChoices, normalizeSetupFlags, parseSetupFlag, planSetup, renderStatus, runSetup, wantsPrompts, wantsWizard,
+  SETUP_APP_CHOICES, appConnected, defaultChoices, normalizeSetupFlags, parseSetupFlag, planSetup, renderStatus, runSetup, wantsPrompts, wantsWizard,
 } from '../lib/memory/setup-wizard.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 
@@ -168,10 +168,10 @@ test('MCP is opt-in for hook apps and on for MCP-only apps, and an existing entr
   const detected = fakeDetected();
   const fresh = (flags) => defaultChoices({ detected, current: emptyCurrent(), flags });
   const mcpOf = (choices, id) => choices.appComponents[id].mcp;
-  const apps = ['claude-code', 'codex', 'chatgpt-desktop', 'antigravity', 'cursor', 'vscode', 'claude-desktop', 'gemini-cli'];
+  const apps = ['claude-code', 'codex', 'chatgpt-desktop', 'antigravity', 'cursor', 'vscode', 'claude-desktop'];
   const plain = fresh({ apps });
   for (const id of ['claude-code', 'codex', 'antigravity', 'cursor']) assert.equal(mcpOf(plain, id), false, id);
-  for (const id of ['vscode', 'claude-desktop', 'gemini-cli', 'chatgpt-desktop']) assert.equal(mcpOf(plain, id), true, id);
+  for (const id of ['vscode', 'claude-desktop', 'chatgpt-desktop']) assert.equal(mcpOf(plain, id), true, id);
   const planned = planSetup({ detected, current: emptyCurrent(), choices: plain }).map(keyOf);
   assert.ok(planned.includes('hooks:cursor:install'));
   assert.ok(!planned.includes('mcp:cursor:install'));
@@ -197,8 +197,8 @@ test('vscode adds Copilot instructions and generic prints a config snippet', () 
 });
 
 test('defaults: detected apps on first run, connected apps on re-run, flags override', () => {
-  const detected = fakeDetected(['cursor', 'gemini-cli']);
-  assert.deepEqual(defaultChoices({ detected, current: emptyCurrent() }).apps, ['gemini-cli', 'cursor']);
+  const detected = fakeDetected(['cursor', 'claude-code']);
+  assert.deepEqual(defaultChoices({ detected, current: emptyCurrent() }).apps, ['claude-code', 'cursor']);
   const connected = emptyCurrent({ hooks: { claude: true } });
   const again = defaultChoices({ detected, current: connected });
   assert.deepEqual(again.apps, ['claude-code']);
@@ -224,6 +224,11 @@ test('setup flags parse and validate', () => {
   assert.throws(() => normalizeSetupFlags({ ai: 'bogus' }), /--ai must be one of/);
   assert.throws(() => normalizeSetupFlags({ embeddings: 'bogus' }), /--embeddings must be one of/);
   assert.throws(() => normalizeSetupFlags({ scope: 'galaxy' }), /--scope/);
+  assert.equal(SETUP_APP_CHOICES.includes('gemini-cli'), false);
+  assert.throws(
+    () => normalizeSetupFlags({ apps: ['gemini-cli'] }),
+    (err) => /gemini-cli/i.test(err.message) && /retired|no longer supported/i.test(err.message) && /antigravity/i.test(err.message),
+  );
   assert.throws(() => normalizeSetupFlags({ apps: ['notepad'] }), /Unknown app/);
   assert.equal(normalizeSetupFlags({}, { user: true }).scope, 'user');
 });
@@ -276,7 +281,7 @@ test('--dry-run shows the plan and writes nothing', async (t) => {
 
 test('a second run reports every step unchanged', async (t) => {
   const sb = await sandbox(t);
-  const flags = { raw: { apps: ['claude-code', 'gemini-cli', 'vscode', 'cursor', 'codex'], ai: 'none' }, shared: { yes: true } };
+  const flags = { raw: { apps: ['claude-code', 'vscode', 'cursor', 'codex'], ai: 'none' }, shared: { yes: true } };
   const first = await run(sb, flags);
   assert.ok(first.result.results.some((row) => ['created', 'updated'].includes(row.result)));
   const second = await run(sb, flags);
@@ -286,18 +291,18 @@ test('a second run reports every step unchanged', async (t) => {
 
 test('unrelated settings in existing config files survive', async (t) => {
   const sb = await sandbox(t);
-  await mkdir(join(sb.root, '.gemini'), { recursive: true });
-  await writeFile(join(sb.root, '.gemini', 'settings.json'), `${JSON.stringify({ theme: 'dark', mcpServers: { other: { command: 'x' } } })}\n`);
+  await mkdir(join(sb.root, '.vscode'), { recursive: true });
+  await writeFile(join(sb.root, '.vscode', 'mcp.json'), `${JSON.stringify({ inputs: [{ id: 'k' }], servers: { other: { command: 'x' } } })}\n`);
   await mkdir(join(sb.root, '.claude'), { recursive: true });
   await writeFile(join(sb.root, '.claude', 'settings.json'), `${JSON.stringify({ model: 'opus', permissions: { allow: ['Bash(ls)'] } })}\n`);
   await mkdir(join(sb.home, '.mnema'), { recursive: true });
   await writeFile(join(sb.home, '.mnema', 'config.json'), `${JSON.stringify({ version: 1, ai: { codex_model: 'gpt-x' } })}\n`);
 
-  await run(sb, { raw: { apps: ['gemini-cli', 'claude-code'], mcpScope: 'project', ai: 'claude-cli' }, shared: { yes: true } });
+  await run(sb, { raw: { apps: ['vscode', 'claude-code'], mcpScope: 'project', ai: 'claude-cli' }, shared: { yes: true } });
 
-  const gemini = await readJson(join(sb.root, '.gemini', 'settings.json'));
-  assert.equal(gemini.theme, 'dark');
-  assert.deepEqual(Object.keys(gemini.mcpServers).sort(), ['mnema', 'other']);
+  const vscode = await readJson(join(sb.root, '.vscode', 'mcp.json'));
+  assert.deepEqual(vscode.inputs, [{ id: 'k' }]);
+  assert.deepEqual(Object.keys(vscode.servers).sort(), ['mnema', 'other']);
   const claude = await readJson(join(sb.root, '.claude', 'settings.json'));
   assert.equal(claude.model, 'opus');
   assert.deepEqual(claude.permissions, { allow: ['Bash(ls)'] });
@@ -531,12 +536,12 @@ test('--yes on a re-run keeps each app\'s own state instead of re-adding what wa
 
 test('unticking at project scope leaves user-level CLI files alone; user scope removes them', () => {
   const both = { project: true, user: true, points_at: null };
-  const current = emptyCurrent({ mcp: { codex: both, 'gemini-cli': both, 'claude-desktop': both } });
+  const current = emptyCurrent({ mcp: { codex: both, 'claude-desktop': both } });
   const choices = { ...FIRST_RUN, apps: [], git: false };
   const projectScope = planSetup({ detected: fakeDetected(), current, choices, allowRemove: true, root: '/p' }).filter((a) => a.op === 'remove');
-  assert.deepEqual(projectScope.map((a) => `${a.client}:${a.scope}`).sort(), ['claude-desktop:user', 'codex:project', 'gemini-cli:project']);
+  assert.deepEqual(projectScope.map((a) => `${a.client}:${a.scope}`).sort(), ['claude-desktop:user', 'codex:project']);
   const userScope = planSetup({ detected: fakeDetected(), current, choices: { ...choices, scope: 'user' }, allowRemove: true, root: '/p' }).filter((a) => a.op === 'remove');
-  assert.deepEqual(userScope.map((a) => `${a.client}:${a.scope}`).sort(), ['claude-desktop:user', 'codex:project', 'codex:user', 'gemini-cli:project', 'gemini-cli:user']);
+  assert.deepEqual(userScope.map((a) => `${a.client}:${a.scope}`).sort(), ['claude-desktop:user', 'codex:project', 'codex:user']);
 });
 
 test('project paths compare without trailing separators, and case-insensitively on Windows', () => {
@@ -573,9 +578,9 @@ test('a fresh setup of hook apps writes hooks and no MCP; MCP-only apps get MCP 
   assert.equal(await exists(join(sb.root, '.cursor', 'mcp.json')), false);
   assert.ok(await exists(join(sb.root, '.cursor', 'rules')), 'the Cursor rule still goes with its hooks');
 
-  const mcpOnly = await run(await sandbox(t), { raw: { apps: ['vscode', 'claude-desktop', 'gemini-cli'], noGit: true }, shared: { yes: true } });
+  const mcpOnly = await run(await sandbox(t), { raw: { apps: ['vscode', 'claude-desktop', 'chatgpt-desktop'], noGit: true }, shared: { yes: true } });
   const mcpActions = mcpOnly.result.actions.filter((action) => action.kind === 'mcp');
-  assert.deepEqual(mcpActions.map((action) => `${action.client}:${action.scope}`), ['vscode:user', 'claude-desktop:user', 'gemini-cli:user']);
+  assert.deepEqual(mcpActions.map((action) => `${action.client}:${action.scope}`), ['vscode:user', 'claude-desktop:user', 'codex:user']);
   assert.equal(await exists(join(mcpOnly.result.root, '.vscode', 'mcp.json')), false);
 });
 

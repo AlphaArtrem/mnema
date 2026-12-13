@@ -29,7 +29,7 @@ Run `npx mnema setup` again any time to change what is connected. You need Node.
 
 ## Pick your app
 
-[Claude Code](./harnesses/claude-code.md), [Codex CLI](./harnesses/codex.md), [Cursor](./harnesses/cursor.md) and [Antigravity](./harnesses/antigravity.md) get automatic hooks. [Other apps](./harnesses/other-apps.md) (Claude Desktop, ChatGPT/Codex desktop, Gemini CLI, VS Code and Copilot, and any MCP client) connect through the MCP server. The [comparison table](./harnesses/index.md) shows what each app gets.
+[Claude Code](./harnesses/claude-code.md), [Codex CLI](./harnesses/codex.md), [Cursor](./harnesses/cursor.md) and [Antigravity](./harnesses/antigravity.md) get automatic hooks. [Other apps](./harnesses/other-apps.md) (Claude Desktop, ChatGPT/Codex desktop, VS Code and Copilot, and any MCP client) connect through the MCP server. The [comparison table](./harnesses/index.md) shows what each app gets.
 
 ## How it works
 
