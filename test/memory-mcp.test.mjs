@@ -139,6 +139,7 @@ test('MCP server completes the handshake and lists memory tools with input schem
     const listed = (await client.request('tools/list')).result.tools;
     assert.deepEqual(listed.map((tool) => tool.name).sort(), [
       'mnema_boot',
+      'mnema_bootstrap_repo',
       'mnema_docs_drift',
       'mnema_freshness_status',
       'mnema_guard',
@@ -149,6 +150,7 @@ test('MCP server completes the handshake and lists memory tools with input schem
       'mnema_review_digest',
       'mnema_search',
       'mnema_session_close',
+      'mnema_status',
       'mnema_tool_lookup',
     ]);
     for (const tool of listed) {
@@ -452,4 +454,58 @@ test('MCP without --root falls back to the working folder when the client has no
   // The cwd is not a project: with no roots the search reports missing memory instead of crashing.
   const none = await searchWithoutRoot({ cwd: await tempProject(), capabilities: {} });
   assert.equal(none.isError, true);
+});
+
+test('MCP without --root finds MNEMA_STORE_DIR=.aw/memory roots and mnema_status matches CLI status', async () => {
+  const project = await tempProject();
+  await execFile('git', ['init', '-b', 'main'], { cwd: project });
+  const env = { ...process.env, MNEMA_DISCOVERY: 'off', MNEMA_AUTO_INIT_ALLOW_TMP: '1', MNEMA_STORE_DIR: '.aw/memory' };
+  const cliStatus = JSON.parse((await execFile(process.execPath, [cliPath, 'status', '--root', project, '--json'], { env })).stdout);
+  assert.equal(cliStatus.initialized, true);
+  assert.equal(cliStatus.store_dir, '.aw/memory');
+
+  const plain = await tempProject();
+  const client = new McpClient([], { env, cwd: await tempProject(), roots: [pathToFileURL(plain).href, pathToFileURL(project).href] });
+  try {
+    await client.initialize({ roots: { listChanged: true } });
+    const mcpStatus = await client.call('mnema_status', {});
+    assert.equal(mcpStatus.isError, undefined);
+    assert.equal(mcpStatus.structuredContent.store_dir, cliStatus.store_dir);
+    assert.equal(mcpStatus.structuredContent.initialized, true);
+  } finally {
+    await client.close();
+  }
+});
+
+test('MCP mnema_boot auto-initializes git repo when allowed and mnema_bootstrap_repo bootstraps non-git dir', async () => {
+  const gitRoot = await tempProject();
+  await execFile('git', ['init', '-b', 'main'], { cwd: gitRoot });
+  const fakeHome = await tempProject();
+  const env = { ...process.env, HOME: fakeHome, MNEMA_HOME: fakeHome, MNEMA_DISCOVERY: 'off', MNEMA_AUTO_INIT_ALLOW_TMP: '1' };
+
+  const bootClient = new McpClient(['--root', gitRoot], { env });
+  try {
+    await bootClient.initialize();
+    const booted = await bootClient.call('mnema_boot', {});
+    assert.equal(booted.isError, undefined);
+    assert.ok((await stat(join(gitRoot, '.mnema', 'events.jsonl'))).isFile());
+  } finally {
+    await bootClient.close();
+  }
+
+  const nonGitRoot = await tempProject();
+  const bsClient = new McpClient(['--root', nonGitRoot], { env });
+  try {
+    await bsClient.initialize();
+    const outside = await bsClient.call('mnema_bootstrap_repo', { name: 'bad', path: '../escape' });
+    assert.equal(outside.isError, true);
+    assert.equal(outside.structuredContent.diagnostics[0].code, 'input.invalid');
+
+    const res = await bsClient.call('mnema_bootstrap_repo', { name: 'new-proj' });
+    assert.equal(res.isError, undefined);
+    assert.equal(res.structuredContent.action, 'bootstrapped');
+    assert.ok((await stat(join(nonGitRoot, '.git'))).isDirectory());
+  } finally {
+    await bsClient.close();
+  }
 });

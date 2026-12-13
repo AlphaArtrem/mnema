@@ -16,6 +16,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { memoryPaths } from '../lib/memory/store.mjs';
+import { resolveStoreSegments } from '../lib/memory/layout.mjs';
 import { JSON_RPC_ERRORS, createMcpHandler, errorResponse } from '../lib/memory/mcp-protocol.mjs';
 
 // A single message larger than this is rejected rather than parsed.
@@ -87,11 +88,14 @@ async function warnIfUninitialized(root) {
 }
 
 async function hasMemory(folder) {
-  try {
-    return (await stat(resolve(folder, '.mnema'))).isDirectory();
-  } catch {
-    return false;
+  for (const segments of [resolveStoreSegments(folder), ['.mnema']]) {
+    try {
+      if ((await stat(resolve(folder, ...segments))).isDirectory()) return true;
+    } catch {
+      // continue
+    }
   }
+  return false;
 }
 
 // Picks the project folder from a roots/list result: the first root holding

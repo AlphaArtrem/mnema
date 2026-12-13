@@ -80,6 +80,7 @@ import { antigravityEmptyStdout, cursorEmptyStdout, runHookCli, writeHookLog } f
 import { renderHarnessDoctorText, runHarnessDoctor } from '../lib/memory/harness-doctor.mjs';
 import { armBackgroundHardStop, backgroundHardStopSeconds, hardStopProcess } from '../lib/memory/background-hard-stop.mjs';
 import { isRedirected, isStore, resolveCliRoot, rootRefusal } from '../lib/memory/memory-root.mjs';
+import { bootstrapRepo, projectStatus } from '../lib/memory/auto-init.mjs';
 import { recordWorktreeShadowNotice } from '../lib/memory/hook-state.mjs';
 import { headlessWriteRefusal } from '../lib/memory/headless-guard.mjs';
 import { resolveSince, runBackgroundAutoReview, runTriage } from '../lib/memory/auto-review.mjs';
@@ -117,6 +118,10 @@ function usageBody() {
   return [
     '  mnema init [--root <dir>] [--yes]',
     '                 creates project memory; at a terminal (or with --yes) it then runs the guided `mnema setup`',
+    '  mnema status [--root <dir>] [--json]',
+    '                 reports project memory status (auto-initializes uninitialized git repos unless excluded or headless)',
+    '  mnema bootstrap-repo [--path <dir>] (--name <name> | --decline) [--root <dir>] [--json]',
+    '                 turns a non-git folder into a git repo with project memory, or records --decline',
     '  mnema append [--candidate] [--root <dir>] [--file <json-or-jsonl>]',
     '                 writes straight to the accepted ledger (events.jsonl); with --candidate the records go to the',
     '                 inbox instead, as unreviewed candidates (any status or review decision in them is dropped)',
@@ -341,6 +346,8 @@ function coreUsage() {
     '',
     'Core commands:',
     '  mnema init [--root <dir>] [--yes]                     create .mnema/ project memory (then guided setup)',
+    '  mnema status [--root <dir>] [--json]                  check memory status (auto-initializes git repos)',
+    '  mnema bootstrap-repo --name <n> | --decline           initialize git + memory in a non-git folder',
     '  mnema setup [--yes] [--apps <list>] [--status]        connect your AI apps (guided; run again to change)',
     '  mnema setup <claude|codex|cursor|antigravity|git|all> [--user] [--dry-run]',
     '                                                        wire hooks directly (plus the Cursor rule; --mcp adds Cursor MCP)',
@@ -849,6 +856,18 @@ function parseArgs(argv) {
       continue;
     }
 
+    if (arg === '--name') {
+      const value = rest[++index];
+      if (value === undefined) throw new Error('--name requires a repository name');
+      options.name = value;
+      continue;
+    }
+
+    if (arg === '--decline') {
+      options.decline = true;
+      continue;
+    }
+
     if (arg === '--help' || arg === '-h') {
       options.help = true;
       continue;
@@ -932,6 +951,22 @@ async function commandInit(options) {
     return;
   }
   process.stdout.write('Run `mnema setup` to connect your apps.\n');
+}
+
+async function commandStatus(options) {
+  if (options.positional.length > 0) throw new Error('status takes no positional arguments');
+  const result = unwrap(await projectStatus(options.root));
+  if (options.json) writeStructured(result);
+  else process.stdout.write(result.text);
+}
+
+async function commandBootstrapRepo(options) {
+  if (options.positional.length > 0) throw new Error('bootstrap-repo takes no positional arguments; use --name or --decline');
+  if ((options.paths?.length ?? 0) > 1) throw new Error('bootstrap-repo accepts at most one --path');
+  const targetPath = options.paths?.[0] ? resolve(options.paths[0]) : options.root;
+  const result = unwrap(await bootstrapRepo(targetPath, { name: options.name, decline: Boolean(options.decline) }));
+  if (options.json) writeStructured(result);
+  else process.stdout.write(`${result.text}\n`);
 }
 
 // An appended record routed to the inbox is a proposal, whatever it claims to
@@ -2249,7 +2284,7 @@ async function commandPolicy(options) {
 // The write commands a headless reviewer is refused, as the name shown in the
 // diagnostic; null for reads (review list and digest, search, boot, ...).
 function headlessWriteTarget(command, options) {
-  if (['append', 'amend', 'record', 'close-session'].includes(command)) return command;
+  if (['append', 'amend', 'record', 'close-session', 'bootstrap-repo'].includes(command)) return command;
   // stage and handoff write only when given text; bare they read.
   if (command === 'stage' && options.positional.length > 0) return command;
   if (command === 'handoff' && (options.positional.length > 0 || options.file || options.stdin)) return command;
@@ -2262,7 +2297,7 @@ function headlessWriteTarget(command, options) {
   return null;
 }
 
-const STARTUP_RECOVERY_SKIPPED = new Set(['init', 'setup', 'scaffold', 'schedule', 'hooks', 'ai', 'instructions']);
+const STARTUP_RECOVERY_SKIPPED = new Set(['init', 'setup', 'scaffold', 'schedule', 'hooks', 'ai', 'instructions', 'status', 'bootstrap-repo']);
 
 async function main() {
   const { command, options } = parseArgs(process.argv.slice(2));
@@ -2323,6 +2358,8 @@ async function main() {
   }
 
   if (command === 'init') return commandInit(options);
+  if (command === 'status') return commandStatus(options);
+  if (command === 'bootstrap-repo') return commandBootstrapRepo(options);
   if (command === 'append') return commandAppend(options);
   if (command === 'validate') return commandValidate(options);
   if (command === 'list') return commandList(options);
