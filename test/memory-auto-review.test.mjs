@@ -5,6 +5,7 @@ import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { defaultPolicy, parsePolicyText } from '../lib/memory/policy.mjs';
@@ -124,7 +125,7 @@ async function project({ policy, events = [], inbox = [], aiMode } = {}) {
   const dir = join(root, '.mnema');
   await writeFile(join(dir, 'events.jsonl'), toJsonl(events), 'utf8');
   await writeFile(join(dir, 'inbox.jsonl'), toJsonl(inbox), 'utf8');
-  if (policy) await writeFile(join(dir, 'policy.yaml'), JSON.stringify({ ...defaultPolicy(), ...policy }, null, 2), 'utf8');
+  if (policy) await writeFile(join(dir, 'policy.yaml'), JSON.stringify(withAiOff({ ...defaultPolicy(), ...policy }), null, 2), 'utf8');
   if (aiMode) {
     await writeFile(join(root, 'ai-stub.mjs'), AI_STUB, 'utf8');
     await writeFile(join(root, 'ai-mode.txt'), aiMode, 'utf8');
@@ -329,7 +330,7 @@ test('high-risk candidates escalate without an AI reviewer, duplicates merge, an
   const conflict = record('mem_auto_conflict_build', { subject: 'build command', statement: 'scripts/build.sh runs yarn build.' });
   const decision = record('mem_auto_decision', { type: 'decision', statement: 'Release builds use npm run build.' });
   const operator = record('mem_auto_operator', { type: 'operator_action', statement: 'Only the owner runs npm run build for releases.' });
-  const root = await project({ events: [existing], inbox: [duplicate, conflict, decision, operator] });
+  const root = await project({ policy: { auto_review: { ai: { provider: 'none' } } }, events: [existing], inbox: [duplicate, conflict, decision, operator] });
 
   const result = await review(root);
   const byId = Object.fromEntries(result.items.map((item) => [item.id, item]));
@@ -679,8 +680,10 @@ test('hooks start auto-review in the background without waiting for it', async (
   assert.equal(spawned[0].options.stdio, 'ignore');
   assert.ok(!spawned[0].args.join(' ').includes(FAKE_KEY));
   assert.equal((await triggerAutoReview(sessionRoot, 'post-commit', { spawnImpl, env })).triggered, false);
-  const off = await project({ inbox: [record('mem_auto_hook_off')] });
-  assert.equal((await triggerAutoReview(off, 'stop', { spawnImpl, env })).triggered, false, 'no auto_review section means no trigger');
+  const defaults = await project({ inbox: [record('mem_auto_hook_default')] });
+  assert.equal((await triggerAutoReview(defaults, 'stop', { spawnImpl, env })).triggered, true, 'no auto_review section means the default triggers');
+  const off = await project({ policy: { auto_review: { trigger: [] } }, inbox: [record('mem_auto_hook_off')] });
+  assert.equal((await triggerAutoReview(off, 'stop', { spawnImpl, env })).triggered, false, 'an empty trigger list turns hooks off');
 
   // A trigger failure never changes the hook result.
   const failing = () => {
@@ -980,4 +983,23 @@ test('releasing a run lock never deletes a lock another run now owns', async () 
   await writeFile(RUN_LOCK(root), `${JSON.stringify(lockOwner({ token: 'second-run-token' }))}\n`, 'utf8');
   assert.equal(await releaseLock(first), false);
   assert.equal((await inspectLock(RUN_LOCK(root))).owner.token, 'second-run-token', 'the new holder keeps its lock file');
+});
+
+test('a manual review decision refreshes an existing digest, and creates none', async () => {
+  const root = await project({
+    inbox: [record('mem_auto_manual_escalate', { type: 'invariant', subject: 'release `build`', statement: 'Releases always run npm run build.' })],
+  });
+  const digestPath = join(root, '.mnema', 'projections', 'review-digest.md');
+  await review(root);
+  await reviewDigest(root, { since: '2026-09-01T00:00:00Z', now: NOW });
+  assert.match(await readFile(digestPath, 'utf8'), /mem_auto_manual_escalate/);
+
+  const { runReviewAction } = await import('../lib/memory/operations.mjs');
+  const rejected = await runReviewAction(root, { action: 'reject', id: 'mem_auto_manual_escalate', reviewer: 'human' });
+  assert.equal(rejected.ok, true);
+  assert.doesNotMatch(await readFile(digestPath, 'utf8'), /Needs A Human[\s\S]*mem_auto_manual_escalate/);
+
+  const bare = await project({ inbox: [record('mem_auto_manual_bare', { statement: 'scripts/build.sh runs npm run build.' })] });
+  assert.equal((await runReviewAction(bare, { action: 'reject', id: 'mem_auto_manual_bare', reviewer: 'human' })).ok, true);
+  assert.equal(await stat(join(bare, '.mnema', 'projections', 'review-digest.md')).then(() => true, () => false), false);
 });

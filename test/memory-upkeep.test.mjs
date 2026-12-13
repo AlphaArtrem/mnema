@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { runHook } from '../lib/memory/hooks.mjs';
 import { validatePolicy } from '../lib/memory/policy.mjs';
@@ -135,7 +136,7 @@ async function fixture({ policy = POLICY, inbox } = {}) {
   ];
   await writeFile(join(root, '.mnema', 'events.jsonl'), jsonl(ledger), 'utf8');
   await writeFile(join(root, '.mnema', 'inbox.jsonl'), jsonl(queue), 'utf8');
-  await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(policy, null, 2)}\n`, 'utf8');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(withAiOff(policy), null, 2)}\n`, 'utf8');
   return root;
 }
 

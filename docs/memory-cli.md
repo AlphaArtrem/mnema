@@ -11,7 +11,8 @@ keywords: ["mnema","memory cli","project memory","commands"]
 ## mnema init
 
 ```text
-mnema init [--root <dir>]
+mnema init [--root <dir>] [--yes]
+               creates project memory; at a terminal (or with --yes) it then runs the guided `mnema setup`
 ```
 
 ## mnema append
@@ -302,8 +303,9 @@ mnema embeddings warm [--root <dir>] [--json]
 ```text
 mnema ai status [--root <dir>] [--json]
                shows which AI each memory role uses on this machine and why: the reviewer (a configured
-               OpenAI-compatible endpoint, else the Claude Code CLI, else the Codex CLI, else machine checks
-               only) and embeddings (configured endpoint, LM Studio, Ollama, Voyage, local); never shows keys
+               OpenAI-compatible endpoint, else the Claude Code CLI, the Codex CLI, LM Studio, Ollama, else
+               machine checks only; the Antigravity CLI only when picked) and embeddings (configured endpoint,
+               LM Studio, Ollama, else the built-in offline method; Voyage only when picked); never shows keys
 mnema ai reset [<provider>] [--root <dir>] [--json]
                forgets that a provider was unavailable (out of quota, signed out, failing) so the next run
                asks it again; without a provider, clears all; prints what it cleared
@@ -328,11 +330,29 @@ mnema compact [--dry-run] [--as-of <iso>] [--root <dir>] [--json]
                summarizes old superseded, rejected, and expired records; never changes events.jsonl
 ```
 
+## mnema setup
+
+```text
+mnema setup [--yes | --interactive] [--apps <app[,app]>] [--scope project|user] [--no-hooks] [--no-mcp] [--no-git]
+               [--schedule] [--ai <provider>] [--embeddings <provider>] [--status] [--dry-run] [--verbose] [--root <dir>] [--json]
+mnema setup <claude|codex|cursor|antigravity|git|pre-commit|all>... [--user] [--dry-run] [--root <dir>] [--json]
+```
+
+Guided setup finds your AI apps, shows what is connected now, and lets you change it. Run it again any time.
+
+- At a terminal it asks questions: create project memory, which apps, lifecycle hooks, MCP server, git hooks and merge driver, nightly upkeep, the AI reviewer, and embeddings. It shows the plan and asks "Apply?" before writing. Removing an app that was connected needs that confirmation; only Mnema's own entries are removed.
+- `--yes` accepts what it found (or keeps what is connected). `--apps claude-code,cursor` names apps directly. App names: `claude-code`, `claude-desktop`, `codex`, `chatgpt-desktop`, `gemini-cli`, `antigravity`, `cursor`, `vscode`, `generic` (prints a config to copy).
+- `--scope user` puts hooks in your user-level files instead of the project; MCP entries follow `--mcp-scope user|project` (default user) and `--mcp` adds MCP for apps that have hooks. `--no-hooks`, `--no-mcp`, `--no-git` skip a part. `--schedule` turns on nightly upkeep. `--ai` and `--embeddings` set the provider in your user settings.
+- `--status` only reports (nothing is written). `--dry-run` shows the plan without writing. `--json` prints the full result as JSON; the text report shows one line per step, and `--verbose` lists every file touched. `--interactive` asks the questions even when input is piped.
+- Desktop apps (Claude Desktop, Antigravity) have one entry for every project. If it points at another project, `--yes` keeps it and says so; name the app with `--apps` (or pick it in the wizard) to repoint it. Entries in user-level command-line files (`~/.codex/config.toml`, `~/.gemini/settings.json`) have no `--root`; on Windows the entry runs `node.exe` with the script directly (no shell).
+- A step that is skipped because of a problem (an invalid config file, a hand-written entry mnema will not overwrite, a failed schedule) is shown with its reason and makes `mnema setup` exit with 1. If project memory cannot be created, nothing else is installed. `--interactive` cannot be combined with `--json` (exit 2); when stdout is not a terminal the prompts go to stderr.
+- `mnema setup <targets>` works as before. With no arguments and no terminal it installs `claude` and `git` and prints a hint about `--yes`.
+
 ## mnema migrate
 
 ```text
 mnema migrate [--apply] [--only subjects|as_of|links[,...]] [--root <dir>] [--json]
-               brings a store made before Phases 34-36 up to date, metadata only: backfills as_of (dated doc
+               brings an older memory store up to date, metadata only: backfills as_of (dated doc
                sections, commit author days) and completes one-sided supersession links; the subjects step
                (strips heading prefixes into section) is opt-in because it lowered retrieval: name it with
                --only subjects[,as_of,links]; a dry run (the default) reports counts and examples and writes

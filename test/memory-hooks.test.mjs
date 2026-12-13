@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { AUTO_CAPTURE_TAG, HOOK_LOG_FILENAME } from '../lib/memory/hooks.mjs';
@@ -113,7 +114,7 @@ async function project({ events = [exportTrap, regenFailure], policy } = {}) {
   assert.equal((await runCli(['init', '--root', root])).code, 0);
   const dir = join(root, '.mnema');
   await writeFile(join(dir, 'events.jsonl'), toJsonl(events), 'utf8');
-  if (policy) await writeFile(join(dir, 'policy.yaml'), JSON.stringify({ ...defaultPolicy(), ...policy }, null, 2), 'utf8');
+  if (policy) await writeFile(join(dir, 'policy.yaml'), JSON.stringify(withAiOff({ ...defaultPolicy(), ...policy }), null, 2), 'utf8');
   return root;
 }
 
@@ -543,8 +544,72 @@ test('the transcript parser extracts commands, edits, new scripts, and lasting f
   assert.deepEqual(parseTranscript('').failures, []);
 });
 
+// Codex in code mode runs tools from one JavaScript `exec` call, so the
+// response items carry no shell calls or patches; the structured
+// `item_completed` events (CommandExecution, FileChange) do.
+function codexItem(item) {
+  return JSON.stringify({ type: 'event_msg', payload: { type: 'item_completed', thread_id: 't', turn_id: 'u', item } });
+}
+
+// Cursor agent transcripts: `{ role, message: { content: [...] } }` lines with
+// tool_use blocks and no tool results, ending in `{ type: "turn_ended" }`.
+test('the transcript parser reads Cursor agent transcripts: commands, edits and new scripts, no failures', () => {
+  const root = '/work/project';
+  const use = (name, input) => ({ type: 'tool_use', name, input });
+  const text = [
+    JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: '<user_query>add a script</user_query>' }] } }),
+    JSON.stringify({ role: 'assistant', message: { content: [{ type: 'text', text: 'On it.' }, use('Write', { path: '/work/project/scripts/greet.sh', contents: 'echo hello\n' })] } }),
+    JSON.stringify({ role: 'assistant', message: { content: [use('Shell', { command: 'chmod +x scripts/greet.sh && ./scripts/greet.sh', description: 'run it' })] } }),
+    JSON.stringify({ role: 'assistant', message: { content: [use('StrReplace', { path: '/work/project/README.md', old_string: 'a', new_string: 'b' })] } }),
+    JSON.stringify({ role: 'assistant', message: { content: [use('Read', { path: '/work/project/src/app.js' }), use('Grep', { path: '.', pattern: 'x' })] } }),
+    JSON.stringify({ type: 'turn_ended', status: 'success' }),
+  ].join('\n');
+  const parsed = parseTranscript(text, { root });
+  assert.equal(parsed.format, 'cursor');
+  assert.deepEqual(parsed.commands, ['chmod +x scripts/greet.sh && ./scripts/greet.sh']);
+  assert.deepEqual(parsed.files, ['scripts/greet.sh', 'README.md'], 'reads and searches are not edits');
+  assert.deepEqual(parsed.scripts, ['scripts/greet.sh']);
+  assert.deepEqual(parsed.failures, [], 'Cursor transcripts carry no tool results');
+});
+
+test('the transcript parser reads Codex code-mode sessions from their completed items', () => {
+  const root = '/work/project';
+  const shell = (script) => ['/bin/zsh', '-lc', script];
+  const text = [
+    JSON.stringify({ type: 'session_meta', payload: { id: 'x' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'c1', input: 'text(await tools.exec_command({cmd:"make test"}))' } }),
+    codexItem({ type: 'CommandExecution', id: 'exec-1', command: shell('make test'), status: 'failed', aggregated_output: 'FAIL test/db.test.js\n', exit_code: 2 }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'c1', output: '[{"type":"input_text","text":"Script completed"}]' } }),
+    codexItem({ type: 'CommandExecution', id: 'exec-2', command: shell('ls -la'), status: 'completed', aggregated_output: '.\n', exit_code: 0 }),
+    codexItem({ type: 'CommandExecution', id: 'exec-3', command: shell('rm -rf /'), status: 'declined', aggregated_output: '', exit_code: null }),
+    codexItem({ type: 'FileChange', id: 'exec-4', status: 'completed', changes: {
+      '/work/project/bin/release.sh': { type: 'add', content: 'echo\n' },
+      '/work/project/README.md': { type: 'update', unified_diff: '@@', move_path: null },
+      '/work/project/old.md': { type: 'update', unified_diff: '@@', move_path: '/work/project/docs/new.md' },
+    } }),
+    codexItem({ type: 'FileChange', id: 'exec-5', status: 'failed', changes: { '/work/project/never.md': { type: 'add', content: '' } } }),
+    codexItem({ type: 'McpToolCall', id: 'exec-6', server: 'mnema', tool: 'mnema_boot', status: 'completed' }),
+  ].join('\n');
+  const parsed = parseTranscript(text, { root });
+  assert.equal(parsed.format, 'codex');
+  assert.deepEqual(parsed.commands, ['make test', 'ls -la'], 'a declined command never ran');
+  assert.deepEqual(parsed.files, ['bin/release.sh', 'README.md', 'old.md', 'docs/new.md'], 'a failed change edited nothing');
+  assert.deepEqual(parsed.scripts, ['bin/release.sh']);
+  assert.deepEqual(parsed.failures, [{ command: 'make test', error: 'FAIL test/db.test.js', key: 'make test', count: 1 }]);
+
+  // A rollout that also has the older function_call shape for the same work
+  // is not counted twice.
+  const both = [
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c9', arguments: JSON.stringify({ cmd: 'make test' }) } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'c9', output: 'Process exited with code 2\nOutput:\nFAIL test/db.test.js' } }),
+    codexItem({ type: 'CommandExecution', id: 'exec-9', command: shell('make test'), status: 'failed', aggregated_output: 'FAIL test/db.test.js\n', exit_code: 2 }),
+  ].join('\n');
+  assert.equal(parseTranscript(both, { root }).failures[0].count, 1);
+});
+
 test('stop captures transcript failures and new scripts as candidates only, idempotently', async () => {
-  const root = await project();
+  // Hooks start auto-review by default; this test is about capture alone.
+  const root = await project({ policy: { auto_review: { trigger: [] } } });
   const eventsBefore = await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8');
   const transcriptPath = join(root, 'transcript.jsonl');
   await writeFile(transcriptPath, claudeTranscript(root), 'utf8');
@@ -644,7 +709,7 @@ test('a command that fails twice in a session becomes one candidate that carries
 });
 
 test('a repeated Stop, or more failures of the same kind, never add the same candidate again', async () => {
-  const root = await project();
+  const root = await project({ policy: { auto_review: { trigger: [] } } });
   await stopWith(root, 'again', [buildFailure, buildFailure]);
   const first = await readFile(join(root, '.mnema', 'inbox.jsonl'), 'utf8');
   await stopWith(root, 'again', [buildFailure, buildFailure, buildFailure]);
@@ -835,7 +900,8 @@ test('the hook command runs from settings through a shell and honours MNEMA_BIN'
 // git hooks
 
 test('git hooks chain an existing hook, import commits, and uninstall cleanly', async () => {
-  const root = await project();
+  // AI review off: the background post-commit review would otherwise race the inbox check.
+  const root = await project({ policy: {} });
   await git(root, ['init', '-q']);
   const hooksDir = join(root, '.git', 'hooks');
   await mkdir(hooksDir, { recursive: true });

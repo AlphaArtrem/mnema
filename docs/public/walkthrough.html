@@ -184,6 +184,10 @@ td.mid::before { content: "~ "; color: var(--warn); font-weight: 700; }
 .sumtxt .lost { background: var(--block-soft); color: var(--block); border-radius: 3px; padding: 0 3px; }
 .sumtxt .kept { background: var(--ok-soft); color: var(--ok); border-radius: 3px; padding: 0 3px; }
 footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; display: grid; gap: 6px; }
+.brandbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.brandbar svg { width: 36px; height: 36px; flex: none; }
+.brandbar .links { display: flex; gap: 14px; margin-left: auto; font-size: 14px; }
+.brandbar a { color: inherit; text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -192,6 +196,12 @@ footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line)
 
 <!-- HERO -->
 <header class="hero">
+  <div class="brandbar"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="36" height="36" fill="none" role="img" aria-label="Mnema logo"><rect x="8" y="48" width="48" height="10" rx="5" fill="#1d6fd8"/><rect x="13" y="36" width="38" height="10" rx="5" fill="#2f7ce2"/><rect x="19" y="24" width="26" height="10" rx="5" fill="#5a97e8"/><rect x="25" y="12" width="14" height="10" rx="5" fill="#96bcff"/></svg><strong>Mnema</strong>
+    <nav class="links" aria-label="Mnema links">
+      <a href="https://github.com/AlphaArtrem/mnema" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://alphaartrem.github.io/mnema/" target="_blank" rel="noopener">Documentation</a>
+    </nav>
+  </div>
   <span class="eyebrow">Mnema · git-native project memory for AI coding agents</span>
   <h1>Trail markers left for the next session</h1>
   <p class="lede">Every new AI coding session starts with a blank mind. Mnema is a zero-dependency, git-tracked database of verified facts about your codebase that sessions read at startup, check before running commands, keep alive across context compaction, and share across Claude Code, Codex CLI, Cursor, and Antigravity.</p>
@@ -205,8 +215,8 @@ footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line)
 <!-- 60-SECOND SETUP -->
 <section aria-labelledby="setuph">
   <span class="eyebrow">Interactive · 60-second setup</span>
-  <h2 id="setuph">Zero databases, zero Docker, one command per tool</h2>
-  <p>Mnema stores everything as plain JSONL in <code>.mnema/</code> inside your repository, with a custom git merge driver so teammates never hit merge conflicts. Pick your AI tool below to see what gets wired.</p>
+  <h2 id="setuph">One command, every app you use</h2>
+  <p>Run <code>npx mnema setup</code>. It finds the AI apps on your machine, asks a few questions, and connects each one. Run it again any time to change what is connected. Memory is plain text files in <code>.mnema/</code> inside your repository, with a Git merge helper so teammates never hit merge conflicts. Pick an app below to see what setup connects.</p>
   <div class="setup-card">
     <div class="tabs" role="tablist" aria-label="AI Harnesses">
       <button class="tab" role="tab" aria-selected="true" data-h="claude">Claude Code</button>
@@ -426,13 +436,13 @@ Billing job at 02:00, don't deploy then<br>
       </div>
       <ul class="points">
         <li>The summariser is briefed via <code>PreCompact</code> / <code>preCompact</code>.</li>
-        <li>Anything it drops is already in the append-only ledger.</li>
+        <li>Anything it drops is already saved in the memory files, which are only ever added to.</li>
         <li><code>SessionStart</code> rebuilds the card directly from records after compaction.</li>
       </ul>
     </div>
   </div>
 
-  <h3>The attempt ledger</h3>
+  <h3>The experiment log</h3>
   <p>Each time the agent tests an idea, it logs the idea, a verdict, and exact numbers. Attempts are accepted at once without waiting in a review queue, and latest verdict wins (<code>running</code> is replaced by <code>disproved</code> or <code>confirmed</code>).</p>
   <span class="cmdline">mnema attempt "8 parallel billing workers" --thread billing --verdict disproved --result "36 vs 38 min; 3 duplicate charges in 200 runs"</span>
 
@@ -457,7 +467,7 @@ Billing job at 02:00, don't deploy then<br>
     <li class="hot">
       <span class="when">After</span>
       <div class="body">
-        <h3>The ledger card comes back</h3>
+        <h3>The experiment card comes back</h3>
         <p><code>SessionStart</code> (on <code>compact</code>) rebuilds the stage, handoff, traps, and attempts card directly from disk — never from a summary of a summary.</p>
         <div class="mock"><b>RULED OUT</b>
 - 8 parallel billing workers: 36 vs 38 min, 3 duplicate charges in 200 runs
@@ -472,7 +482,7 @@ Billing job at 02:00, don't deploy then<br>
   <h3>Measured compaction probe</h3>
   <p>On 2026-12-02 we ran 10 paired trials per arm (Sonnet, 5 forced compactions each, scored by a blind Opus judge; 20/20 valid).</p>
   <div class="real">
-    <div class="stat"><b>92.5% vs 36.2%</b><span>post-compaction exact fact recall, with vs without the ledger (better in 10/10 pairs, p = 0.002)</span></div>
+    <div class="stat"><b>92.5% vs 36.2%</b><span>post-compaction exact fact recall, with vs without Mnema (better in 10/10 pairs, p = 0.002)</span></div>
     <div class="stat"><b>33% vs 11%</b><span>recalling earliest-seeded ideas after all 5 compactions</span></div>
     <div class="stat"><b>76.7% vs 71.7%</b><span>declining already-disproved ideas (inconclusive: baseline exceeded 70% ceiling; 95% CI -11.7% to +21.7%)</span></div>
     <div class="stat"><b>5% vs 5%</b><span>false memory rate on control questions (zero regression)</span></div>
@@ -487,8 +497,8 @@ Billing job at 02:00, don't deploy then<br>
     <table>
       <thead><tr><th>Question</th><th>Handoff doc</th><th>Native tool memory<br><span style="font-weight:400">(CLAUDE.md / Codex / Cursor / Antigravity)</span></th><th>Mnema</th></tr></thead>
       <tbody>
-        <tr><td>Works across Claude, Codex, Cursor, Antigravity?</td><td class="mid">Manually, if every tool reads the same doc</td><td class="bad">Isolated per vendor directory</td><td class="good">One shared <code>.mnema/</code> ledger + native hooks &amp; MCP</td></tr>
-        <tr><td>Team-shareable in Git?</td><td class="good">Yes, plain markdown</td><td class="bad">Auto-memories stay local in <code>~/</code></td><td class="good">Yes, JSONL + custom <code>mnema-ledger</code> git merge driver</td></tr>
+        <tr><td>Works across Claude, Codex, Cursor, Antigravity?</td><td class="mid">Manually, if every tool reads the same doc</td><td class="bad">Isolated per vendor directory</td><td class="good">One shared <code>.mnema/</code> folder + native hooks &amp; MCP</td></tr>
+        <tr><td>Team-shareable in Git?</td><td class="good">Yes, plain markdown</td><td class="bad">Auto-memories stay local in <code>~/</code></td><td class="good">Yes, plain text files + a Git merge helper</td></tr>
         <tr><td>When a fact changes?</td><td class="bad">Old lines contradict new lines</td><td class="bad">Freeform notes drift silently</td><td class="good">New fact supersedes old; history stays linked</td></tr>
         <tr><td>Is it still true?</td><td class="bad">No way to tell</td><td class="bad">No line citations or checks</td><td class="good">Verbatim line quotes + commit-triggered freshness &amp; reconcile</td></tr>
         <tr><td>Prevents repeating known mistakes?</td><td class="bad">Only if the agent reads the right line</td><td class="bad">Passive recall only</td><td class="good">Active <code>PreToolUse</code> / <code>beforeShellExecution</code> guard (~115 ms p50)</td></tr>
@@ -513,7 +523,7 @@ Billing job at 02:00, don't deploy then<br>
 </section>
 
 <footer>
-  <span>Brewly is an invented example. Production figures come from real repositories running the ledger as of late 2026.</span>
+  <span>Brewly is an invented example. Production figures come from real repositories running Mnema as of late 2026.</span>
   <span>Compaction figures come from a controlled A/B probe run 2026-12-02 (10 paired Sonnet trials per arm, 5 forced compactions each, blind Opus judge).</span>
   <span>Mnema stores accepted facts in <code>.mnema/events.jsonl</code>, candidates in <code>.mnema/inbox.jsonl</code>, and readable docs in <code>.mnema/projections/</code>.</span>
 </footer>
@@ -523,29 +533,29 @@ Billing job at 02:00, don't deploy then<br>
 <script>
 const SETUP = {
   claude: {
-    cmd: "npx mnema init\nnpx mnema setup claude",
-    desc: "Installs SessionStart, UserPromptSubmit, PreToolUse (guard + docs-access), Stop, SessionEnd, PreCompact, and SubagentStart hooks.",
-    files: "Wired: .claude/settings.json, .mnema/, .gitattributes"
+    cmd: "npx mnema setup\n# or, without questions:\nnpx mnema setup --apps claude-code --yes",
+    desc: "Adds hooks that load memory when a session starts, check risky commands before they run, and save notes before the chat is summarized or ends. Also adds the Mnema MCP server so the agent can search and record memory.",
+    files: "Wired: .claude/settings.json, .mcp.json, .mnema/, .gitattributes"
   },
   codex: {
-    cmd: "npx mnema init\nnpx mnema setup codex",
-    desc: "Installs full-parity Codex CLI hooks (including PreCompact, SubagentStart, and exec_command / apply_patch guarding).",
-    files: "Wired: .codex/hooks.json, .mnema/, .gitattributes"
+    cmd: "npx mnema setup\n# or, without questions:\nnpx mnema setup --apps codex --yes",
+    desc: "Adds the same hooks as Claude Code, including the check before shell commands and file patches, plus the MCP server. The ChatGPT/Codex desktop app shares this MCP config.",
+    files: "Wired: .codex/hooks.json, .codex/config.toml (MCP), .mnema/, .gitattributes"
   },
   cursor: {
-    cmd: "npx mnema init\nnpx mnema setup cursor",
+    cmd: "npx mnema setup\n# or, without questions:\nnpx mnema setup --apps cursor --yes",
     desc: "Installs native Cursor lifecycle hooks (sessionStart, beforeShellExecution, preCompact, stop), configures the Mnema MCP server, and writes an alwaysApply Cursor rule.",
     files: "Wired: .cursor/hooks.json, .cursor/mcp.json, .cursor/rules/mnema.mdc"
   },
   antigravity: {
-    cmd: "npx mnema init\nnpx mnema setup antigravity",
-    desc: "Installs Antigravity project hooks (SessionStart, PreInvocation, PreToolUse, PostInvocation, Stop) with fail-open JSON wrappers.",
+    cmd: "npx mnema setup\n# or, without questions:\nnpx mnema setup --apps antigravity --yes",
+    desc: "Adds Antigravity hooks for session start, each turn, tool checks and session end. If a hook fails, Antigravity keeps working. Also adds the MCP server for the desktop app and the agy CLI.",
     files: "Wired: .agents/hooks.json, .mnema/, .gitattributes"
   },
   git: {
-    cmd: "npx mnema init\nnpx mnema setup all",
-    desc: "Configures Claude Code, Codex CLI, Cursor, Antigravity, and Git hooks (post-commit freshness + custom mnema-ledger merge driver) in one command.",
-    files: "Wired: .claude/, .codex/, .cursor/, .agents/, .git/hooks/post-commit, .gitattributes"
+    cmd: "npx mnema setup --yes",
+    desc: "Connects every app setup detected (Claude Code and Desktop, Codex and ChatGPT desktop, Gemini CLI, Antigravity, Cursor, VS Code) plus Git hooks: a post-commit check that flags stale facts and a merge helper for memory files.",
+    files: "Wired: each detected app's hooks and MCP config, .git/hooks/post-commit, .gitattributes"
   }
 };
 

@@ -1,0 +1,190 @@
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { APP_IDS, detectEnvironment } from '../lib/memory/setup-detect.mjs';
+import { applyMcp } from '../lib/memory/mcp-install.mjs';
+
+async function sandbox(t) {
+  const base = await mkdtemp(join(tmpdir(), 'mnema-detect-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const dirs = { base, root: join(base, 'project'), home: join(base, 'home'), bin: join(base, 'bin'), apps: join(base, 'Applications') };
+  for (const dir of Object.values(dirs)) await mkdir(dir, { recursive: true });
+  return dirs;
+}
+
+async function fakeBinary(dir, name) {
+  const path = join(dir, name);
+  await writeFile(path, '#!/bin/sh\nexit 0\n');
+  await chmod(path, 0o755);
+  return path;
+}
+
+const jsonResponse = (body) => async () => ({ ok: true, status: 200, json: async () => body });
+const base = (s, extra = {}) => ({
+  root: s.root, home: s.home, platform: 'darwin', env: { HOME: s.home, PATH: s.bin }, systemDirs: [], systemAppDirs: [s.apps],
+  probeNetwork: false, ...extra,
+});
+
+test('APP_IDS lists every supported client', () => {
+  assert.deepEqual(APP_IDS, ['claude-code', 'claude-desktop', 'codex', 'chatgpt-desktop', 'gemini-cli', 'antigravity', 'cursor', 'vscode']);
+});
+
+test('nothing installed: every app is undetected and nothing throws', async (t) => {
+  const s = await sandbox(t);
+  const result = await detectEnvironment(base(s));
+  assert.equal(result.platform, 'darwin');
+  assert.deepEqual(Object.keys(result.apps), APP_IDS);
+  for (const app of Object.values(result.apps)) {
+    assert.equal(app.detected, false);
+    assert.deepEqual(app.cli, { found: false, path: null });
+    assert.deepEqual(app.desktop, { found: false, path: null });
+    assert.equal(typeof app.label, 'string');
+  }
+  assert.equal(result.existing.store, false);
+});
+
+test('CLIs on an injected PATH and fake .app bundles are detected', { skip: process.platform === 'win32' && 'needs POSIX exec bits and a ":" PATH' }, async (t) => {
+  const s = await sandbox(t);
+  const claude = await fakeBinary(s.bin, 'claude');
+  await fakeBinary(s.bin, 'gemini');
+  await fakeBinary(s.bin, 'code');
+  await mkdir(join(s.apps, 'Claude.app'));
+  await mkdir(join(s.apps, 'Cursor.app'));
+  await mkdir(join(s.home, 'Applications', 'Visual Studio Code.app'), { recursive: true });
+  await mkdir(join(s.apps, 'ChatGPT.app'));
+  const { apps, aiClis } = await detectEnvironment(base(s));
+  assert.deepEqual(apps['claude-code'].cli, { found: true, path: claude });
+  assert.equal(apps['claude-code'].detected, true);
+  assert.equal(apps['gemini-cli'].detected, true);
+  assert.equal(apps['claude-desktop'].desktop.path, join(s.apps, 'Claude.app'));
+  assert.equal(apps.cursor.desktop.found, true);
+  assert.equal(apps.cursor.cli.found, false);
+  assert.equal(apps.vscode.cli.found && apps.vscode.desktop.found, true);
+  assert.equal(apps['chatgpt-desktop'].detected, true);
+  assert.equal(apps.codex.detected, false);
+  assert.equal(apps.antigravity.detected, false);
+  assert.equal(aiClis.claude.found, true);
+  assert.equal(aiClis.codex.found, false);
+  assert.equal(typeof aiClis.agy.found, 'boolean');
+});
+
+test('Cursor is detected under its newer macOS app name, Grok Build.app', async (t) => {
+  const s = await sandbox(t);
+  await mkdir(join(s.apps, 'Grok Build.app'));
+  const { apps } = await detectEnvironment(base(s));
+  assert.equal(apps.cursor.desktop.found, true);
+  assert.equal(apps.cursor.desktop.path, join(s.apps, 'Grok Build.app'));
+  assert.equal(apps.cursor.detected, true);
+});
+
+test('Codex.app and Antigravity.app count as desktop installs', async (t) => {
+  const s = await sandbox(t);
+  await mkdir(join(s.apps, 'Codex.app'));
+  await mkdir(join(s.apps, 'Antigravity.app'));
+  const { apps } = await detectEnvironment(base(s));
+  assert.equal(apps.codex.desktop.found, true);
+  assert.equal(apps.antigravity.desktop.found, true);
+});
+
+test('Windows app locations come from LOCALAPPDATA and ProgramFiles', async (t) => {
+  const s = await sandbox(t);
+  const local = join(s.base, 'Local');
+  const programFiles = join(s.base, 'PF');
+  await mkdir(join(local, 'Programs', 'cursor'), { recursive: true });
+  await mkdir(join(programFiles, 'Claude'), { recursive: true });
+  const env = { PATH: '', LOCALAPPDATA: local, ProgramFiles: programFiles };
+  const { apps } = await detectEnvironment({ ...base(s), platform: 'win32', env, systemAppDirs: [] });
+  assert.equal(apps.cursor.desktop.found, true);
+  assert.equal(apps['claude-desktop'].desktop.found, true);
+  assert.equal(apps.vscode.detected, false);
+});
+
+test('Linux desktop files are found best-effort', async (t) => {
+  const s = await sandbox(t);
+  await writeFile(join(s.apps, 'cursor.desktop'), '[Desktop Entry]\n');
+  const { apps } = await detectEnvironment({ ...base(s), platform: 'linux' });
+  assert.equal(apps.cursor.desktop.found, true);
+});
+
+test('local model servers: reachable with models, unreachable, timeout', async (t) => {
+  const s = await sandbox(t);
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(String(url));
+    if (String(url).includes(':1234')) return { ok: true, json: async () => ({ data: [{ id: 'qwen' }, { id: 'nomic' }] }) };
+    throw new Error('connection refused');
+  };
+  let result = await detectEnvironment({ ...base(s), probeNetwork: true, fetchImpl });
+  assert.deepEqual(result.localModels.lmstudio, { reachable: true, base_url: 'http://127.0.0.1:1234/v1', models: ['qwen', 'nomic'] });
+  assert.equal(result.localModels.ollama.reachable, false);
+  assert.deepEqual(result.localModels.ollama.models, []);
+  assert.ok(urls.includes('http://127.0.0.1:1234/v1/models'));
+  assert.ok(urls.includes('http://127.0.0.1:11434/api/tags'));
+
+  const hang = () => new Promise(() => {});
+  const started = Date.now();
+  result = await detectEnvironment({ ...base(s), probeNetwork: true, fetchImpl: hang, timeoutMs: 30 });
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(result.localModels.lmstudio.reachable, false);
+  assert.equal(result.localModels.ollama.reachable, false);
+});
+
+test('OLLAMA_HOST is honored and models are listed', async (t) => {
+  const s = await sandbox(t);
+  const seen = [];
+  const fetchImpl = async (url) => {
+    seen.push(String(url));
+    return { ok: true, json: async () => ({ models: [{ name: 'llama3:8b' }] }) };
+  };
+  const env = { HOME: s.home, PATH: s.bin, OLLAMA_HOST: 'gpu-box:9999' };
+  const { localModels } = await detectEnvironment({ ...base(s), env, probeNetwork: true, fetchImpl });
+  assert.ok(seen.includes('http://gpu-box:9999/api/tags'));
+  assert.deepEqual(localModels.ollama.models, ['llama3:8b']);
+  assert.equal(localModels.ollama.base_url, 'http://gpu-box:9999');
+});
+
+test('probes are skipped with probeNetwork=false or MNEMA_DISCOVERY=off', async (t) => {
+  const s = await sandbox(t);
+  const fetchImpl = async () => { throw new Error('must not be called'); };
+  for (const extra of [{ probeNetwork: false }, { probeNetwork: true, env: { HOME: s.home, PATH: s.bin, MNEMA_DISCOVERY: 'off' } }]) {
+    const { localModels } = await detectEnvironment({ ...base(s), ...extra, fetchImpl });
+    assert.equal(localModels.lmstudio.reachable, false);
+    assert.equal(localModels.ollama.reachable, false);
+  }
+});
+
+test('apiKeys reports names only, never values', async (t) => {
+  const s = await sandbox(t);
+  const env = { HOME: s.home, PATH: s.bin, OPENAI_API_KEY: 'sk-secret-value', ANTHROPIC_API_KEY: '   ' };
+  const result = await detectEnvironment({ ...base(s), env });
+  assert.equal(result.apiKeys.OPENAI_API_KEY, true);
+  assert.equal(result.apiKeys.ANTHROPIC_API_KEY, false);
+  assert.equal(result.apiKeys.VOYAGE_API_KEY, false);
+  assert.ok('GEMINI_API_KEY' in result.apiKeys);
+  assert.ok(Object.values(result.apiKeys).every((value) => typeof value === 'boolean'));
+  assert.equal(JSON.stringify(result).includes('sk-secret-value'), false);
+});
+
+test('existing reports the store, hooks summary, and installed MCP entries', async (t) => {
+  const s = await sandbox(t);
+  await mkdir(join(s.root, '.mnema'), { recursive: true });
+  await writeFile(join(s.root, '.mnema', 'events.jsonl'), '');
+  await applyMcp(s.root, { action: 'install', clients: ['claude-code'], scope: 'project', env: { HOME: s.home }, platform: 'darwin', home: s.home });
+  const { existing } = await detectEnvironment(base(s));
+  assert.equal(existing.store, true);
+  assert.equal(existing.mcp['claude-code'].project, true);
+  assert.equal(existing.mcp['claude-code'].user, false);
+  assert.equal(existing.mcp.codex.project, false);
+  assert.ok(existing.hooks === null || Array.isArray(existing.hooks.targets));
+});
+
+test('OLLAMA_HOST goes through the shared parser (wildcard host, missing port)', async (t) => {
+  const s = await sandbox(t);
+  const seen = [];
+  const fetchImpl = async (url) => { seen.push(String(url)); return { ok: true, json: async () => ({ models: [{ name: 'm' }] }) }; };
+  const { localModels } = await detectEnvironment({ root: s.root, env: { HOME: s.home, PATH: s.bin, OLLAMA_HOST: '0.0.0.0' }, platform: 'linux', home: s.home, fetchImpl, systemDirs: [], systemAppDirs: [] });
+  assert.equal(localModels.ollama.base_url, 'http://127.0.0.1:11434');
+  assert.ok(seen.includes('http://127.0.0.1:11434/api/tags'));
+});

@@ -1,0 +1,2 @@
+# mnema: ledgers merge by record id (mnema merge-driver, set per clone)
+.mnema/*.jsonl merge=mnema-ledger

@@ -16,7 +16,7 @@ Everything is off by default. Without `--federated`, nothing outside the project
 
 ## Boundaries
 
-- Sharing commands never write a project's `.mnema/`. A project's ledger is read to propose one accepted record, and another project's ledger is read only when this project's policy lists it for federated search.
+- Sharing commands never write a project's `.mnema/`. A project's records file is read to propose one accepted record, and another project's records file is read only when this project's policy lists it for federated search.
 - The shared store is its own directory: `sharing.store` (relative to the project root), or `--store`, or the default `.mnema/shared-memory/` in the project workspace. It may not sit inside any `.mnema/` directory. It holds `shared-events.jsonl` (reviewed lessons) and `shared-inbox.jsonl` (candidates).
 - Proposing adds a candidate only. A lesson is accepted only by review.
 - Sanitization refuses; it never rewrites text on its own.
@@ -35,7 +35,7 @@ Add a `sharing` section to `.mnema/policy.yaml`:
     "types": ["trap"],
     "project_label": "demo",
     "store": "../shared-memory",
-    "private_terms": ["internal-codename"],
+    "private_terms": ["internal-project-name"],
     "federated_projects": [{ "name": "other", "root": "../other" }]
   }
 }
@@ -82,7 +82,7 @@ mnema share review accept mem_shared_68aa45016385 --reviewer human
 mnema share review reject <id> --reviewer human
 ```
 
-Rejected lessons stay in the shared ledger for audit.
+Rejected lessons stay in the shared records file for audit.
 
 ## Search Across Projects
 

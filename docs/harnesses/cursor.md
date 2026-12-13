@@ -1,39 +1,36 @@
 ---
 title: Cursor
-description: Native Cursor hooks, MCP registration, and alwaysApply rules for Mnema.
+description: What mnema setup writes for Cursor, and how to remove it.
 sidebar_position: 3
 ---
 
-# Using Mnema with Cursor
-
-## Quick Setup
+# Cursor
 
 ```bash
-mnema init
-mnema setup cursor
+npx mnema setup --apps cursor
 ```
 
-For user-wide Cursor hooks and MCP registration (`~/.cursor/hooks.json` and `~/.cursor/mcp.json`):
+## What setup writes
 
-```bash
-mnema setup cursor --user
-```
+| File | What |
+| --- | --- |
+| `.cursor/hooks.json` (project) or `~/.cursor/hooks.json` (`--scope user`) | Mnema's hooks. |
+| `.cursor/mcp.json` or `~/.cursor/mcp.json` | Only with `--mcp` (or an existing entry): the `mnema` MCP server, pointing at `--root <project>` (the user file uses `--root ${workspaceFolder}`, which Cursor expands to the open folder, so one global entry serves every project; `--mcp-scope project` writes `.cursor/mcp.json` instead). Hooks and the `mnema` CLI cover memory without it. |
+| `.cursor/rules/mnema.mdc` | An always-on rule that tells the agent to check Mnema before reading old docs, log experiments with `mnema attempt`, and keep `stage` and `handoff` current. |
 
-## What `setup cursor` Configures
+The hooks:
 
-Running `mnema setup cursor` wires all three native Cursor surfaces in one idempotent command:
+- `sessionStart`: adds the boot card.
+- `beforeShellExecution`: runs the guard and answers Cursor with `allow`, `ask` (needs a person) or `deny` (blocked command or retired script).
+- `preCompact`: saves unrecorded outcomes before the chat is compacted.
+- `stop`: captures repeated shell failures and new scripts.
 
-1. **Hooks (`.cursor/hooks.json` or `~/.cursor/hooks.json`):**
-   - `sessionStart`: injects the compact project memory card (`additional_context`).
-   - `beforeShellExecution`: runs Mnema's active guard and maps outcomes cleanly to Cursor's native `{ "permission": "allow" }`, `"ask"` (human-only / needs review), and `"deny"` (blocked commands & retired scripts).
-   - `preCompact`: captures unrecorded outcomes before Cursor compacts the chat and supplies compaction instructions.
-   - `stop`: incrementally captures recurring shell failures and newly discovered scripts.
-2. **MCP Server (`.cursor/mcp.json` or `~/.cursor/mcp.json`):**
-   - Registers `mnema` pointing at `mnema-mcp --root <project>` (or automatically uses `npx -y --package=mnema mnema-mcp` if run from an ephemeral `npx` cache).
-3. **`alwaysApply` Rule (`.cursor/rules/mnema.mdc`):**
-   - Instructs Cursor Agent to consult Mnema before reading stale docs, log experiments with `mnema attempt`, and update `stage`/`handoff` cleanly.
+The Cursor CLI (`cursor-agent`) runs the same project hooks. In print mode (`cursor-agent -p`) Cursor does not run the `stop` hook, so nothing is captured at the end of a scripted run; interactive sessions capture as usual.
 
-## Cross-Platform Behavior (macOS, Linux, Windows)
+On macOS, newer Cursor releases install as **Grok Build.app**; setup detects either name.
 
-- **macOS & Linux:** Project hooks resolve `MNEMA_BIN`, `.git/mnema-bin`, `mnema`, or `~/.agents/bin/mnema` via POSIX shell and fail open (`{"permission":"allow"}` / `{}`) if uninstalled.
-- **Windows:** Cursor project hooks use cross-platform Node dispatchers and user hooks emit `cmd /c` fail-open checks resolving `%USERPROFILE%\.cursor\`.
+Hooks fail open: if Mnema is not installed, Cursor is told to allow the action. On Windows, project hooks use cross-platform Node wrappers and user hooks use `cmd /c` checks under `%USERPROFILE%\.cursor\`.
+
+## Remove it
+
+Re-run `mnema setup`, deselect Cursor and confirm. Or run `mnema hooks uninstall --targets cursor`, which removes the hooks, the MCP entry and the rule. Your other Cursor settings stay.

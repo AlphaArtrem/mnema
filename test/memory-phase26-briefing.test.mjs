@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { runAutoReview, mayAcceptWithoutAi, riskTier } from '../lib/memory/auto-review.mjs';
@@ -333,7 +334,7 @@ async function scriptProject({ inbox = [], events = [], ai = COMMAND_AI, autoRev
   const dir = join(root, '.mnema');
   await writeFile(join(dir, 'events.jsonl'), toJsonl(events), 'utf8');
   await writeFile(join(dir, 'inbox.jsonl'), toJsonl(inbox), 'utf8');
-  await writeFile(join(dir, 'policy.yaml'), JSON.stringify({ ...defaultPolicy(), auto_review: { ai, ...autoReview } }, null, 2), 'utf8');
+  await writeFile(join(dir, 'policy.yaml'), JSON.stringify(withAiOff({ ...defaultPolicy(), auto_review: { ai, ...autoReview } }), null, 2), 'utf8');
   await writeFile(join(root, 'ai-stub.mjs'), AI_STUB, 'utf8');
   return root;
 }
@@ -357,7 +358,7 @@ test('B25-6: free inventory candidates are swept first, so a one-call reviewer b
   await writeFile(join(root, '.mnema', 'inbox.jsonl'), toJsonl([...resultCandidates(40), ...scripts]), 'utf8');
   await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({
     ...defaultPolicy(),
-    auto_review: { ai: { ...COMMAND_AI, max_reviews_per_run: 1 } },
+    ...withAiOff({ auto_review: { ai: { ...COMMAND_AI, max_reviews_per_run: 1 } } }),
   }, null, 2), 'utf8');
 
   // A small run: before this fix the whole allowance went to `result`

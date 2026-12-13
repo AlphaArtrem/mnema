@@ -1,36 +1,40 @@
 ---
 title: Antigravity
-description: Configure Antigravity hooks (.agents/hooks.json and ~/.gemini/config/hooks.json) and MCP with Mnema.
+description: What mnema setup writes for Antigravity (CLI and desktop), and how to remove it.
 sidebar_position: 4
 ---
 
-# Using Mnema with Antigravity
+# Antigravity
 
-## Quick Setup
-
-```bash
-mnema init
-mnema setup antigravity
-```
-
-To install globally for all repositories in `~/.gemini/config/hooks.json` (respects `GEMINI_CONFIG_DIR`):
+Covers the Antigravity desktop app and its `agy` command-line tool.
 
 ```bash
-mnema setup antigravity --user
+npx mnema setup --apps antigravity
 ```
 
-## Hooks Wired
+## What setup writes
 
-Mnema installs under the `"mnema"` bundle key (preserving all sibling hook bundles and settings):
+| File | What |
+| --- | --- |
+| `.agents/hooks.json` (project) or `~/.gemini/config/hooks.json` (`--scope user`; respects `GEMINI_CONFIG_DIR`) | Mnema's hooks under a `mnema` key, next to any other hook bundles. |
+| `~/.gemini/config/mcp_config.json` | Only with `--mcp` (or an existing entry): the `mnema` MCP server, read by both the app and `agy`. Antigravity has one config file for all projects (so `--mcp-scope project` falls back to it), so the entry carries `--root <project>` and the full path to `node`. Setup keeps an entry that points at another project unless you pick Antigravity to repoint it. An empty file (Antigravity creates one) is filled in. Older Antigravity builds used `~/.gemini/antigravity/mcp_config.json`; Antigravity moves it to the new path itself. |
 
-- `SessionStart`: returns `injectSteps` containing the compact boot card (`MEMORY_DATA_NOTICE` prepended for user hooks).
-- `PreInvocation`: unwraps `<USER_REQUEST>` and monitors doc-read intent while skipping system wrappers.
-- `PreToolUse` (`run_command|edit_file|write_file|read_file`): enforces the active guard and `docs_access` policy across shell commands and file edits/reads, queuing advisory notes for `PostInvocation`.
-- `PostInvocation`: delivers non-blocking advisory guard notes cleanly into the turn.
-- `Stop`: incrementally captures Antigravity session outcomes, scripts, and recurring failures.
+The hooks:
 
-## Cross-Platform & Untrusted-Repo Security
+- `SessionStart`: adds the boot card.
+- `PreInvocation`: watches for reads of docs you did not ask for.
+- `PreToolUse` (`run_command`, `edit_file`, `write_file`, `read_file`): runs the guard.
+- `PostInvocation`: delivers non-blocking guard notes.
+- `Stop`: captures session outcomes, scripts and repeated failures.
 
-- **Project hooks (`.agents/hooks.json`):** Use a pure Node.js inline dispatcher safe under both Unix `sh -c` and Windows `cmd /c`, handling `.cmd` shims and oversized payloads (`>1 MiB` / `>64 MiB`) cleanly.
-- **User hooks (`~/.gemini/config/hooks.json`):** Ignore untrusted `cwd`/env overrides, refuse symlinks, hard-linked writable files, pending recovery journals, and forged worktree pointers, and emit valid fail-open JSON even when `MNEMA_HOOKS_DISABLED=1`.
-- **MCP:** Register `mnema-mcp` in your Antigravity MCP config (`"command": "mnema-mcp"` or `npx -y --package=mnema mnema-mcp`) to call `mnema_search`, `mnema_guard`, `mnema_record`, and `mnema_review` directly.
+`agy` runs the same project hooks and MCP server as the app; check with `agy mcp list`.
+
+User-level hooks refuse symlinks and other unsafe files, and ignore untrusted environment overrides.
+
+## Remove it
+
+Re-run `mnema setup`, deselect Antigravity and confirm. Or run `mnema hooks uninstall --targets antigravity` and delete the `mnema` entry from `mcp_config.json`.
+
+## AI review through `agy`
+
+Mnema can also use the `agy` CLI as an AI reviewer, but only when you pick it (`mnema setup --ai agy-cli`, or choose it in the setup menu); `auto` never picks it, because `agy` cannot be run with its tools switched off. It needs one interactive `agy` sign-in first. See [Which AI It Uses](../ai-providers.mdx).

@@ -20,7 +20,7 @@ const sidebars = {
     },
     {
       type: 'category',
-      label: 'Architecture & Benchmarks',
+      label: 'Background reading',
       collapsed: true,
       items: [
         'design/adoption-and-ranking',
@@ -35,6 +35,7 @@ const sidebars = {
     'harnesses/codex',
     'harnesses/cursor',
     'harnesses/antigravity',
+    'harnesses/other-apps',
     'mcp/index',
     'project-memory-mcp',
   ],

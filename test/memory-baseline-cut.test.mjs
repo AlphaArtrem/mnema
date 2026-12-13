@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { BASELINE_KEEP_TYPES, runAutoReview, runTriage } from '../lib/memory/auto-review.mjs';
@@ -93,7 +94,7 @@ async function project({ policy = {}, events = [], inbox = [], embeddings = fals
     merged.retrieval = { adapters: { embeddings: { enabled: true, provider: 'command', command: ['node', join(root, 'embed.mjs'), join(root, 'concepts.json')], model: 'concept-stub' } } };
     merged.semantic = { duplicate_threshold: 0.9 };
   }
-  await writeFile(join(dir, 'policy.yaml'), `${JSON.stringify(merged, null, 2)}\n`, 'utf8');
+  await writeFile(join(dir, 'policy.yaml'), `${JSON.stringify(withAiOff(merged), null, 2)}\n`, 'utf8');
   return root;
 }
 

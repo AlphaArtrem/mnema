@@ -19,6 +19,8 @@ const config = {
   url: siteUrl,
   baseUrl,
   trailingSlash: false,
+  // Serve the single walkthrough source (docs/public) at /walkthrough.html.
+  staticDirectories: ['static', '../docs/public'],
 
   onBrokenLinks: 'throw',
   onBrokenAnchors: 'throw',
@@ -46,7 +48,6 @@ const config = {
           path: '../docs',
           routeBasePath: '/',
           sidebarPath: './sidebars.js',
-          exclude: ['**/walkthrough.html'],
           editUrl: `${repoUrl}/edit/main/docs/`,
         },
         blog: false,

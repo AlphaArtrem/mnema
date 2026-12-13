@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { runDocImport } from '../lib/memory/doc-import.mjs';
 import { runAutoReview, mayAcceptWithoutAi } from '../lib/memory/auto-review.mjs';
@@ -82,7 +83,7 @@ async function fixtureProject({ files, trusted = DEFAULT_ENTRY, autoReview } = {
     ...(trusted ? { doc_import: { trusted_sections: trusted } } : {}),
     ...(autoReview ? { auto_review: autoReview } : {}),
   };
-  await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(policy, null, 2)}\n`, 'utf8');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(withAiOff(policy), null, 2)}\n`, 'utf8');
   await writeFile(join(root, 'ai-stub.mjs'), AI_STUB, 'utf8');
   for (const [path, text] of Object.entries(files ?? { [STATE]: stateDoc() })) {
     await mkdir(dirname(join(root, path)), { recursive: true });
@@ -443,7 +444,7 @@ test('auto-review: a stamp that is gone from the doc, or a doc no longer listed,
     const root = await fixtureProject();
     await importDocs(root);
     if (change === 'unstamp') await writeFile(join(root, STATE), stateDoc().replace(/ — verified [^\n]*/, ''), 'utf8');
-    else await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(defaultPolicy())}\n`, 'utf8');
+    else await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(withAiOff(defaultPolicy()))}\n`, 'utf8');
     await review(root, { noAi: true });
     const records = (await jsonl(root, 'events.jsonl')).filter((record) => /^(Worker pool size|Request limit per minute|Cache TTL):/.test(record.statement));
     assert.equal(records.length, 3, change);

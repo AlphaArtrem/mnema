@@ -2,6 +2,7 @@ import { execFile as execFileCallback, spawn } from 'node:child_process';
 import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import test from 'node:test';
@@ -20,8 +21,9 @@ const researchFixture = fromRepoRoot('test', 'fixtures', 'evals', 'fixtures', 'r
 
 // Minimal MCP stdio client: newline-delimited JSON-RPC, responses matched by id.
 class McpClient {
-  constructor(args, { env } = {}) {
-    this.child = spawn(process.execPath, [serverPath, ...args], { stdio: ['pipe', 'pipe', 'pipe'], ...(env ? { env } : {}) });
+  constructor(args, { env, cwd, roots } = {}) {
+    this.child = spawn(process.execPath, [serverPath, ...args], { stdio: ['pipe', 'pipe', 'pipe'], ...(env ? { env } : {}), ...(cwd ? { cwd } : {}) });
+    this.roots = roots; // when set, answers the server's roots/list request with these file URIs
     this.nextId = 1;
     this.pending = new Map();
     this.unmatched = [];
@@ -29,6 +31,10 @@ class McpClient {
     this.child.stderr.on('data', (chunk) => { this.stderr += chunk; });
     createInterface({ input: this.child.stdout }).on('line', (line) => {
       const message = JSON.parse(line);
+      if (message.method === 'roots/list' && this.roots) {
+        this.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { roots: this.roots.map((uri) => ({ uri })) } }));
+        return;
+      }
       const waiter = this.pending.get(message.id);
       if (waiter) {
         this.pending.delete(message.id);
@@ -60,10 +66,10 @@ class McpClient {
     return response.result;
   }
 
-  async initialize() {
+  async initialize(capabilities = {}) {
     const response = await this.request('initialize', {
       protocolVersion: '2025-06-18',
-      capabilities: {},
+      capabilities,
       clientInfo: { name: 'memory-mcp-test', version: '0.0.0' },
     });
     this.notify('notifications/initialized');
@@ -398,4 +404,52 @@ test('MCP write tools refuse inside a headless reviewer and reads still work', a
   }
   assert.equal(await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8'), ledgerBefore);
   assert.equal(await readFile(join(root, '.mnema', 'inbox.jsonl'), 'utf8'), '', 'nothing reached the inbox');
+});
+
+// Global MCP entries carry no --root: the server follows the client's roots, else its cwd.
+async function searchWithoutRoot({ cwd, roots, capabilities }) {
+  const env = { ...process.env };
+  delete env.MNEMA_ROOT;
+  const client = new McpClient([], { env, cwd, roots });
+  try {
+    await client.initialize(capabilities);
+    return await client.call('mnema_search', { query: 'wallet' });
+  } finally {
+    await client.close();
+  }
+}
+
+test('MCP without --root uses the first client root that holds .mnema/', async () => {
+  const project = await fixtureProject();
+  const plain = await tempProject();
+  const elsewhere = await tempProject();
+  const result = await searchWithoutRoot({
+    cwd: elsewhere,
+    roots: [pathToFileURL(plain).href, pathToFileURL(project).href],
+    capabilities: { roots: { listChanged: true } },
+  });
+  assert.notEqual(result.isError, true);
+});
+
+test('MCP without --root keeps a working folder with memory over client roots without it', async () => {
+  const project = await fixtureProject();
+  const plain = await tempProject();
+  const result = await searchWithoutRoot({
+    cwd: project,
+    roots: [pathToFileURL(plain).href],
+    capabilities: { roots: {} },
+  });
+  assert.notEqual(result.isError, true);
+});
+
+test('MCP without --root falls back to the working folder when the client has no roots', async () => {
+  const project = await fixtureProject();
+  const withCwd = await searchWithoutRoot({ cwd: project, capabilities: {} });
+  assert.notEqual(withCwd.isError, true);
+  // A client that lists roots it cannot use (no file:// root) also keeps the cwd.
+  const nonFile = await searchWithoutRoot({ cwd: project, roots: ['https://example.com/x'], capabilities: { roots: {} } });
+  assert.notEqual(nonFile.isError, true);
+  // The cwd is not a project: with no roots the search reports missing memory instead of crashing.
+  const none = await searchWithoutRoot({ cwd: await tempProject(), capabilities: {} });
+  assert.equal(none.isError, true);
 });

@@ -86,7 +86,7 @@ Memory holds discrete facts that are cited and can each be superseded. Prose kee
 | --- | --- | --- |
 | State tracker | Decisions and why (`decision`), invariants (`invariant`), the next action and open questions (`open_question`) | What exists today, the story of how it got there |
 | Hazards file | Traps (`trap`), failed approaches (`failure`) | Predicted hazards that have not happened yet |
-| Plan | Settled phase decisions | The phased build order and acceptance criteria |
+| Plan | Settled design decisions | The build order and acceptance criteria |
 | External-fact reference | Verified facts a decision depends on (`result` with `url` evidence) | Sources, check dates, and confidence grades |
 | Agent instruction file | Script catalog (`script`), retired scripts, operator-only actions (`operator_action`) | Session protocol, validation commands, routing rules |
 
@@ -99,7 +99,7 @@ mnema init
 mnema boot --task "the task you are about to start"
 ```
 
-`init` creates `.mnema/` with an empty ledger, an empty review queue, and a warn-only guard policy. Nothing else changes, and the existing read order still applies. The boot output is empty until records are accepted.
+`init` creates `.mnema/` with an empty records file, an empty review queue, and a warn-only guard policy. Nothing else changes, and the existing read order still applies. The boot output is empty until records are accepted.
 
 ## Stage 2: Import Existing Docs As Candidates
 
@@ -157,7 +157,7 @@ A project with many docs usually has some nobody should review: dated benchmark 
 | `archive` | Selects the doc, even when it is outside `context.human_docs` or inside a directory named `archive`, `outputs`, or `snapshots`, but extracts no candidates and never queues it for review. The doc is indexed instead as dated, searchable chunks (below). The report marks it `archive (indexed, not reviewed)`, counts `archive_docs`, and says how many chunks it indexed. |
 | `transient` | Skips the doc and reports `skipped: transient`; no candidates. A doc that matches both classes is transient. |
 
-**Archive chunks.** An archive doc is split into one chunk per section; a section over 1,200 characters splits at paragraph and table-row boundaries, and a doc is capped at 200 chunks. Each chunk carries the doc, the heading path, the cited lines (`reports/x.md:5-10`), and a day, `as_of`. The day is the newest date the chunk's own lines or its heading state, else the newest date stated anywhere in the doc, so a `Measured 2025-12-14` line dates every table below it. The chunks live in `.mnema/cache/archive-index.jsonl`, which is derived: an import rewrites only the docs whose content changed, drops docs that are no longer archive-class or no longer exist, and a damaged line is skipped and rebuilt, so the file can be deleted at any time. A chunk is never written to the ledger or the inbox, never reviewed, never reconciled, never one side of a dispute, and never a guard finding.
+**Archive chunks.** An archive doc is split into one chunk per section; a section over 1,200 characters splits at paragraph and table-row boundaries, and a doc is capped at 200 chunks. Each chunk carries the doc, the heading path, the cited lines (`reports/x.md:5-10`), and a day, `as_of`. The day is the newest date the chunk's own lines or its heading state, else the newest date stated anywhere in the doc, so a `Measured 2025-12-14` line dates every table below it. The chunks live in `.mnema/cache/archive-index.jsonl`, which is derived: an import rewrites only the docs whose content changed, drops docs that are no longer archive-class or no longer exist, and a damaged line is skipped and rebuilt, so the file can be deleted at any time. A chunk is never written to the records file or the inbox, never reviewed, never reconciled, never one side of a dispute, and never a guard finding.
 
 - **Search and boot with a task return chunks** beside records as results with `kind: "archive"`, `status: "archive"`, and `as_of`. The text output labels each one `AS OF <date> (archive):`, or `ARCHIVE:` when no day could be read. They rank below records of similar relevance, because a chunk is history and not a claim about now. A briefing without a task never lists them.
 - **`mnema search <query> --no-archive`** (MCP `mnema_search` with `no_archive: true`) leaves them out.
@@ -231,7 +231,7 @@ Auto-review looks at the doc again before it accepts: if the stamp is gone, or a
 
 `mnema validate --file <path>` (or `--stdin` with the records piped in) checks records you wrote by hand or generated, and writes nothing. The input can be one JSON object, a JSON array, or JSONL (one record per line, blank lines skipped); `append` takes the same three forms. A line that does not parse is reported by line number, for example `ledger.malformed_jsonl records.jsonl:3`.
 
-The records are checked against the project ledger as well: `supersedes` and `superseded_by` may name records already in `.mnema/events.jsonl`, and the existing record does not have to link back, because the file is a proposal that is not applied yet. An id that exists nowhere fails with `ledger.supersession_missing`. A file record with the id of a ledger record replaces it for the check, so an edited copy of `events.jsonl` validates as a whole; an id repeated inside the file fails with `ledger.duplicate_id`. Records that link to each other inside the file must still link both ways.
+The records are checked against the project records file as well: `supersedes` and `superseded_by` may name records already in `.mnema/events.jsonl`, and the existing record does not have to link back, because the file is a proposal that is not applied yet. An id that exists nowhere fails with `ledger.supersession_missing`. A file record with the id of a records file record replaces it for the check, so an edited copy of `events.jsonl` validates as a whole; an id repeated inside the file fails with `ledger.duplicate_id`. Records that link to each other inside the file must still link both ways.
 
 ## Stage 3: Put Generated Blocks In The Docs
 

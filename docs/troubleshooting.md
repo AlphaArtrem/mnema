@@ -20,7 +20,7 @@ Hook and background-run problems are logged, one line each, to `.mnema/cache/hoo
 
 | Command | 0 | 2 | 3 | 1 |
 | --- | --- | --- | --- | --- |
-| `guard` | `allow` or `warn` | `block` or `needs_human` | `needs_review` | could not run (invalid ledger or policy) |
+| `guard` | `allow` or `warn` | `block` or `needs_human` | `needs_review` | could not run (invalid records file or policy) |
 | `hook <event>` | always, including internal errors (fail open) | the guard blocked the call | | |
 | `maintain` | no problems | problems found (conflicts, stale or possibly stale records, drift, out-of-date projections with `--check`) | | error or invalid memory |
 | `docs drift` | no drift | drift | | error |
@@ -148,7 +148,7 @@ After a crash, `doctor`, `validate`, and `upkeep` repair what they can: an inter
 
 ### `sqlite3 command is not available`
 
-The SQLite search cache is optional. Without the `sqlite3` command, `mnema index rebuild` reports this, `maintain` lists it as information, and search uses in-memory ranking with the same results. Install `sqlite3` to enable the cache, then run `mnema index rebuild`. If the cache ever looks wrong, delete `.mnema/cache/memory.sqlite` and rebuild; it is always regenerated from the ledger.
+The SQLite search cache is optional. Without the `sqlite3` command, `mnema index rebuild` reports this, `maintain` lists it as information, and search uses in-memory ranking with the same results. Install `sqlite3` to enable the cache, then run `mnema index rebuild`. If the cache ever looks wrong, delete `.mnema/cache/memory.sqlite` and rebuild; it is always regenerated from the records file.
 
 ### Projections or doc blocks are out of date
 

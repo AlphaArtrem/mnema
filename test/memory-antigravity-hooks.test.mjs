@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
+import { withAiOff } from './helpers/policy.mjs';
 import {
   ANTIGRAVITY_HOOK_BUNDLE,
   ANTIGRAVITY_HOOKS_PATH,
@@ -711,9 +712,36 @@ test('parseTranscript parses Antigravity PLANNER_RESPONSE + positional GENERIC s
   assert.match(parsed.failures[0].error, /Cannot find module/);
 });
 
+test('parseTranscript ignores Antigravity file steps a hook denied or that errored (live agy 1.5.27 shape)', () => {
+  const root = '/workspace/repo';
+  const errorStep = (stepIndex) => JSON.stringify({
+    step_index: stepIndex,
+    source: 'MODEL',
+    type: 'GENERIC',
+    status: 'ERROR',
+    created_at: T0,
+    error: 'tool call denied by pre-tool hook: ',
+    content: 'Created At: 2026-09-01T10:00:00Z\nCompleted At: 2026-09-01T10:00:01Z\nEncountered error in step execution: tool call denied by pre-tool hook: ',
+  });
+  const lines = [
+    plannerStep(1, [
+      { name: 'write_file', args: { Path: '/workspace/repo/scripts/greet.sh', Content: 'echo hi' } },
+      { name: 'edit_file', args: { Path: '/workspace/repo/README.md', Replacement: 'x' } },
+    ]),
+    errorStep(2),
+    errorStep(3),
+  ];
+  const parsed = parseTranscript(lines.join('\n'), { root });
+  assert.equal(parsed.format, 'antigravity');
+  assert.deepEqual(parsed.scripts, []);
+  assert.deepEqual(parsed.files, []);
+});
+
 test('Stop incrementally captures Antigravity scripts & recurring failures and emits continue only on NO_TOOL_CALL && !continuationActive', async (t) => {
   const root = await fixture(t);
   await initMemoryProject(root);
+  // This test is about capture; hooks would otherwise start a background auto-review (on by default).
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify(withAiOff(defaultPolicy())), 'utf8');
   const tx = join(root, 'transcript.jsonl');
 
   // Turn 1: one failed build + new script

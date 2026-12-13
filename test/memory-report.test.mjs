@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { escapeHtml, evidenceFilePath } from '../lib/memory/report.mjs';
 
@@ -49,7 +50,7 @@ async function project({ records, inbox = [], policy } = {}) {
   assert.equal(init.code, 0, init.stderr);
   await writeFile(join(root, '.mnema', 'events.jsonl'), jsonl(records ?? await fixtureRecords()), 'utf8');
   await writeFile(join(root, '.mnema', 'inbox.jsonl'), jsonl(inbox), 'utf8');
-  if (policy) await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(policy, null, 2)}\n`, 'utf8');
+  if (policy) await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(withAiOff(policy), null, 2)}\n`, 'utf8');
   return root;
 }
 

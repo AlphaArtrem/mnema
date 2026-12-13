@@ -9,7 +9,7 @@ sidebar_position: 6
 
 This guide covers keeping a project's memory under `.mnema/` healthy over months: automatic review and its digest, evidence freshness, the health report, the maintenance command, the scheduled nightly upkeep, self-repair and quarantine, compaction of old records, moving memory to another checkout or project, and migrating an older store. Commands run from the Mnema checkout (`mnema ...`) with `--root <project>`, or from the project root without `--root`.
 
-Everything here reads the JSONL ledger directly. SQLite is only a cache and is never needed to review memory health.
+Everything here reads the JSONL records file directly. SQLite is only a cache and is never needed to review memory health.
 
 ## What You Still Do
 
@@ -29,7 +29,7 @@ mnema review auto --dry-run          # what it would decide; writes nothing
 mnema review auto                    # apply: accept, reject, merge, or escalate
 mnema review auto --no-ai --limit 10 # machine checks only, ten candidates
 mnema review auto --retry-escalated  # also re-run escalations a re-anchor or a new reviewer can settle
-mnema review digest                  # what needs a human; writes projections/review-digest.md
+mnema review digest                  # what needs a human; writes projections/review-digest.md (a manual accept/reject/supersede/merge/edit refreshes an existing digest)
 mnema review digest --since 24h --json
 ```
 
@@ -91,17 +91,17 @@ An accepted record is only as current as the queue behind it. When an unreviewed
 - `mem_...` [decision/project/accepted] PENDING CORRECTION (unreviewed candidate mem_... reports it retired or replaced; treat as disputed): ...
 ```
 
-It is also counted by `doctor` and `report` as a stale accepted record, kept out of session-start context, and the candidate correcting it goes to the front of the review queue. Reviewing that candidate clears the label — `review reject` when the correction is wrong (the rejected record keeps its statement but drops its supersession claim, so the record it named stays current and unlabelled), `review accept` or `review supersede` when it is right (both write the supersession links the ledger requires). Detection is by subject, so a correction worded about a differently named subject is still only found by a person, or by `search --include-candidates`.
+It is also counted by `doctor` and `report` as a stale accepted record, kept out of session-start context, and the candidate correcting it goes to the front of the review queue. Reviewing that candidate clears the label — `review reject` when the correction is wrong (the rejected record keeps its statement but drops its supersession claim, so the record it named stays current and unlabelled), `review accept` or `review supersede` when it is right (both write the supersession links the records file requires). Detection is by subject, so a correction worded about a differently named subject is still only found by a person, or by `search --include-candidates`.
 
 Three things hold for every review that changes a supersession link:
 
-- **Two corrections for one record chain.** If a second candidate names a record that is already superseded, accepting it adds its id to that record's `superseded_by` next to the first one; both candidates carry `supersedes` for it, and the ledger stays valid. Rejecting either one leaves the other's link alone.
+- **Two corrections for one record chain.** If a second candidate names a record that is already superseded, accepting it adds its id to that record's `superseded_by` next to the first one; both candidates carry `supersedes` for it, and the records file stays valid. Rejecting either one leaves the other's link alone.
 - **An id that is not in the inbox is explained.** Reviewing a record that is already decided (accepted, rejected, retired, or superseded) fails with `review.not_in_inbox`, which names its state and what replaced it, and writes nothing. `review supersede <candidate-id> --supersedes <id>` replaces the record with a newer candidate, and [`mnema amend <id>`](#correcting-an-accepted-record) corrects an accepted record directly. An id found nowhere still reports `review.missing_candidate`.
-- **An old problem elsewhere does not block a review.** A review is refused only for problems on the records it writes or changes and the records they link to. Anything else already wrong in the ledger (a hand-edited one-sided link, say) is printed as `warning: <code> ...` after the outcome (and returned as `warnings` over MCP), and `mnema validate` still fails on it until it is fixed.
+- **An old problem elsewhere does not block a review.** A review is refused only for problems on the records it writes or changes and the records they link to. Anything else already wrong in the records file (a hand-edited one-sided link, say) is printed as `warning: <code> ...` after the outcome (and returned as `warnings` over MCP), and `mnema validate` still fails on it until it is fixed.
 
 ### Correcting An Accepted Record
 
-A wrong accepted record is fixed with a command, never by editing `events.jsonl`: a hand edit bypasses the memory lock and the supersession links the ledger requires, and a one-sided link is what used to block reviews. Pick the command by where the record is:
+A wrong accepted record is fixed with a command, never by editing `events.jsonl`: a hand edit bypasses the memory lock and the supersession links the records file requires, and a one-sided link is what used to block reviews. Pick the command by where the record is:
 
 | The record is | Use |
 | --- | --- |
@@ -117,11 +117,11 @@ mnema amend mem_decision_ab12 --statement "The widget limit is sixty." \
 # Amended mem_decision_ab12 → mem_amend_9f31c0d2e4a1
 ```
 
-`amend` appends one accepted successor and marks the old record `superseded` (with the backlink) in a single locked, journaled step, so the ledger never holds half a correction. The successor gets a new id, supersedes the old record, and keeps its type, scope, subject, tags, and confidence unless you pass `--subject`, `--type`, `--scope`, `--confidence`, or `--tags`; its evidence is the old record's unless you pass `--evidence` (repeatable, `kind:ref`, each optionally followed by `--quote`). The reviewer is recorded as the one who made the correction, `--reason` is stored as `review.reason`, and `--json` prints `{ ok, old, new, record }`. Search and session-start context return the successor and not the superseded record; `search --historical` still finds the old one.
+`amend` appends one accepted successor and marks the old record `superseded` (with the backlink) in a single locked, journaled step, so the records file never holds half a correction. The successor gets a new id, supersedes the old record, and keeps its type, scope, subject, tags, and confidence unless you pass `--subject`, `--type`, `--scope`, `--confidence`, or `--tags`; its evidence is the old record's unless you pass `--evidence` (repeatable, `kind:ref`, each optionally followed by `--quote`). The reviewer is recorded as the one who made the correction, `--reason` is stored as `review.reason`, and `--json` prints `{ ok, old, new, record }`. Search and session-start context return the successor and not the superseded record; `search --historical` still finds the old one.
 
 The target must be a current accepted record. A candidate is refused with `amend.not_accepted` (use `review edit`); a superseded, retired, or rejected record with `amend.not_current`, naming the record that now stands in its place; an unknown id with `amend.missing`. Nothing is written in those cases. `--reviewer` follows the review rule (required unless a person is at an interactive terminal), `amend` is refused inside a headless AI reviewer (`review.headless_refused`), and over MCP the same correction is `mnema_review` with `action: "amend"`, `edits`, and optional `evidence` and `reason`, recorded as `agent`.
 
-To propose records without accepting them, `mnema append --candidate --file records.jsonl` writes them to the inbox as unreviewed candidates: any status, review decision, or `superseded_by` in the input is dropped, and `supersedes` is kept. Plain `append` still writes straight to the accepted ledger.
+To propose records without accepting them, `mnema append --candidate --file records.jsonl` writes them to the inbox as unreviewed candidates: any status, review decision, or `superseded_by` in the input is dropped, and `supersedes` is kept. Plain `append` still writes straight to the accepted records file.
 
 ### Two Accepted Records That Disagree
 
@@ -135,11 +135,11 @@ Search reads the newer, better-evidenced one first and still returns the other, 
 
 The check is deliberately narrow, because a false dispute on every session start is worse than none. The two records must be about the same thing, by one of three routes: both write the same configuration key as code (a dotted key or an underscored environment name — a bare flag like `--apply` is not one); both have the same `section` and the words their subjects share cover most of the shorter subject; or neither has a section and their subjects share at least three words that cover most of the shorter subject. A section on one side only is not enough without a shared key. Shared number words never count, so two dated readings whose subjects both carry a date are not about one thing on that account.
 
-History never disputes. A record about one day is true on that day and contradicts nothing current, so these pairs are never reported ([Facts about one day](#facts-about-one-day)): a pair with an era fact (a stored `as_of`, a commit-only record, a dated subject, or a quoted row that opens with a date) or an archive chunk; a pair where both sides read as dated reads, because each statement or quote names a day or says when it was measured, stored `as_of` or not; a "since" statement that a newer statement about the same thing replaced; and a trusted record beside one that is no longer current, which is precedence ([How Search Orders Answers](./memory-and-docs.md#how-search-orders-answers)) rather than a disagreement. Two records that cite the same document and section at adjacent or overlapping lines (up to two lines apart) are two halves of one statement and are not a dispute either. Two current, undated records that pass the focus test and disagree still are.
+History never disputes. A record about one day is true on that day and contradicts nothing current, so these pairs are never reported ([Facts about one day](#facts-about-one-day)): a pair with a dated fact (a stored `as_of`, a commit-only record, a dated subject, or a quoted row that opens with a date) or an archive chunk; a pair where both sides read as dated reads, because each statement or quote names a day or says when it was measured, stored `as_of` or not; a "since" statement that a newer statement about the same thing replaced; and a trusted record beside one that is no longer current, which is precedence ([How Search Orders Answers](./memory-and-docs.md#how-search-orders-answers)) rather than a disagreement. Two records that cite the same document and section at adjacent or overlapping lines (up to two lines apart) are two halves of one statement and are not a dispute either. Two current, undated records that pass the focus test and disagree still are.
 
 The pair must also give different values for the same labelled quantity, in the same unit, where a quantity stated in minutes or megabytes is never the same quantity as one with no unit at all; lead with the same subject word, because a subject that opens with the thing it is about names it there; and neither may mention the other's value anywhere, so a record describing a change ("promoted from 0.02 to 0.30") disputes neither side of it. Two rows of the same document table, two facts *about* documents, and two `script` records that each cite a file the other does not (two tools, not two claims about one) are never a dispute. A disagreement with no numbers in it ("counts every account" against "counts only the buying one") needs meaning rather than arithmetic and stays a job for review.
 
-`doctor` and the health report print each pair with the day each side is about (`as of 2026-09-15 and undated`), so an era mismatch shows without reading the statements. Every qualifying pair is reported, in a stable order by record id, so a pair keeps its place as memory grows around it. "Distinctive" bounds the scan and never decides which pairs exist: a subject word counts as a name unless it appears in more than 40 accepted records (or 1% of them, whichever is larger), a ceiling that does not shrink as a project accumulates records about one subject. `doctor` and the health report print the first 20 pairs and say how many more there are; `doctor --json` lists them all.
+`doctor` and the health report print each pair with the day each side is about (`as of 2026-09-15 and undated`), so a date mismatch shows without reading the statements. Every qualifying pair is reported, in a stable order by record id, so a pair keeps its place as memory grows around it. "Distinctive" bounds the scan and never decides which pairs exist: a subject word counts as a name unless it appears in more than 40 accepted records (or 1% of them, whichever is larger), a ceiling that does not shrink as a project accumulates records about one subject. `doctor` and the health report print the first 20 pairs and say how many more there are; `doctor --json` lists them all.
 
 ### Which AI Reviews
 
@@ -181,7 +181,7 @@ When a low-risk candidate escalates only because the AI reviewer was unavailable
 Two light record kinds pass "where are we" and "what is next" between sessions without a review step.
 
 ```bash
-mnema stage "Phase 2 of the rollout: migrating the billing tables"
+mnema stage "Step 2 of the rollout: migrating the billing tables"
 mnema handoff --stdin < next-session.md     # or: handoff "<text>" | handoff --file notes.md
 mnema stage                                 # prints the current stage and when it was recorded
 mnema handoff --json                        # { "ok": true, "handoff": { id, text, created_at } | null }
@@ -213,7 +213,7 @@ mnema attempt --thread speed     # one thread, every attempt; --all for every th
 - **Shown after every compaction.** The `session-start` hook adds an attempts card after the session card (see [Hooks And The Guard](./hooks-and-guard.md)), headed as agent-recorded and unreviewed. It is rebuilt from the records each time, so the sixth compaction shows the same list as the first. Order: running (updated in the last 12 hours, five at most), ruled out, stale running (no update for 12 hours, shown as `running? no update since <time>`), confirmed, inconclusive. A forgotten `running` record therefore cannot push ruled-out ideas off the card. Dates are `YYYY-MM-DD` and a line is cut at 400 characters, keeping the idea's start (at most 45% of the width, 40 characters minimum) and the result's start. The card is capped at 6,500 characters (with the 1,800-character boot card it stays under the 10,000-character hook limit). Over the cap it first narrows every line (400, 240, 170, then 130 characters; the idea and first numbers survive) so that all attempts still show. Only if 130 is not enough does it drop from the end of that order, newest kept first, and says how many it left out (`+N older not shown — run mnema attempt --thread <t> before re-testing any idea`). A thread with no attempt in 30 days shrinks to one line (`Idle thread <t> (last <date>): N ruled out, M confirmed`) instead of disappearing. The card stays under the cap with any number of threads: when ideas run out, whole threads collapse to one-line summaries, least recent first. At most five summary lines show, then `+N more threads: mnema attempt --all`.
 - **Subagents get a short version.** The `subagent-start` hook adds ruled-out counts per recent thread and the five newest ruled-out ideas, 700 characters at most.
 - **Kept out of the boot briefing and projections.** Attempts do not appear in `boot`, `boot --task`, `boot --lite`, the session card's traps and decisions, or the generated `current-state.md`, `handoff.md` and `traps.md`: a disproved idea such as "priority fee is set to 0" would read as live state. `search` and `show` still find them, and `search` labels them `agent-recorded`.
-- **An unreadable ledger is reported, not hidden.** If the ledger fails validation (a bad merge), `mnema attempt` prints the diagnostics instead of a partial list, and the session-start hook says memory is unreadable and to run `validate`.
+- **An unreadable records file is reported, not hidden.** If the records file fails validation (a bad merge), `mnema attempt` prints the diagnostics instead of a partial list, and the session-start hook says memory is unreadable and to run `validate`.
 
 ## Evidence Freshness
 
@@ -300,14 +300,14 @@ A document states two kinds of thing about one setting. "The timeout is 30 secon
 The day is stored as `as_of` (a date, never a timestamp) when the doc importer or the reconciliation pass extracts the fact, read from a dated row, a dated heading, or an "as of", "written", "measured", or "recorded" note. Words that mark *currency* rather than an era — "verified", "current", "live since", a bare "since &lt;date&gt;" — are deliberately not era markers, so a live-config section that says it was verified this morning still reads as the present state. Two more kinds of record are dated history:
 
 - **A commit.** A record whose only evidence is a commit (what `mnema import git` writes) is about the day of the commit: "Cohort LIVE 2026-09-23: the first pooled book (24 wallets)" was true that day, and ranked first for "how many wallets now" on the pilot. New commit candidates store the author's day as `as_of`. Older ones read it from their evidence's `observed_at`, which is the day of the import, so it can be later than the commit but never earlier. A commit beside any other evidence is not dated this way.
-- **A "since" line, once something newer exists.** "Roster — 29 wallets since 2026-09-23" is current while nothing about the same roster says a later day. When another record about the same thing states a newer day — a newer "since" or "as of", a newer trusted `verified_at`, a newer `as_of` or dated row, or a commit the ledger dated — search reads the older line as an era fact on its own date. That judgement is made on the ranked results each time and never stored, and a "since" record with no newer competitor is not penalised.
+- **A "since" line, once something newer exists.** "Roster — 29 wallets since 2026-09-23" is current while nothing about the same roster says a later day. When another record about the same thing states a newer day — a newer "since" or "as of", a newer trusted `verified_at`, a newer `as_of` or dated row, or a commit the records file dated — search reads the older line as a dated fact on its own date. That judgement is made on the ranked results each time and never stored, and a "since" record with no newer competitor is not penalised.
 
 What the day changes:
 
-- every read path prints `AS OF <date>` before the statement, so an era fact is never mistaken for the present state;
-- in "what is live or configured now" an era fact follows the facts that claim no day of their own, newest era first;
-- in a search or a task-matched briefing, a current fact about the same setting is read before an era fact about an older day, whatever relevance said;
-- an era fact never disputes a current fact, and two statements about different days never contradict each other.
+- every read path prints `AS OF <date>` before the statement, so a dated fact is never mistaken for the present state;
+- in "what is live or configured now" a dated fact follows the facts that claim no day of their own, newest day first;
+- in a search or a task-matched briefing, a current fact about the same setting is read before a dated fact about an older day, whatever relevance said;
+- a dated fact never disputes a current fact, and two statements about different days never contradict each other.
 
 Records imported before this existed carry no `as_of`, and nothing about them changes on disk. Where a record's own subject or quoted row names its day, the read paths and reconciliation use that, so an existing store is protected without waiting for a re-import; from now on `mnema import docs` stores the day on the facts it extracts.
 
@@ -353,7 +353,7 @@ The note is ranked from the headings and topics memory recorded, so it costs one
 
 ## Semantic Judgement
 
-The scaffold turns on semantic retrieval with embeddings provider `auto`: your OpenAI-compatible embeddings endpoint, else LM Studio with an embedding model, else Ollama with `nomic-embed-text`, else Voyage AI when `VOYAGE_API_KEY` is set, else the built-in offline `local` provider. Nothing needs configuring, and a provider that fails during a search falls back to `local` for the rest of the call, with a line in the answer saying so. `embeddings warm` does not fall back: it stops with the provider's error and a hint (see [Troubleshooting](./troubleshooting.md)). The order and how to pin a provider are on [Which AI It Uses](./ai-providers.mdx).
+The scaffold turns on semantic retrieval with embeddings provider `auto`: your OpenAI-compatible embeddings endpoint, else LM Studio with an embedding model, else Ollama with `nomic-embed-text`, else the built-in offline `local` provider. Voyage AI is used only when you pick it. Nothing needs configuring, and a provider that fails during a search falls back to `local` for the rest of the call, with a line in the answer saying so. `embeddings warm` does not fall back: it stops with the provider's error and a hint (see [Troubleshooting](./troubleshooting.md)). The order and how to pin a provider are on [Which AI It Uses](./ai-providers.mdx).
 
 ```bash
 mnema embeddings warm                               # embed every current accepted record and archive chunk now
@@ -383,9 +383,9 @@ mnema report --as-of 2026-12-01T00:00:00Z
 | Section | What it shows |
 | --- | --- |
 | Action items | Counted problems and informational items, most important first. |
-| Memory growth | Ledger and inbox counts by status and type, and records added per month with a running total. |
+| Memory growth | Records file and inbox counts by status and type, and records added per month with a running total. |
 | Stale facts | Conflicting accepted records (same type, scope, and subject), disputed pairs (two accepted records giving one quantity two values), and accepted records that are expired or carry `superseded_by` links (the same checks as `doctor`). |
-| Unresolved candidates | Inbox candidates and any candidate lines in the ledger, oldest first, with age in days. |
+| Unresolved candidates | Inbox candidates and any candidate lines in the records file, oldest first, with age in days. |
 | High-risk guards | Policy mode, blocked and human-only command patterns, domains with their effective outcome, and accepted records that guard with `block` or `needs_human` (including warn-only downgrades). |
 | Retired or inactive records still referenced | Doc lines that name a retired script path or a superseded, expired, retired, or rejected record id (the `docs drift` rules), and current accepted records whose statement does the same. |
 | Open questions aging | Accepted, current open questions with days open. |
@@ -393,7 +393,7 @@ mnema report --as-of 2026-12-01T00:00:00Z
 | Evidence freshness | Recorded freshness: possibly stale records with the reason, how many a recheck escalated, records never verified, records due for re-verification, and the last check time. It reads `freshness.jsonl`, not the files; `freshness check` looks at the files. |
 | Compaction | How many records `mnema compact` would summarize. |
 
-The report is deterministic: the same ledger, inbox, policy, docs, and `--as-of` time give the same output. Without `--as-of` the current time is used, so ages change from day to day. Record text is untrusted: Markdown output keeps each value on one line, and the HTML page escapes every value, has no scripts, loads nothing external, and follows the system light or dark setting.
+The report is deterministic: the same records file, inbox, policy, docs, and `--as-of` time give the same output. Without `--as-of` the current time is used, so ages change from day to day. Record text is untrusted: Markdown output keeps each value on one line, and the HTML page escapes every value, has no scripts, loads nothing external, and follows the system light or dark setting.
 
 The MCP tool `mnema_report` returns the same report (`structuredContent` equals `report --json`, text equals the Markdown). It is read-only and never writes the HTML file.
 
@@ -408,7 +408,7 @@ mnema maintain --check   # same checks, writes nothing (for CI)
 
 Steps:
 
-1. Validate the ledger, the inbox with the ledger, and the policy. Invalid memory stops here with exit 1.
+1. Validate the records file, the inbox with the records file, and the policy. Invalid memory stops here with exit 1.
 2. Run a full freshness check and record the results (with `--check`, classify only; unrecorded results are listed as information). Skipped when `freshness.enabled` is false. Maintain does not recheck; run `freshness recheck` or `upkeep`.
 3. Rebuild the SQLite index (skipped with `--check`, and reported as information when `sqlite3` is missing).
 4. Write the projections (`project docs`). With `--check`, compare them instead; out-of-date files are a problem.
@@ -419,7 +419,7 @@ Steps:
 | --- | --- |
 | 0 | No problems. Informational items (aging candidates, evidence gaps, compaction candidates) may be listed. |
 | 2 | Problems: conflicts, stale accepted records, possibly stale records (evidence changed after review), docs drift, or (with `--check`) out-of-date projections. |
-| 1 | Error, including an invalid ledger, inbox, or policy. |
+| 1 | Error, including an invalid records file, inbox, or policy. |
 
 Maintain never accepts, rejects, or supersedes records. Every fix still goes through review (see the `workspace:project-memory-maintenance` skill).
 
@@ -477,12 +477,12 @@ Steps, in order (each listed with its status, duration, and counts):
 
 | Step | What it does |
 | --- | --- |
-| validate | Self-repair (see [Self-Repair And Quarantine](#self-repair-and-quarantine)), then the ledger, inbox, freshness log, and policy. Invalid memory records the run as `broken` and exits 1. Always runs. |
+| validate | Self-repair (see [Self-Repair And Quarantine](#self-repair-and-quarantine)), then the records file, inbox, freshness log, and policy. Invalid memory records the run as `broken` and exits 1. Always runs. |
 | freshness | A full freshness check, then a recheck of every possibly stale record (up to 500). |
 | auto-review | Auto-review of the whole inbox, in passes of 500 until none is left or the budget is spent. |
 | embeddings | Embeds every current accepted record into the cache, so the pre-tool-use hook's semantic guard has vectors. `off` when semantic judgement is off. |
 | index | Rebuilds the SQLite index (`skipped` without `sqlite3`). |
-| projections | Rewrites every projection. |
+| projections | Rewrites every generated view. |
 | doc-blocks | Refreshes `mnema` marker blocks in the maintenance docs (`maintenance.docs`, else README, AGENTS, CLAUDE, `docs/`) that already contain markers. A doc without markers is never written; a doc with a malformed marker is left unchanged and reported. |
 | docs-drift | Checks the same docs for drift and paraphrase suggestions. |
 | compaction | Writes the compaction summary. |
@@ -493,7 +493,7 @@ Steps, in order (each listed with its status, duration, and counts):
 Behaviour:
 
 - Routine findings never fail the run: drift, escalations, possibly stale records, a provider that is down, or a step that throws. A failed step is recorded with its error, the later steps still run, and the run status is `degraded`.
-- The time budget bounds freshness, doc import, and auto-review. They stop at the budget minus a reserve (10%, 5 to 60 s) and are skipped once it is spent (`time budget used up`); the reserve is for embeddings, so records accepted in a run are embedded in that run. The local steps after them always run, so projections, the digest, and the report always describe the current ledger.
+- The time budget bounds freshness, doc import, and auto-review. They stop at the budget minus a reserve (10%, 5 to 60 s) and are skipped once it is spent (`time budget used up`); the reserve is for embeddings, so records accepted in a run are embedded in that run. The local steps after them always run, so projections, the digest, and the report always describe the current records file.
 - The doc-import step continues docs already imported with `mnema import docs`: changed docs and AI extraction that an earlier run's cap stopped. It never starts on a doc nobody imported.
 - A run holds `.mnema/cache/upkeep.lock`. An overlapping run skips with exit 0. The lock is kept alive by a heartbeat for as long as the run lives (up to the 3600-second budget), and a lock left by a dead run is taken over, so no age limit applies.
 - Every real run writes `.mnema/cache/upkeep-last.json` (`mnema.upkeep-run.v1`): start and finish times, duration, per-step status, duration, and counts, headline counts, errors, and `needs_review`.
@@ -537,7 +537,7 @@ For a repository where memory should change through pull requests instead of on 
 mnema schedule install --ci github   # writes .github/workflows/mnema-upkeep.yml only if absent
 ```
 
-The workflow runs nightly (the derived time, in UTC) and on demand, checks out the project with full history and a clone of the mnema, runs `upkeep --time-budget 900` with the offline `local` embeddings provider, commits what changed, force-pushes the single branch `mnema/upkeep`, and opens a pull request with `gh` when none is open (an open one is updated by the push). It never commits `.mnema/cache/`, the time-dependent `report.html` and `review-digest.md`, or the workspace checkout. Ledger, inbox, and freshness-log changes are committed with the projections because the projections are derived from them.
+The workflow runs nightly (the derived time, in UTC) and on demand, checks out the project with full history and a clone of the mnema, runs `upkeep --time-budget 900` with the offline `local` embeddings provider, commits what changed, force-pushes the single branch `mnema/upkeep`, and opens a pull request with `gh` when none is open (an open one is updated by the push). It never commits `.mnema/cache/`, the time-dependent `report.html` and `review-digest.md`, or the workspace checkout. Records file, inbox, and freshness-log changes are committed with the projections because the projections are derived from them.
 
 - Uses only `actions/checkout@v4`, `actions/setup-node@v4`, and the `gh` CLI preinstalled on GitHub-hosted runners; no third-party action.
 - `permissions: {}` at the top; the job has `contents: write` and `pull-requests: write` only.
@@ -563,7 +563,7 @@ mnema upkeep          # its validate step repairs first
 | Interrupted operation | any command, any lock | A review or bundle import that crashed midway (`.mnema/cache/journal.json` exists) is finished, or undone when a file was changed by hand in the meantime. An undone operation's journal is quarantined. |
 | Truncated last line | any lock | Half a JSONL line left by a crashed append is copied to quarantine, then cut off. |
 | Spooled captures | any command, any lock | Hook captures that found memory busy (`.mnema/cache/spool/`) are added to the inbox; ids already present are skipped, invalid records are quarantined. |
-| Lingering candidate | doctor, validate, upkeep | An inbox candidate whose review is already in the ledger, or an exact duplicate inbox line, is copied to quarantine and removed. |
+| Lingering candidate | doctor, validate, upkeep | An inbox candidate whose review is already in the records file, or an exact duplicate inbox line, is copied to quarantine and removed. |
 | Orphan temp file | doctor, validate, upkeep | Temp and backup files (`*.mnema-tmp-*`, `*.mnema-base-*`, `*.tmp`) a crashed writer left are deleted (in the cache only when older than a minute). |
 
 Quarantine is `.mnema/cache/quarantine/`. Each item is a `.data` file with the exact bytes and a `.json` report saying where they came from and why. Nothing there is deleted automatically: read the report, restore anything still needed (for example re-record a candidate with `mnema record`), then delete the pair. `doctor` keeps counting the items until they are gone. Every repair is also appended to `.mnema/cache/recovery.jsonl`.
@@ -584,11 +584,11 @@ It writes two regenerable files and never changes `events.jsonl` itself:
 - `.mnema/projections/compacted-history.jsonl`: one summary per type, scope, and subject, with every original id, the current records that replaced them, and every evidence pointer they carried
 - `.mnema/projections/compacted-history.md`: the same summaries for reading
 
-The originals stay in the ledger, so `mnema show <id>`, `list --all`, and `search --historical` still reach them, and every supersession link keeps validating. Compaction alone never shrinks the ledger; [Retention](#retention) is what moves old records out of `events.jsonl`.
+The originals stay in the records file, so `mnema show <id>`, `list --all`, and `search --historical` still reach them, and every supersession link keeps validating. Compaction alone never shrinks the records file; [Retention](#retention) is what moves old records out of `events.jsonl`.
 
 ## Retention
 
-Without upkeep a ledger only grows: import noise, rejected rows and "cited lines moved" freshness events add up. On one real project, 52% of the ledger was rejected rows and 92% of the freshness log was line re-anchors. Retention keeps the store small without losing anything that is still linked.
+Without upkeep a records file only grows: import noise, rejected rows and "cited lines moved" freshness events add up. On one real project, 52% of the records file was rejected rows and 92% of the freshness log was line re-anchors. Retention keeps the store small without losing anything that is still linked.
 
 ```bash
 mnema retention --dry-run   # what would be archived, compacted and pruned; writes nothing
@@ -617,10 +617,10 @@ mnema maintain --root <other-project>
 
 `import bundle` verifies every size and checksum, validates the bundle on its own and merged with the target, and only then writes:
 
-- An empty target gets the ledger, inbox, and freshness log byte-for-byte, so a round trip gives an identical ledger and freshness history.
-- The freshness log is validated against the merged ledger. A bundle made before the log was exported has no `freshness.jsonl`; it imports with the target's log unchanged, and the imported records start from the fingerprints stored at their review.
+- An empty target gets the records file, inbox, and freshness log byte-for-byte, so a round trip gives an identical records file and freshness history.
+- The freshness log is validated against the merged records file. A bundle made before the log was exported has no `freshness.jsonl`; it imports with the target's log unchanged, and the imported records start from the fingerprints stored at their review.
 - All files are written as one journaled operation: a crash midway is finished by the next command, so a re-run reports `import.clobber` instead of leaving the inbox behind.
-- A target with other records gets the bundle lines appended, when no id clashes and the merged ledger validates.
+- A target with other records gets the bundle lines appended, when no id clashes and the merged records file validates.
 - Any id that already exists in the target refuses the whole import (`import.clobber`). Import never overwrites or rewrites a record.
 - A customized target policy is kept; the bundle's policy is written only when the target has none or has the untouched default. An existing schema lock is kept.
 
@@ -630,7 +630,7 @@ Export, import, and compaction are CLI-only. The MCP server exposes only the rea
 
 ## Migrating An Existing Store
 
-A store made before Phases 34 to 36 keeps its old shape: doc-fact subjects with the heading in front (`retry policy: the retry limit is 5 attempts`) and no `section`, doc facts and commit records with no `as_of` (so a commit's era is the day it was imported), and now and then a supersession link written on one side only. Newer imports do not have these, and re-importing does not rewrite records that already exist. Run `migrate` once on an older store; a store made since needs nothing.
+A store made by an older Mnema version keeps its old shape: doc-fact subjects with the heading in front (`retry policy: the retry limit is 5 attempts`) and no `section`, doc facts and commit records with no `as_of` (so a commit's date is the day it was imported), and now and then a supersession link written on one side only. Newer imports do not have these, and re-importing does not rewrite records that already exist. Run `migrate` once on an older store; a store made since needs nothing.
 
 ```bash
 mnema migrate                         # dry run: what would change, nothing written
@@ -648,6 +648,6 @@ Run the dry run first. It prints, per step, "would change N", up to 10 examples,
 | `as_of` | Gives a doc fact the day its cited lines state (a dated row or heading, a "written" note), and a commit-only record its commit's author day from git (one `git log` per 200 commits). | A fact whose lines carry no date, whose quote is no longer near the cited lines, or that is a current live-state fact (undated on purpose); a commit git does not know. |
 | `links` | Where one side of a supersession link is missing, adds the other side when the older record is `superseded` and the newer one is accepted or superseded. | Anything else is listed with both ids for a person to decide. No link is ever deleted. |
 
-`--apply` runs under the memory lock and validates the migrated ledger and inbox before it writes. If the result would have a problem the store did not already have, it stops with exit 1 and changes nothing (the dry run warns about the same problem). Otherwise it copies `events.jsonl` and `inbox.jsonl` to `.mnema/cache/migrate-backup-<timestamp>/`, rewrites both in one journaled operation (a crash midway is finished by the next command, like any other review), and appends a summary line to `.mnema/cache/recovery.jsonl`. Records with nothing to change keep their exact line. A second `--apply` prints "nothing to migrate" and writes nothing. Afterwards `mnema validate` should be clean, except for links listed as needing a person.
+`--apply` runs under the memory lock and validates the migrated records file and inbox before it writes. If the result would have a problem the store did not already have, it stops with exit 1 and changes nothing (the dry run warns about the same problem). Otherwise it copies `events.jsonl` and `inbox.jsonl` to `.mnema/cache/migrate-backup-<timestamp>/`, rewrites both in one journaled operation (a crash midway is finished by the next command, like any other review), and appends a summary line to `.mnema/cache/recovery.jsonl`. Records with nothing to change keep their exact line. A second `--apply` prints "nothing to migrate" and writes nothing. Afterwards `mnema validate` should be clean, except for links listed as needing a person.
 
 To roll back, copy the two backup files over the originals; the command to do it is printed after the apply. Do that while no other mnema command is running, then run `mnema validate`. After a migration or a rollback, `mnema index rebuild` refreshes the search index, which indexes subjects.

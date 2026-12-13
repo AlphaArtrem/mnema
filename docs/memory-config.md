@@ -20,13 +20,13 @@ The defaults on this page were read from `scripts/lib/memory/policy.mjs` and the
 
 ## Files under `.mnema/`
 
-`mnema init` (and `mnema scaffold`, which calls it) creates the ledger, inbox, schema lock, policy, and the `projections/` and `cache/` directories. Every other file appears when the command that owns it first runs.
+`mnema init` (and `mnema scaffold`, which calls it) creates the records file, inbox, schema lock, policy, and the `projections/` and `cache/` directories. Every other file appears when the command that owns it first runs.
 
 Commit these so the team shares the memory:
 
 | Path | What it is | Written by |
 | --- | --- | --- |
-| `events.jsonl` | The append-only ledger of reviewed records, one JSON object per line. The source of truth. | `init`; review, import, and share commands through the write layer |
+| `events.jsonl` | The append-only file of reviewed records, one JSON object per line. The source of truth. | `init`; review, import, and share commands through the write layer |
 | `inbox.jsonl` | Candidates waiting for review. | `init`; `record`, `close-session`, importers, hooks |
 | `freshness.jsonl` | Append-only log of evidence freshness checks. It never edits a record. | `freshness check` and `recheck`, `upkeep`, the post-commit hook |
 | `schemas.lock.json` | Locks the event schema version (`project-memory.event.v1`) and records the creation time. | `init`, only when absent |
@@ -34,7 +34,7 @@ Commit these so the team shares the memory:
 | `doc-coverage.json` | Which docs were imported as facts: each doc's content hash, fact ids, and how far AI extraction got, so the next run continues where one stopped. | `import docs`, `scaffold`, `upkeep` |
 | `reconcile-state.json` | What the live-state pass decided about each current-value fact, against a fingerprint of the text it was judged on, and the "current state" parts of the docs no accepted fact cites. Paths, headings, topics, line numbers, hashes, and verdict names only. | `reconcile`, `import docs`, `upkeep` |
 
-Generated views, regenerated from the ledger. Commit them if you want them readable in the repository (the scheduled CI workflow commits all but the digest and report):
+Generated views, regenerated from the records file. Commit them if you want them readable in the repository (the scheduled CI workflow commits all but the digest and report):
 
 | Path | What it is | Written by |
 | --- | --- | --- |
@@ -49,8 +49,8 @@ Local state in `cache/`. Never commit it: add `.mnema/cache/` (and `.mnema/bin/`
 
 | Path | What it is | Written by |
 | --- | --- | --- |
-| `cache/memory.sqlite` | The SQLite full-text index, rebuilt from the ledger. | `index rebuild`, searches, `upkeep` |
-| `cache/memory.lock` | The memory lock every ledger, inbox, or freshness write holds. | the write layer |
+| `cache/memory.sqlite` | The SQLite full-text index, rebuilt from the records file. | `index rebuild`, searches, `upkeep` |
+| `cache/memory.lock` | The memory lock every write to the records file, inbox, or freshness log holds. | the write layer |
 | `cache/journal.json` | Write-ahead journal of a multi-file operation in progress. | the write layer |
 | `cache/spool/` | Hook captures written while another process held the lock; the next lock holder drains them into the inbox. | hooks |
 | `cache/quarantine/` | Bytes that self-repair removed: a `.data` file and a `.json` report each. Never deleted automatically. | self-repair |
@@ -58,10 +58,10 @@ Local state in `cache/`. Never commit it: add `.mnema/cache/` (and `.mnema/bin/`
 | `cache/hook-state.json`, `hook-state.lock` | Per-session hook capture state and its lock. | hooks |
 | `cache/hook.log` | Hook errors and background-start notes, including hooks skipped in a linked worktree. | hooks |
 | `cache/schedule.log` | One start line, the output, and the exit status of each scheduled upkeep run (rotated past 256 KB). | the scheduled job |
-| `cache/validated-snapshot.json` | The fingerprint of the ledger files and validator version from the last clean load, its validity flags, and the dispute map; a matching load skips re-validation. Disposable. |
+| `cache/validated-snapshot.json` | The fingerprint of the records files and validator version from the last clean load, its validity flags, and the dispute map; a matching load skips re-validation. Disposable. |
 | `cache/embeddings/<provider>.vec` and `<provider>.idx.json`, `embeddings/auto-provider.json`, `embeddings.lock` | Record and archive chunk vectors per provider (half-precision rows appended to `.vec`, older Float32 files read and converted by `embeddings warm`, keys and the archive map in the small index; an older `<provider>.json` cache is converted once on the next write or `embeddings warm`), the cached `auto` provider choice, and their lock. `embeddings warm` and upkeep delete another provider's cache that has not been touched for 14 days. | semantic search, `embeddings warm`, `upkeep` |
-| `cache/corpus-records.bin`, `cache/ledger-records.bin` | The final annotated records of the corpus and ledger loads, with the ledger-file fingerprint and a hash of the memory source code; an unchanged store skips reading and annotating the JSONL. Rewritten when either changes; disposable. | every validated load (Phase 42.9) |
-| `cache/lexical-store.bin` | Tokenized documents as ids into a shared vocabulary, keyed by a hash of each text; rows for text no record has any more are dropped once they outnumber the live rows; disposable, rebuilt when the lexical code changes or the file is corrupt. Guarded by `lexical-store.lock`. | `search` (Phase 42.7) |
+| `cache/corpus-records.bin`, `cache/ledger-records.bin` | The final annotated records of the corpus and records-file loads, with the records-file fingerprint and a hash of the memory source code; an unchanged store skips reading and annotating the JSONL. Rewritten when either changes; disposable. | every validated load |
+| `cache/lexical-store.bin` | Tokenized documents as ids into a shared vocabulary, keyed by a hash of each text; rows for text no record has any more are dropped once they outnumber the live rows; disposable, rebuilt when the lexical code changes or the file is corrupt. Guarded by `lexical-store.lock`. | `search` |
 | `cache/rerank-cache.json`, `rerank-cache.lock` | Rerank rankings already paid for (keyed by hashes, no memory text) and per-UTC-day counters of calls, cache hits, searches skipped as confident and failures. | `search`, `boot --task`, `ai status` |
 | `cache/auto-review.lock` | Keeps two auto-review runs from overlapping. | `review auto`, hooks |
 | `cache/upkeep.lock`, `upkeep-last.json` | The upkeep lock and the last run's record (times, per-step results, `needs_review`). | `upkeep` |
@@ -189,7 +189,7 @@ Score multipliers that order search and task-boot answers by what is true now, a
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
 | `trusted` | number | `1.3` | A fact read from a current trusted live-state section. |
-| `era` | number | `0.6` | An era fact: it has an `as_of`, or its subject or a quoted row names a day. Not applied to a trusted fact. |
+| `era` | number | `0.6` | A dated fact: it has an `as_of`, or its subject or a quoted row names a day. Not applied to a trusted fact. |
 | `dated_row_only` | number | `0.7` | Every evidence quote opens with a date and the record has no `as_of`. |
 | `archive` | number | `0.5` | An archive chunk. |
 | `plan` | number | `0.5` | A plan whose results are also candidates: a record whose doc title reads as a plan (pre-registration, pre-registered, proposal, plan) while a record from another doc whose title reads as its result (results, verdict, findings, outcome, PASS, FAIL) on the same topic is in the pool. Same topic means the two titles share an identifier with a letter and a digit (`F5`, `S2`) or at least two words of four letters or more. Applies in full to every question, past ones included (it is not about time), except one that asks for the plan (plan, planned, proposal, pre-registered). |

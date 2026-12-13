@@ -8,7 +8,7 @@ sidebar_position: 5
 
 Even if your editor or agent framework does not have native lifecycle hooks yet, **any tool that supports the Model Context Protocol (MCP)** over standard input/output (`stdio`) can connect directly to Mnema via `mnema-mcp`.
 
-`mnema-mcp` is a standalone, zero-dependency Node.js stdio JSON-RPC 2.0 server backed by the exact same `.mnema/` ledger, policy engine, redaction filter, and hybrid search as the CLI.
+`mnema-mcp` is a standalone, zero-dependency Node.js stdio JSON-RPC 2.0 server backed by the exact same `.mnema/` records file, policy engine, redaction filter, and hybrid search as the CLI.
 
 ---
 
@@ -156,7 +156,7 @@ Once connected, your agent receives strict JSON-schema tools backed by `lib/memo
 | `mnema_tool_lookup` | Find canonical repo scripts & warnings about retired tools | Read |
 | `mnema_guard` | Pre-action safety check before running commands or touching paths | Read |
 | `mnema_record` | Submit a new candidate memory (`decision`, `trap`, `invariant`, etc.) to inbox | Write (inbox) |
-| `mnema_review` | Accept, reject, supersede, merge, or edit candidates (with evidence verification) | Write (ledger) |
+| `mnema_review` | Accept, reject, supersede, merge, or edit candidates (with evidence verification) | Write (records file) |
 | `mnema_session_close` | Capture session decisions, learnings, failures, and open questions cleanly | Write (inbox) |
 | `mnema_docs_drift` | Detect stale or contradicted claims in human docs vs. accepted memory | Read |
 | `mnema_freshness_status` | Inspect evidence freshness and items needing recheck | Read |

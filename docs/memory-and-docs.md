@@ -67,7 +67,7 @@ That is the honest answer, and it is better than the nearest older record: say m
    | Record | Multiplier |
    |---|---|
    | Trusted live-state fact | ×1.3 |
-   | Era fact (has an `as_of`, its subject or quoted row names a day, its only evidence is a commit, or it says "since &lt;date&gt;" and another record about the same thing states a newer day) | ×0.6 |
+   | Dated fact (has an `as_of`, its subject or quoted row names a day, its only evidence is a commit, or it says "since &lt;date&gt;" and another record about the same thing states a newer day) | ×0.6 |
    | Evidence is only dated rows, with no `as_of` | ×0.7 |
    | Archive chunk | ×0.5 |
    | Imported inventory: a script record from the scripts importer, a commit record from the git importer, or an archive chunk of a code file kept as text (`run.sh.txt`, `eval.py`) | ×0.6, in full for a present or neutral question (not halved), not for a past one |
@@ -75,9 +75,9 @@ That is the honest answer, and it is better than the nearest older record: say m
 
    Inventory is one record per repo script (`Script \`node scripts/x.mjs\`: <one-line purpose>`) and one per imported commit. Both match the words of nearly any natural-language question about the project, so on a store with hundreds of them they filled the top of the list and pushed down the accepted rule that answered ("Which RPC do the analysis scripts use?" listed six script records before the invariant that names the provider). The multiplier steps them back, and does not apply when the question is plausibly asking for the item itself: it names a path or a file ("scripts/x.mjs", "check.sh"), starts with "run" or "how do I run" followed by a script-like name, or, for commit records, contains the word "commit" or "commits". Hand-recorded scripts and commits, and retired scripts (which are warnings), are never demoted.
 
-4. **Pairwise currency.** Where two records in the pool are about one setting, an applied change comes before a pending line and a current fact before an era fact. This step is skipped for a past question, which asked for the older fact.
+4. **Pairwise currency.** Where two records in the pool are about one setting, an applied change comes before a pending line and a current fact before a dated fact. This step is skipped for a past question, which asked for the older fact.
 
-   Currency comes from a stamp or from being the newest statement. A commit message is history, true about the day of the commit, so a commit-only record is an era fact on that day. A record that says "since 2026-09-23" counts as current only while no other record about the same thing states a newer day (a newer "since", a newer trusted `verified_at`, a newer era); otherwise it is an era fact on its own date, and the newer record is read first. This is judged on the pool at search time and is not stored. See [Facts About One Day](./project-memory-maintenance.md#facts-about-one-day).
+   Currency comes from a stamp or from being the newest statement. A commit message is history, true about the day of the commit, so a commit-only record is a dated fact on that day. A record that says "since 2026-09-23" counts as current only while no other record about the same thing states a newer day (a newer "since", a newer trusted `verified_at`, a newer era); otherwise it is a dated fact on its own date, and the newer record is read first. This is judged on the pool at search time and is not stored. See [Facts About One Day](./project-memory-maintenance.md#facts-about-one-day).
 
 **One answer per idea.** The last step before the limit moves two kinds of result below the cut, without removing them: a record that cites lines overlapping those of a record already above it (one passage said twice; neighbouring lines are separate facts), and a fourth or later result from the same source file (`retrieval.diversity.per_source`, default 3). `--explain` lists each one, for example `demoted by diversity: same lines as mem_…`.
 

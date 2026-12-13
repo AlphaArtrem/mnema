@@ -263,13 +263,14 @@ async function corpusProject(retrieval) {
 // ---------------------------------------------------------------------------
 // Providers
 
-test('auto picks ollama, then voyage, then local, and search falls back to local when ollama fails', async () => {
+test('auto picks ollama, then local (never voyage), and search falls back to local when ollama fails', async () => {
   const down = mockFetch({});
   assert.deepEqual((await resolveAutoProvider({ env: NO_DISCOVERY, fetchImpl: down.fetchImpl })).provider, 'local');
-  assert.equal((await resolveAutoProvider({ env: { ...NO_DISCOVERY, VOYAGE_API_KEY: FAKE_VOYAGE_KEY }, fetchImpl: down.fetchImpl })).provider, 'voyage');
+  assert.equal((await resolveAutoProvider({ env: { ...NO_DISCOVERY, VOYAGE_API_KEY: FAKE_VOYAGE_KEY }, fetchImpl: down.fetchImpl })).provider, 'local', 'a Voyage key alone is not consent to send text there');
+  assert.equal((await resolveAutoProvider({ env: { ...NO_DISCOVERY, VOYAGE_API_KEY: FAKE_VOYAGE_KEY, MNEMA_EMBEDDINGS_PROVIDER: 'voyage' }, fetchImpl: down.fetchImpl })).provider, 'voyage');
   const up = mockFetch(ollamaRoutes());
   const chosen = await resolveAutoProvider({ env: { ...NO_DISCOVERY, VOYAGE_API_KEY: FAKE_VOYAGE_KEY }, fetchImpl: up.fetchImpl });
-  assert.equal(chosen.provider, 'ollama', 'a running ollama with the model wins over a voyage key');
+  assert.equal(chosen.provider, 'ollama');
   assert.equal(up.calls[0].url, 'http://127.0.0.1:11434/api/tags');
   const unpulled = await resolveAutoProvider({ env: NO_DISCOVERY, fetchImpl: mockFetch(ollamaRoutes({ models: ['llama3:8b'] })).fetchImpl });
   assert.equal(unpulled.provider, 'local');
@@ -391,11 +392,11 @@ test('API keys never reach errors, notes, cache files, or results', async () => 
   assert.equal(networkFailure.message, 'voyage: request failed (network error) after 1 attempt(s)');
   assert.doesNotMatch(`${networkFailure.message} ${networkFailure.stack}`, /TESTKEYDONOTLEAK/);
 
-  // End to end: auto resolves to voyage from the environment; the key is in
+  // End to end: a pinned voyage resolves from the environment; the key is in
   // no file, note, or result, and a failing call falls back without it.
   const { root } = await corpusProject({ adapters: { embeddings: { enabled: true, provider: 'auto', max_retries: 0 } } });
   const working = mockFetch({ '/v1/embeddings': (call) => jsonResponse({ data: call.body.input.map((text, index) => ({ embedding: fakeVector(text), index })) }) });
-  const env = { VOYAGE_API_KEY: FAKE_VOYAGE_KEY, MNEMA_EMBEDDINGS_PROVIDER: undefined, OLLAMA_HOST: undefined };
+  const env = { VOYAGE_API_KEY: FAKE_VOYAGE_KEY, MNEMA_EMBEDDINGS_PROVIDER: 'voyage', OLLAMA_HOST: undefined };
   const ok = await withEnv(env, () => withGlobalFetch(working.fetchImpl, () => searchMemory(root, 'cache invalidation', { explain: true })));
   assert.match(ok.retrieval.adapters.find((adapter) => adapter.name === 'embeddings').detail, /^auto: voyage provider \(voyage-4\)/);
   const failed = await withEnv(env, () => withGlobalFetch(echo.fetchImpl, async () => {

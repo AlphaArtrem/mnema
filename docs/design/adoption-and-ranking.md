@@ -5,7 +5,11 @@ sidebar_position: 2
 
 # Adoption And Ranking Design
 
-This note fixes the contracts behind Phases 34 to 38. A pilot adopted memory on a project that was already running, with about 60 human docs. The import produced 6,610 candidates. Review was oldest-first, one AI call per candidate, and burned a small plan's quota. Search answered present-tense questions with older eras. On a 35-question switch test, accepted memory scored 21/35. Cleaning the whole backlog in simulation reached only 60%, so the limit was ranking and staleness, not volume.
+:::note
+Background reading. This page records why Mnema is built the way it is. You do not need it to use Mnema. "Phase" numbers refer to the order in which the work was done.
+:::
+
+This note fixes the contracts behind the adoption and ranking work. A pilot adopted memory on a project that was already running, with about 60 human docs. The import produced 6,610 candidates. Review was oldest-first, one AI call per candidate, and burned a small plan's quota. Search answered present-tense questions with older eras. On a 35-question switch test, accepted memory scored 21/35. Cleaning the whole backlog in simulation reached only 60%, so the limit was ranking and staleness, not volume.
 
 The design has four parts:
 - Classify docs so history is not reviewed as facts.

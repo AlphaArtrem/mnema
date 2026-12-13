@@ -5,7 +5,11 @@ sidebar_position: 3
 
 # Adoption Benchmark Report
 
-This report measures Phases 34 to 38 (see [Adoption And Ranking Design](./adoption-and-ranking.md)) against a real pilot.
+:::note
+Background reading. This page records why Mnema is built the way it is. You do not need it to use Mnema. "Phase" numbers refer to the order in which the work was done.
+:::
+
+This report measures the adoption and ranking work (see [Adoption And Ranking Design](./adoption-and-ranking.md)) against a real pilot.
 
 **The pilot:** a live project with about 60 human docs.
 - 20 default docs (one of 3,265 lines)

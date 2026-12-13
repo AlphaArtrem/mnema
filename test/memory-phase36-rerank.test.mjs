@@ -22,6 +22,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { bootMemory, guardAction, searchMemory } from '../lib/memory/operations.mjs';
@@ -89,7 +90,7 @@ async function fixtureProject(records, policy = { version: 1 }) {
   await initMemoryProject(root);
   await writeFile(join(root, '.mnema', 'events.jsonl'), toJsonl(records), 'utf8');
   await writeFile(join(root, '.mnema', 'inbox.jsonl'), '', 'utf8');
-  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify(policy), 'utf8');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify(withAiOff(policy)), 'utf8');
   return root;
 }
 
@@ -511,7 +512,7 @@ test('the CLI takes --no-rerank, and a command reranker reads {version, query, i
     'process.stdout.write(JSON.stringify({ ranking: input.items.map((item) => item.n).reverse() }));',
   ].join('\n'), 'utf8');
   await chmod(script, 0o755);
-  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({ version: 1, retrieval: { rerank: { enabled: true, provider: 'command', command: [process.execPath, script], top_n: 10, cache_days: 0 } } }), 'utf8');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify(withAiOff({ version: 1, retrieval: { rerank: { enabled: true, provider: 'command', command: [process.execPath, script], top_n: 10, cache_days: 0 } } })), 'utf8');
   const env = { ...process.env, MNEMA_DISCOVERY: 'off' };
 
   const skipped = await execFileAsync(process.execPath, [cliPath, 'search', 'worker pool size', '--root', root, '--limit', '3', '--no-rerank', '--json'], { env });
@@ -540,7 +541,7 @@ test('a failing command reranker leaves the order unchanged with a note', async 
   const root = await fixtureProject(records);
   const script = join(root, 'broken.mjs');
   await writeFile(script, "process.stdout.write('{\"ranking\": \"nope\"}');\n", 'utf8');
-  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({ version: 1, retrieval: { rerank: { enabled: true, provider: 'command', command: [process.execPath, script] } } }), 'utf8');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify(withAiOff({ version: 1, retrieval: { rerank: { enabled: true, provider: 'command', command: [process.execPath, script] } } })), 'utf8');
   resetRerankState();
   const result = await search(root, 'worker pool size', { limit: 3 });
   assert.deepEqual(ids(result.records), ['mem_pool_note_01', 'mem_pool_note_02', 'mem_pool_note_03']);
@@ -1238,7 +1239,7 @@ test('with no AI reviewer configured, provider ai does nothing and says so', asy
 
 test('hooks, the guard, boot without a task, --no-rerank and a headless reviewer never call the AI', async () => {
   const { root, claude, env } = await cliProject(crowdedRecords());
-  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({ ...aiPolicy(), mode: 'warn-only' }), 'utf8');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify(withAiOff({ ...aiPolicy(), mode: 'warn-only' })), 'utf8');
   await withCli(env, async () => {
     await search(root, 'worker pool size', { limit: 3, rerank: false });
     await bootMemory(root, { task: 'worker pool size', rerank: false });

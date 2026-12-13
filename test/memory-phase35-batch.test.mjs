@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { defaultPolicy, parsePolicyText } from '../lib/memory/policy.mjs';
@@ -163,7 +164,7 @@ async function project({ ai = {}, autoReview = {}, inbox = [], mode = 'batch', d
   const dir = join(root, '.mnema');
   await writeFile(join(dir, 'events.jsonl'), '', 'utf8');
   await writeFile(join(dir, 'inbox.jsonl'), toJsonl(inbox), 'utf8');
-  await writeFile(join(dir, 'policy.yaml'), JSON.stringify({ ...defaultPolicy(), auto_review: { limit: 100, ai: { ...COMMAND_AI, ...ai }, ...autoReview } }, null, 2), 'utf8');
+  await writeFile(join(dir, 'policy.yaml'), JSON.stringify(withAiOff({ ...defaultPolicy(), auto_review: { limit: 100, ai: { ...COMMAND_AI, ...ai }, ...autoReview } }), null, 2), 'utf8');
   await writeFile(join(root, 'ai-stub.mjs'), AI_STUB, 'utf8');
   await writeFile(join(root, 'ai-mode.txt'), mode, 'utf8');
   return root;

@@ -96,6 +96,9 @@ import {
   renderHookStatus,
 } from '../lib/memory/hook-install.mjs';
 
+import { CODEX_APPROVAL } from '../lib/memory/setup-apply.mjs';
+import { normalizeSetupFlags, parseSetupFlag, runSetup, wantsPrompts, wantsWizard } from '../lib/memory/setup-wizard.mjs';
+
 // `maintain` exit code when problems are found (1 stays "error").
 const MAINTAIN_PROBLEM_EXIT_CODE = 2;
 
@@ -106,7 +109,8 @@ const USAGE_HEADER = [
 
 function usageBody() {
   return [
-    '  mnema init [--root <dir>]',
+    '  mnema init [--root <dir>] [--yes]',
+    '                 creates project memory; at a terminal (or with --yes) it then runs the guided `mnema setup`',
     '  mnema append [--candidate] [--root <dir>] [--file <json-or-jsonl>]',
     '                 writes straight to the accepted ledger (events.jsonl); with --candidate the records go to the',
     '                 inbox instead, as unreviewed candidates (any status or review decision in them is dropped)',
@@ -252,8 +256,9 @@ function usageBody() {
     '                 embeds every current accepted record into the embedding cache',
     '  mnema ai status [--root <dir>] [--json]',
     '                 shows which AI each memory role uses on this machine and why: the reviewer (a configured',
-    '                 OpenAI-compatible endpoint, else the Claude Code CLI, else the Codex CLI, else machine checks',
-    '                 only) and embeddings (configured endpoint, LM Studio, Ollama, Voyage, local); never shows keys',
+    '                 OpenAI-compatible endpoint, else the Claude Code CLI, the Codex CLI, LM Studio, Ollama, else',
+    '                 machine checks only; the Antigravity CLI only when picked) and embeddings (configured endpoint,',
+    '                 LM Studio, Ollama, else the built-in offline method; Voyage only when picked); never shows keys',
     '  mnema ai reset [<provider>] [--root <dir>] [--json]',
     '                 forgets that a provider was unavailable (out of quota, signed out, failing) so the next run',
     '                 asks it again; without a provider, clears all; prints what it cleared',
@@ -267,7 +272,7 @@ function usageBody() {
     '  mnema compact [--dry-run] [--as-of <iso>] [--root <dir>] [--json]',
     '                 summarizes old superseded, rejected, and expired records; never changes events.jsonl',
     '  mnema migrate [--apply] [--only subjects|as_of|links[,...]] [--root <dir>] [--json]',
-    '                 brings a store made before Phases 34-36 up to date, metadata only: backfills as_of (dated doc',
+    '                 brings an older memory store up to date, metadata only: backfills as_of (dated doc',
     '                 sections, commit author days) and completes one-sided supersession links; the subjects step',
     '                 (strips heading prefixes into section) is opt-in because it lowered retrieval: name it with',
     '                 --only subjects[,as_of,links]; a dry run (the default) reports counts and examples and writes',
@@ -302,8 +307,17 @@ function usageBody() {
     '                 writes the result to <ours>, silent on success, exit 1 leaves the conflict to git',
     '  mnema retention [--dry-run] [--root <dir>] [--json]',
     '                 archives long-inactive records, compacts freshness.jsonl and prunes old caches; safe to repeat',
-    '  mnema setup [claude|codex|cursor|antigravity|git|pre-commit|all]... [--user] [--dry-run] [--root <dir>] [--json]',
-    '                 one-step setup for harness hooks (and Cursor MCP + rules); "all" wires claude,codex,cursor,antigravity,git',
+    '  mnema setup [--yes | --interactive] [--apps <app[,app]>] [--scope project|user] [--no-hooks] [--mcp | --no-mcp] [--mcp-scope user|project] [--no-git]',
+    '                 [--schedule] [--ai <provider>] [--embeddings <provider>] [--status] [--dry-run] [--verbose] [--root <dir>] [--json]',
+    '                 guided setup: finds your AI apps, shows what is connected, and lets you change it. At a terminal it',
+    '                 asks questions; --yes accepts what it found; --apps claude-code,cursor,... names apps directly',
+    '                 (claude-code, claude-desktop, codex, chatgpt-desktop, gemini-cli, antigravity, cursor, vscode, generic).',
+    '                 MCP is on by default only for apps without hooks (claude-desktop, chatgpt-desktop, vscode, gemini-cli);',
+    '                 --mcp also adds it for hook apps, and an existing MCP entry is kept. MCP is global by default',
+    '                 (--mcp-scope project: this project only); --scope covers hooks. --status only reports and writes',
+    '                 nothing; --dry-run shows the plan; run it again any time to change things',
+    '  mnema setup <claude|codex|cursor|antigravity|git|pre-commit|all>... [--user] [--dry-run] [--root <dir>] [--json]',
+    '                 direct setup of agent hooks (and the Cursor rule; --mcp adds Cursor MCP); "all" covers claude,codex,cursor,antigravity,git',
   ];
 }
 
@@ -313,9 +327,10 @@ function coreUsage() {
     'Mnema — Git-native, evidence-verified project memory for AI coding agents',
     '',
     'Core commands:',
-    '  mnema init [--root <dir>]                             initialize .mnema/ project memory',
+    '  mnema init [--root <dir>] [--yes]                     create .mnema/ project memory (then guided setup)',
+    '  mnema setup [--yes] [--apps <list>] [--status]        connect your AI apps (guided; run again to change)',
     '  mnema setup <claude|codex|cursor|antigravity|git|all> [--user] [--dry-run]',
-    '                                                        wire hooks (plus Cursor MCP & rules)',
+    '                                                        wire hooks directly (plus the Cursor rule; --mcp adds Cursor MCP)',
     '  mnema boot [--lite | --task "<text>"] [--json]        print budgeted session context card',
     '  mnema search "<query>" [--limit <n>] [--full]         search accepted project memory',
     '  mnema attempt "<idea>" --thread <t> --verdict <v> --result "<numbers>"',
@@ -384,6 +399,17 @@ function parseArgs(argv) {
 
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index];
+
+    // `setup` has its own flags; a few (--ai, --schedule, --status) mean
+    // something else for other commands, so they are only read here.
+    if (command === 'setup') {
+      options.setup ??= {};
+      const used = parseSetupFlag(options.setup, arg, rest[index + 1]);
+      if (used !== null) {
+        index += used;
+        continue;
+      }
+    }
 
     if (arg === '--root') {
       options.root = resolve(rest[++index]);
@@ -849,9 +875,31 @@ async function readValidatedCorpusRecords(root) {
   return unwrap(await loadValidatedCorpus(root)).records;
 }
 
+// True only when a person can answer prompts: both stdin and stdout are
+// terminals (MNEMA_ASSUME_TTY=1 stands in for tests).
+function atFullTerminal(env = process.env) {
+  return env.MNEMA_ASSUME_TTY === '1' || (process.stdin.isTTY === true && process.stdout.isTTY === true);
+}
+
 async function commandInit(options) {
   const paths = await initMemoryProject(options.root);
-  process.stdout.write(`Initialized project memory at ${relative(process.cwd(), paths.dir)}.\n`);
+  const shown = relative(process.cwd(), paths.dir);
+  // Setup defaults are applied during init only when asked for with --yes;
+  // prompts only when a person is at a terminal outside CI.
+  const prompts = !options.yes && !options.json && !process.env.CI && atFullTerminal();
+  if (options.json) {
+    const setup = options.yes ? await runSetupCommand({ ...options, setup: {} }, { prompts: false }) : null;
+    process.stdout.write(`${JSON.stringify({ ok: setup ? setup.ok : true, path: shown, ...(setup ? { setup } : {}) }, null, 2)}\n`);
+    if (setup && !setup.ok) process.exitCode = 1;
+    return;
+  }
+  process.stdout.write(`Initialized project memory at ${shown}.\n`);
+  if (options.yes || prompts) {
+    const result = await runSetupCommand({ ...options, setup: {} }, { prompts });
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+  process.stdout.write('Run `mnema setup` to connect your apps.\n');
 }
 
 // An appended record routed to the inbox is a proposal, whatever it claims to
@@ -1837,19 +1885,60 @@ async function commandHooks(options) {
   }
   const targets = unwrap(normalizeHookTargets(options.hooks)).targets;
   const result = await applyHooks(options.root, { action, targets, dryRun: Boolean(options.dryRun) });
+  // Cursor's MCP entry and rule are installed with its hooks, so they go with them.
+  if (action === 'uninstall' && targets.includes('cursor')) {
+    result.changes.push(...await applyCursorExtras(options.root, { action, dryRun: Boolean(options.dryRun) }));
+  }
   if (options.json) writeStructured(result);
   else process.stdout.write(renderHookChanges(result, { heading: `# Project Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})` }));
 }
 
 const SETUP_ALL_TARGETS = ['claude', 'codex', 'cursor', 'antigravity', 'git'];
 
+// Runs the guided setup and returns its result. Prompts and the report go to
+// stderr when stdout is not a terminal, so piped stdout stays clean.
+async function runSetupCommand(options, { prompts }) {
+  const shared = { yes: options.yes, dryRun: options.dryRun, json: options.json, user: options.user };
+  const flags = normalizeSetupFlags(options.setup ?? {}, shared);
+  return runSetup({
+    root: options.root,
+    flags,
+    prompts,
+    output: prompts && !process.stdout.isTTY ? process.stderr : process.stdout,
+    env: process.env,
+  });
+}
+
+// The guided setup: wizard at a terminal, `--yes` or flags otherwise.
+async function commandSetupWizard(options, { tty }) {
+  const shared = { yes: options.yes, dryRun: options.dryRun, json: options.json, user: options.user };
+  if (options.setup?.interactive && options.json) {
+    process.stderr.write('mnema setup: --interactive and --json cannot be combined, because prompts need the screen. Use --yes or --apps with --json.\n');
+    process.exitCode = 2;
+    return;
+  }
+  const result = await runSetupCommand(options, { prompts: wantsPrompts(options.setup, shared, { tty }) });
+  if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  if (!result.ok) process.exitCode = 1;
+}
+
 async function commandSetup(options) {
+  const hasTargets = options.positional.length > 0;
+  const tty = atFullTerminal();
+  if (!hasTargets) {
+    const shared = { yes: options.yes, dryRun: options.dryRun, json: options.json, user: options.user };
+    if (wantsWizard(options.setup, shared, { tty })) return commandSetupWizard(options, { tty });
+    process.stderr.write('Tip: run `mnema setup --yes` to connect the apps found on this computer, or `mnema setup --interactive` to choose.\n');
+  }
   const rawTargets = options.positional.flatMap((item) => String(item).split(',')).map((s) => s.trim()).filter(Boolean);
   const expanded = rawTargets.length === 0
     ? ['claude', 'git']
     : rawTargets.flatMap((t) => (t === 'all' ? SETUP_ALL_TARGETS : [t]));
   const targets = unwrap(normalizeHookTargets([...new Set(expanded)])).targets;
   const dryRun = Boolean(options.dryRun);
+  if (options.setup?.mcp && options.setup?.noMcp) throw new Error('--mcp and --no-mcp cannot be used together');
+  // Cursor's MCP entry is opt-in; its hooks and rule are not.
+  const wantsMcp = Boolean(options.setup?.mcp);
 
   if (options.user) {
     const harnessTargets = targets.filter((t) => ['claude', 'codex', 'cursor', 'antigravity'].includes(t));
@@ -1861,22 +1950,24 @@ async function commandSetup(options) {
       const res = await applyUserHooks({ action: 'install', target, settingsPath: options.settings, dryRun });
       changes.push(...res.changes);
       if (target === 'cursor') {
-        changes.push(...await applyCursorExtras(options.root, { action: 'install', user: true, dryRun }));
+        changes.push(...await applyCursorExtras(options.root, { action: 'install', user: true, mcp: wantsMcp, dryRun }));
       }
     }
     const payload = { ok: true, action: 'install', user: true, dry_run: dryRun, targets: harnessTargets, changes };
     if (options.json) writeStructured(payload);
     else process.stdout.write(renderHookChanges({ ok: true, action: 'install', dry_run: dryRun, bin: '', changes }, { heading: `# Mnema User Setup${dryRun ? ' (dry run)' : ''}` }));
+    if (!options.json && !dryRun && harnessTargets.includes('codex')) process.stdout.write(`\n${CODEX_APPROVAL}\n`);
     return;
   }
 
   const hookResult = await applyHooks(options.root, { action: 'install', targets, dryRun });
   const extraChanges = targets.includes('cursor')
-    ? await applyCursorExtras(options.root, { action: 'install', user: false, dryRun })
+    ? await applyCursorExtras(options.root, { action: 'install', user: false, mcp: wantsMcp, dryRun })
     : [];
   const combined = { ...hookResult, targets, changes: [...hookResult.changes, ...extraChanges] };
   if (options.json) writeStructured(combined);
   else process.stdout.write(renderHookChanges(combined, { heading: `# Mnema Project Setup${dryRun ? ' (dry run)' : ''}` }));
+  if (!options.json && !dryRun && targets.includes('codex')) process.stdout.write(`\n${CODEX_APPROVAL}\n`);
 }
 
 // `upkeep --background` is what the scheduler and the session-start catch-up

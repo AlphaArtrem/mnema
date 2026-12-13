@@ -9,12 +9,28 @@ import TabItem from '@theme/TabItem';
 
 # Which AI It Uses
 
-Project memory works without any AI. Two optional roles make it better when an AI is available:
+Mnema works without any AI, and gets better when one is available. **AI review and meaning-based search are on by default** (`auto`): Mnema uses what your machine already has, and quietly falls back to local checks when nothing is reachable (offline, signed out, out of quota). Two roles use an AI:
 
 - **The AI reviewer** reads a candidate and its evidence and says whether the evidence supports it. Automatic review, freshness rechecks, and semantic confirmations use it. Without one, high-risk candidates wait for a person.
 - **Embeddings** turn records into vectors for meaning-based search, near-duplicate detection, and the semantic step of the guard. Without a model, the built-in offline `local` provider is used.
 
-Both default to `auto`: use what this machine already has. **No API key is required.**
+**No API key is required.** The first available option wins, in this order: an endpoint you configured, the Claude Code CLI, the Codex CLI, LM Studio, Ollama, then no AI. The Antigravity CLI (`agy`) is never picked on its own: it can use tools and read files, so it runs only when you choose it.
+
+## Turn It Off Or Pin One
+
+| To | Do this |
+| --- | --- |
+| Pin one reviewer for yourself | `MNEMA_AI_PROVIDER=claude-cli` in the environment, or `"ai": { "provider": "claude-cli" }` in `~/.mnema/config.json`. Or run `mnema setup --ai claude-cli`. |
+| Turn the reviewer off for yourself | `MNEMA_AI_PROVIDER=none`, or `"ai": { "provider": "none" }` in `~/.mnema/config.json`. |
+| Turn the reviewer off for the whole project | `auto_review.ai.provider: none` in `.mnema/policy.yaml`. This is final: no user setting overrides it. |
+| Turn meaning-based search off | `retrieval.adapters.embeddings.enabled: false` in `.mnema/policy.yaml`. |
+| Use another search provider | `retrieval.adapters.embeddings.provider` in the policy, `embeddings.provider` in `~/.mnema/config.json`, or `mnema setup --embeddings <provider>`. |
+
+Provider names for the reviewer: `auto`, `openai`, `anthropic`, `claude-cli`, `codex-cli`, `agy-cli`, `lmstudio`, `ollama`, `none`. A provider set in the project policy always wins over a user setting, except that `none` in the policy cannot be undone by a user.
+
+## Antigravity (Only When You Pick It)
+
+Choose it with `mnema setup --ai agy-cli`, `MNEMA_AI_PROVIDER=agy-cli`, or `"ai": { "provider": "agy-cli" }` in `~/.mnema/config.json`. It needs one interactive `agy` sign-in on this machine first. Mnema cannot check the login state, so if a call fails the review waits for a person. Mnema runs it in plan mode in an empty temporary folder, but it cannot turn off its tools, which is why `auto` never uses it. Set `MNEMA_AGY_BIN` to a path if `agy` is not on your `PATH`, and `ai.agy_model` in `~/.mnema/config.json` to choose a model. Claude Code uses `claude auth login` and Codex uses `codex login`.
 
 ## Check What Your Machine Uses
 
@@ -27,13 +43,15 @@ It prints the order it tried, what it picked for each role, and why. It never pr
 ```text
 ## AI reviewer (auto-review, freshness recheck, semantic confirmation)
 
-Provider: none (no usable OpenAI-compatible endpoint, signed-in Claude Code CLI, or signed-in Codex CLI).
+Provider: none (no usable AI found).
 Policy: auto_review.ai.provider auto.
 Limits: at most 10 reviewer call(s) per run; in-session review on (up to 5 low-risk item(s), once per session).
 Order checked:
   - openai: skipped (no OpenAI-compatible endpoint configured)
   - claude-cli: skipped (...)
   - codex-cli: skipped (...)
+  - lmstudio: skipped (...)
+  - ollama: skipped (...)
   - none: used (machine checks only; high-risk items escalate)
 
 ## Embeddings
@@ -43,7 +61,6 @@ Order checked:
   - openai: skipped (no OpenAI-compatible embeddings endpoint configured)
   - lmstudio: skipped (...)
   - ollama: skipped (ollama is not reachable (request failed (network error)))
-  - voyage: skipped (VOYAGE_API_KEY is not set)
   - local: used (built-in offline provider)
 
 ## Keys (values are never shown)
@@ -57,8 +74,10 @@ Order checked:
 
 | Role | With `auto`, the first available wins |
 | --- | --- |
-| AI reviewer | 1. an OpenAI-compatible endpoint you configured (with a key, or on loopback); 2. the Claude Code CLI, signed in; 3. the Codex CLI, signed in; 4. none (machine checks only) |
-| Embeddings | 1. your OpenAI-compatible embeddings endpoint; 2. LM Studio at `http://127.0.0.1:1234/v1` with an embedding model (Qwen3-Embedding preferred, then nomic-embed-text); 3. Ollama with `nomic-embed-text`; 4. Voyage AI with `VOYAGE_API_KEY`; 5. the offline `local` provider |
+| AI reviewer | 1. an OpenAI-compatible endpoint you configured (with a key, or on loopback); 2. the Claude Code CLI, signed in; 3. the Codex CLI, signed in; 4. a chat model loaded in LM Studio (`http://127.0.0.1:1234/v1`); 5. a chat model in Ollama (`OLLAMA_HOST`, default `http://127.0.0.1:11434`); 6. none (machine checks only). Antigravity (`agy`) only when you pick it. |
+| Embeddings | 1. your OpenAI-compatible embeddings endpoint; 2. LM Studio at `http://127.0.0.1:1234/v1` with an embedding model (Qwen3-Embedding preferred, then nomic-embed-text); 3. Ollama with `nomic-embed-text`; 4. the offline `local` provider. Voyage AI only when you pick it (`provider: voyage`), because it sends your project text to a remote service. |
+
+For LM Studio and Ollama, Mnema uses a chat model that is already loaded and skips embedding models. To choose a model yourself, set `MNEMA_AI_MODEL` or `"ai": { "model": "..." }` in `~/.mnema/config.json`; if the server does not have it, that provider is skipped.
 
 Under `auto`, a provider that memory has recorded as unavailable (see [When A Provider Runs Out](#when-a-provider-runs-out)) is skipped, and `ai status` says why: `claude-cli: skipped (unavailable until <time> (quota); ...)`. If every usable provider is unavailable, the first one is still chosen, so callers defer instead of deciding without a reviewer; it is never resolved to `none`. If a provider runs out in the middle of a run, the reviewer switches once, to the next available provider, and retries that request there. The new provider uses its own configured or default model, never the old one's. Run summaries then report `ai_providers` (in order) and `ai_switch`, and print `AI: codex-cli unavailable until <time>; continued on claude-cli`. A provider set in the project policy (`auto_review.ai.provider`) or pinned with `MNEMA_AI_PROVIDER` or the user config `ai.provider` is never replaced: it defers and stops as before. `mnema ai status` shows the choice `auto` makes now, such as `auto → claude-cli (codex-cli unavailable until <time> (quota))`.
 
@@ -66,8 +85,8 @@ The Claude Code or Codex CLI uses your existing login, so no key is needed. The 
 
 When a CLI reviewer runs, it runs headless in an empty temporary directory outside the project, with no tools, no MCP servers, no API keys in its environment, and `MNEMA_HOOKS_DISABLED=1` so it cannot fire the project's hooks.
 
-:::caution[Not yet verified with a live reviewer]
-A signed-in `claude -p` review and the Codex CLI reviewer have not been run for real; the one live attempt found the desktop-bundled Claude Code signed out. A local LM Studio chat model completed one review. Tests cover every tier with fake CLIs and mocked endpoints. See [Current Limitations](./index.md#current-limitations).
+:::caution[Less tested reviewers]
+Every reviewer is covered by tests with fake CLIs and mocked endpoints. Only a local LM Studio chat model and a small Claude Code CLI run have been checked live; the Codex CLI and Antigravity (`agy`) reviewers have not been run against the real tools. If one fails, Mnema falls back to the next. See [Known limits](./index.md#current-limitations).
 :::
 
 ## What Leaves The Machine
@@ -142,15 +161,17 @@ Hooks inherit the harness environment. The nightly job does not read your shell 
 
 | Provider | Behaviour |
 | --- | --- |
-| `none` (default without the section) | Machine checks only; high-risk candidates escalate. |
-| `auto` | The first available of `openai`, `claude-cli`, `codex-cli`, then `none`. |
+| `none` | Machine checks only; high-risk candidates escalate. |
+| `auto` (default, also when the section is missing) | The first available of `openai`, `claude-cli`, `codex-cli`, `agy-cli`, `lmstudio`, `ollama`, then `none`. |
 | `openai` | An OpenAI-compatible `POST <base_url>/chat/completions` endpoint (OpenAI, DeepSeek, Anthropic's OpenAI-compatible endpoint, OpenRouter, LM Studio, and similar), with the endpoint's model and escalation model, a per-call timeout, retries, and a response cap. |
 | `claude-cli` | `claude -p --output-format json` headless on the owner's login, in an empty temporary directory, with no tools, no MCP servers, hooks disabled, and `claude-haiku-4-5-20251001` / `claude-opus-5` (configurable). |
 | `codex-cli` | `codex exec --sandbox read-only` headless on the owner's login, in an empty temporary directory, reading the final message from `--output-last-message`. |
+| `agy-cli` | `agy -p` headless on the owner's login, in an empty temporary directory, asked to read a request file and answer with JSON only (`--output-format json --mode plan`). Needs one interactive `agy` sign-in first. |
+| `lmstudio`, `ollama` | A local chat model through the server's OpenAI-compatible endpoint (LM Studio `http://127.0.0.1:1234/v1`; Ollama `$OLLAMA_HOST` or `http://127.0.0.1:11434`, plus `/v1`). Uses the configured model or the first non-embedding model the server lists. Nothing leaves the machine. |
 | `anthropic` (explicit only) | Messages API with `ANTHROPIC_API_KEY`, `claude-haiku-4-5-20251001` for low risk and `claude-opus-5` for high risk (both configurable), a per-call timeout, up to 2 retries on 408/409/429/5xx/529 and network errors, and a 64 KB response cap. |
 | `command` | Runs a local argv without a shell: JSON on stdin (`instructions`, `input`, and the structured `request`), one `{"verdict", "confidence", "reason"}` object on stdout. |
 
-`retrieval.adapters.embeddings.provider` accepts `auto`, `openai`, `lmstudio`, `ollama`, `voyage`, `local`, or `command`. Every field is listed in [Memory configuration](./memory-config.md), and the `workspace:project-memory-policy` reference explains them in its Auto Review, Retrieval, and Which AI It Uses sections.
+`retrieval.adapters.embeddings.enabled` (default `true`) switches meaning-based search on or off. `retrieval.adapters.embeddings.provider` accepts `auto`, `openai`, `lmstudio`, `ollama`, `voyage`, `local`, or `command`. Every field is listed in [Memory configuration](./memory-config.md), and the `workspace:project-memory-policy` reference explains them in its Auto Review, Retrieval, and Which AI It Uses sections.
 
 ## When A Provider Runs Out
 

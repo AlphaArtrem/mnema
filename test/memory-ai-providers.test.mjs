@@ -13,6 +13,7 @@ import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { defaultPolicy, parsePolicyText } from '../lib/memory/policy.mjs';
@@ -245,7 +246,7 @@ async function project({ policy, inbox = [] } = {}) {
   await git(root, ['commit', '-q', '-m', 'docs']);
   await initMemoryProject(root, { now: new Date(T0) });
   await writeFile(join(root, '.mnema', 'inbox.jsonl'), toJsonl(inbox), 'utf8');
-  if (policy) await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({ ...defaultPolicy(), ...policy }, null, 2), 'utf8');
+  if (policy) await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify(withAiOff({ ...defaultPolicy(), ...policy }), null, 2), 'utf8');
   return root;
 }
 
@@ -274,7 +275,7 @@ function assertNoSecrets(value, label) {
 // ---------------------------------------------------------------------------
 // Reviewer order
 
-test('the AI reviewer order: configured endpoint, then Claude Code CLI, then Codex CLI, then none', async () => {
+test('the AI reviewer order: configured endpoint, then Claude Code CLI, then Codex CLI, then LM Studio, Ollama, then none (Antigravity only when named)', async () => {
   const home = await tempDir('home');
   const bins = await tempDir('bins');
   const claude = await fakeCli(bins, 'claude');
@@ -286,7 +287,7 @@ test('the AI reviewer order: configured endpoint, then Claude Code CLI, then Cod
   // 4: nothing available.
   let resolved = await resolveAiReviewer(autoAi(), { context: machine({ home }) });
   assert.equal(resolved.provider, 'none');
-  assert.deepEqual(resolved.tiers.map((item) => [item.tier, item.status]), [['openai', 'skipped'], ['claude-cli', 'skipped'], ['codex-cli', 'skipped'], ['none', 'used']]);
+  assert.deepEqual(resolved.tiers.map((item) => [item.tier, item.status]), [['openai', 'skipped'], ['claude-cli', 'skipped'], ['codex-cli', 'skipped'], ['lmstudio', 'skipped'], ['ollama', 'skipped'], ['none', 'used']]);
 
   // ANTHROPIC_API_KEY alone never selects the native provider.
   resolved = await resolveAiReviewer(autoAi(), { context: machine({ home, env: { ANTHROPIC_API_KEY: FAKE_KEY } }) });
@@ -768,7 +769,7 @@ test('ai set-key reads the key from stdin and never passes it in argv', { skip: 
 // ---------------------------------------------------------------------------
 // Embeddings
 
-test('the embeddings order: owner endpoint, LM Studio, Ollama, Voyage, local, with model preference', async () => {
+test('the embeddings order: owner endpoint, LM Studio, Ollama, local (Voyage only when pinned), with model preference', async () => {
   const home = await tempDir('embed-home');
   const lmModels = (ids) => ({ 'http://127.0.0.1:1234/v1/models': () => jsonResponse({ object: 'list', data: ids.map((id) => ({ id, object: 'model' })) }) });
   const ollamaUp = { 'http://127.0.0.1:11434/api/tags': () => jsonResponse({ models: [{ name: 'nomic-embed-text:latest' }] }) };
@@ -788,22 +789,25 @@ test('the embeddings order: owner endpoint, LM Studio, Ollama, Voyage, local, wi
   assert.equal(pickLmStudioModel(['qwen/qwen3-4b', 'my-embedder']), 'my-embedder');
   assert.equal(pickLmStudioModel(['qwen/qwen3-4b']), null);
 
-  // LM Studio with only a chat model falls through to Ollama, then Voyage, then local.
+  // LM Studio with only a chat model falls through to Ollama, then local (never Voyage unless pinned).
   choice = await resolve({ ...lmModels(['qwen/qwen3-4b']), ...ollamaUp });
   assert.equal(choice.provider, 'ollama');
   assert.match(choice.tiers[1].detail, /no embedding model/);
   choice = await resolve({}, { VOYAGE_API_KEY: FAKE_KEY });
-  assert.equal(choice.provider, 'voyage');
+  assert.equal(choice.provider, 'local', 'a Voyage key alone never sends project text to Voyage');
   choice = await resolve({});
   assert.equal(choice.provider, 'local');
-  assert.deepEqual(choice.tiers.map((item) => item.tier), ['openai', 'lmstudio', 'ollama', 'voyage', 'local']);
+  assert.deepEqual(choice.tiers.map((item) => item.tier), ['openai', 'lmstudio', 'ollama', 'local']);
+  choice = await resolve({}, { VOYAGE_API_KEY: FAKE_KEY, MNEMA_EMBEDDINGS_PROVIDER: 'voyage' });
+  assert.equal(choice.provider, 'voyage', 'pinned');
 
-  // Voyage's key from the Keychain.
+  // The default auto path never reads the Keychain.
   const security = await fakeSecurity(await tempDir('embed-sec'), { VOYAGE_API_KEY: FAKE_KEYCHAIN });
   clearProbeCache();
   clearKeychainCache();
   const withKeychain = machine({ home, securityBin: security.path });
-  assert.equal((await resolveAutoProvider({ env: withKeychain.env, fetchImpl: refusingFetch, context: withKeychain })).provider, 'voyage');
+  assert.equal((await resolveAutoProvider({ env: withKeychain.env, fetchImpl: refusingFetch, context: withKeychain })).provider, 'local');
+  assert.deepEqual(await security.calls(), [], 'no Keychain lookup');
 
   // The owner's endpoint wins over LM Studio.
   await writeUserConfig(home, { embeddings: { endpoint: { base_url: 'https://api.openai.com/v1', model: 'text-embedding-3-small' } } });

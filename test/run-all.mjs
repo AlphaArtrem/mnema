@@ -13,6 +13,10 @@ const QUICK_TESTS = [
   'codex-user-hooks.test.mjs',
   'memory-antigravity-hooks.test.mjs',
   'memory-cli-friction.test.mjs',
+  'setup-detect.test.mjs',
+  'mcp-install.test.mjs',
+  'setup-wizard.test.mjs',
+  'memory-ai-agy-local.test.mjs',
 ].map((name) => join(testDir, name));
 
 const testsToRun = quickMode

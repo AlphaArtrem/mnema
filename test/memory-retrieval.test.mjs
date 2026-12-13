@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { parsePolicyText } from '../lib/memory/policy.mjs';
 import { findToolRecordsFused, searchFilter, searchMemoryRecords, searchRecordsFused } from '../lib/memory/search.mjs';
@@ -53,7 +54,7 @@ async function fixtureProject({ retrieval, file } = {}) {
 }
 
 async function writePolicy(root, policy) {
-  await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(policy, null, 2)}\n`, 'utf8');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(withAiOff(policy), null, 2)}\n`, 'utf8');
 }
 
 async function runCli(args, options = {}) {
@@ -303,7 +304,9 @@ test('retrieval config is validated strictly and invalid selections are refused'
   assert.equal(valid.policy.retrieval.rrf_k, 30);
   assert.equal(valid.policy.retrieval.adapters.embeddings.enabled, true);
   assert.equal(valid.policy.retrieval.adapters['code-graph'].enabled, false);
-  assert.deepEqual(defaultRetrievalConfig().adapters.embeddings.enabled, false);
+  // Embeddings are on by default (provider auto, which falls back to the offline provider).
+  assert.deepEqual(defaultRetrievalConfig().adapters.embeddings.enabled, true);
+  assert.equal(defaultRetrievalConfig().adapters.embeddings.provider, 'auto');
   assert.equal(defaultRetrievalConfig().adapters.embeddings.batch_max_chars, 16000);
   assert.equal(defaultRetrievalConfig().adapters.embeddings.timeout_ms, null, 'unset: local servers get 60 s and remote providers 10 s');
 

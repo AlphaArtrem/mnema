@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { defaultPolicy, validatePolicy } from '../lib/memory/policy.mjs';
@@ -95,7 +96,7 @@ async function project({ inbox = [], policy = {}, aiMode = null, files = {} } = 
     await writeFile(join(root, 'ai-stub.mjs'), AI_STUB, 'utf8');
     await writeFile(join(root, 'ai-mode.txt'), aiMode, 'utf8');
   }
-  await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(full, null, 2)}\n`, 'utf8');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(withAiOff(full), null, 2)}\n`, 'utf8');
   await writeFile(join(root, '.mnema', 'inbox.jsonl'), inbox.map((item) => JSON.stringify(item)).join('\n') + (inbox.length > 0 ? '\n' : ''), 'utf8');
   return root;
 }
@@ -343,7 +344,7 @@ test('B9: a commit in a linked worktree never writes the main checkout memory', 
     mode: 'block-capable',
     domains: [{ name: 'live-config', outcome: 'block', reason: 'Live config is the owner\'s.', paths: ['config/**'] }],
   };
-  await writeFile(join(main, '.mnema', 'policy.yaml'), `${JSON.stringify(policy, null, 2)}\n`, 'utf8');
+  await writeFile(join(main, '.mnema', 'policy.yaml'), `${JSON.stringify(withAiOff(policy), null, 2)}\n`, 'utf8');
   const worktree = join(main, '.claude', 'worktrees', 'agent-one');
   await git(main, ['worktree', 'add', '-q', '-b', 'agent-one', worktree]);
   const installed = await applyHooks(main, { targets: ['git'] });

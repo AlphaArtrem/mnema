@@ -6,9 +6,14 @@
 // time, in order, so review writes never interleave.
 //
 // Project root: `--root <dir>`, else MNEMA_ROOT, else the working directory.
-// It is fixed at startup; no tool argument can change it.
+// With none of those, a client that declares the MCP `roots` capability is asked
+// for its roots (and again on roots/list_changed): the first root holding
+// `.mnema/` wins, else a working directory holding `.mnema/`, else the first
+// file:// root, else the working directory.
+// No tool argument can change the root.
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { memoryPaths } from '../lib/memory/store.mjs';
 import { JSON_RPC_ERRORS, createMcpHandler, errorResponse } from '../lib/memory/mcp-protocol.mjs';
@@ -42,24 +47,26 @@ function usage() {
     'Usage: mnema-mcp [--root <dir>]',
     '',
     'Serves project memory over MCP stdio. The root defaults to MNEMA_ROOT,',
-    'then the current working directory. Run `mnema init` in the root first.',
+    'then the client\'s workspace roots (when it offers them), then the current directory. Run `mnema init` in the root first.',
   ].join('\n');
 }
 
 function parseServerArgs(argv) {
   let root = process.env.MNEMA_ROOT || process.cwd();
+  let explicit = Boolean(process.env.MNEMA_ROOT);
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--root') {
       const value = argv[++index];
       if (!value) throw new Error('--root requires a directory');
       root = value;
+      explicit = true;
       continue;
     }
     if (arg === '--help' || arg === '-h') return { help: true };
     throw new Error(`Unknown option: ${arg}`);
   }
-  return { root: resolve(root) };
+  return { root: resolve(root), explicit };
 }
 
 function log(message) {
@@ -79,7 +86,68 @@ async function warnIfUninitialized(root) {
   }
 }
 
-async function handleLine(handleMessage, line) {
+async function hasMemory(folder) {
+  try {
+    return (await stat(resolve(folder, '.mnema'))).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// Picks the project folder from a roots/list result: the first root holding
+// `.mnema/`; else the startup folder when it holds `.mnema/` (a root without
+// memory must not displace a cwd that has it); else the first file:// root;
+// null when there is no file:// root.
+async function pickRoot(roots, fallback) {
+  const folders = [];
+  for (const entry of Array.isArray(roots) ? roots : []) {
+    if (typeof entry?.uri !== 'string' || !entry.uri.startsWith('file://')) continue;
+    try {
+      folders.push(fileURLToPath(entry.uri));
+    } catch (error) {
+      log(`mnema-mcp: ignoring unreadable root ${entry.uri} (${error.message})`);
+    }
+  }
+  for (const folder of folders) {
+    if (await hasMemory(folder)) return resolve(folder);
+  }
+  if (folders.length > 0 && fallback && await hasMemory(fallback)) return fallback;
+  return folders.length > 0 ? resolve(folders[0]) : null;
+}
+
+// Follows the client's roots when the root was not fixed by --root or MNEMA_ROOT.
+function createRootTracker(options) {
+  const state = { root: options.root, clientRoots: false, pending: null, nextId: 1, requestId: null };
+  const request = () => {
+    if (options.explicit || !state.clientRoots) return;
+    state.requestId = `mnema-roots-${state.nextId++}`;
+    state.pending = new Promise((done) => { state.finish = done; });
+    send({ jsonrpc: '2.0', id: state.requestId, method: 'roots/list' });
+  };
+  return {
+    getRoot: () => state.root,
+    // Looks at a message before the protocol handler; true when it was consumed.
+    async observe(message) {
+      if (message?.method === 'initialize') state.clientRoots = Boolean(message.params?.capabilities?.roots);
+      if (message?.method === 'notifications/initialized' || message?.method === 'notifications/roots/list_changed') request();
+      if (message?.method !== undefined || message?.id !== state.requestId || state.requestId === null) return false;
+      state.requestId = null;
+      const picked = message.result ? await pickRoot(message.result.roots, options.root) : null;
+      if (message.error) log(`mnema-mcp: roots/list failed (${message.error.message}); keeping ${state.root}`);
+      state.root = picked ?? options.root;
+      state.finish();
+      return true;
+    },
+    // A tool call waits briefly for an in-flight roots answer so it uses the right project.
+    async settled() {
+      if (state.requestId === null) return;
+      await Promise.race([state.pending, new Promise((done) => setTimeout(done, 2000).unref())]);
+    },
+    isResponse: (message) => message?.method === undefined && message?.id !== undefined && message.id === state.requestId,
+  };
+}
+
+async function handleLine(handleMessage, tracker, line) {
   if (line.trim() === '') return;
   if (Buffer.byteLength(line, 'utf8') > MAX_MESSAGE_BYTES) {
     send(errorResponse(requestIdFromPrefix(line), JSON_RPC_ERRORS.invalidRequest, `Message exceeds ${MAX_MESSAGE_BYTES} bytes`));
@@ -94,6 +162,8 @@ async function handleLine(handleMessage, line) {
     return;
   }
 
+  await tracker.observe(message);
+  if (message?.method === 'tools/call') await tracker.settled();
   const response = await handleMessage(message);
   if (response) send(response);
 }
@@ -106,14 +176,28 @@ async function main() {
   }
 
   await warnIfUninitialized(options.root);
-  const handleMessage = createMcpHandler({ root: options.root, log });
+  const tracker = createRootTracker(options);
+  const handleMessage = createMcpHandler({ root: tracker.getRoot, log });
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
-  // Serialize handling: each line waits for the previous one to finish.
+  // Serialize handling: each line waits for the previous one to finish. The
+  // answer to our own roots/list request skips the queue, so a tool call that
+  // is waiting for it cannot block it.
   let queue = Promise.resolve();
   lines.on('line', (line) => {
+    if (line.includes('"result"') || line.includes('"error"')) {
+      try {
+        const message = JSON.parse(line);
+        if (tracker.isResponse(message)) {
+          tracker.observe(message).catch((error) => log(`mnema-mcp: roots answer failed: ${error.message}`));
+          return;
+        }
+      } catch {
+        // not JSON: the queue reports the parse error
+      }
+    }
     queue = queue
-      .then(() => handleLine(handleMessage, line))
+      .then(() => handleLine(handleMessage, tracker, line))
       .catch((error) => log(`mnema-mcp: failed to handle message: ${error.stack ?? error.message}`));
   });
   // When stdin closes the process exits on its own once the queue drains and

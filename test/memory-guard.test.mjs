@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { commandPatternMatches, extractPathTokens, pathPatternMatches } from '../lib/memory/guard.mjs';
 import { defaultPolicy, parsePolicyText } from '../lib/memory/policy.mjs';
@@ -69,7 +70,7 @@ async function project({ events = [], inbox = [], policy } = {}) {
   await writeFile(join(dir, 'events.jsonl'), toJsonl(events), 'utf8');
   await writeFile(join(dir, 'inbox.jsonl'), toJsonl(inbox), 'utf8');
   if (policy !== undefined) {
-    await writeFile(join(dir, 'policy.yaml'), typeof policy === 'string' ? policy : JSON.stringify(policy, null, 2), 'utf8');
+    await writeFile(join(dir, 'policy.yaml'), typeof policy === 'string' ? policy : JSON.stringify(withAiOff(policy), null, 2), 'utf8');
   }
   return root;
 }
@@ -341,7 +342,8 @@ const outputsRecord = memoryRecord('mem_guard_outputs', {
 });
 
 test('generic tokens never match: redirections, /dev paths, bare directory names, globs', async () => {
-  const root = await project({ events: [genericRecord, specificRecord, outputsRecord] });
+  // Token matching only: embeddings are off so the semantic guard stays out of it.
+  const root = await project({ policy: defaultPolicy(), events: [genericRecord, specificRecord, outputsRecord] });
 
   const redirected = await guard(root, ['--cmd', 'grep foo scripts/x.mjs 2>/dev/null']);
   assert.deepEqual(redirected.body.findings.map((finding) => finding.record_ids), [['mem_guard_specific']],
@@ -382,7 +384,8 @@ test('basename and contains matches need a shared path with two segments or a no
   const indexRecord = memoryRecord('mem_guard_index', { type: 'trap', statement: 'src/index.js double-registers handlers when imported twice.' });
   const packageRecord = memoryRecord('mem_guard_package', { type: 'trap', statement: 'Editing package.json by hand drops the lockfile pin.' });
   const loaderRecord = memoryRecord('mem_guard_loader', { type: 'trap', statement: 'The loader.mjs module caches the first config it reads.' });
-  const root = await project({ events: [deploy, indexRecord, packageRecord, loaderRecord] });
+  // Path matching only: embeddings are off so the semantic guard stays out of it.
+  const root = await project({ policy: defaultPolicy(), events: [deploy, indexRecord, packageRecord, loaderRecord] });
   const ids = async (args) => (await guard(root, args)).body.findings.map((finding) => finding.record_ids[0]);
 
   // Exact and under relations are unchanged.

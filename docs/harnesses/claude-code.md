@@ -1,53 +1,51 @@
 ---
 title: Claude Code
-description: Set up Mnema hooks, MCP server, and compaction replay for Claude Code.
+description: What mnema setup writes for Claude Code, and how to remove it.
 sidebar_position: 1
 ---
 
-# Using Mnema with Claude Code
-
-## Quick Setup
-
-From the root of an initialized Git repository:
+# Claude Code
 
 ```bash
-mnema init
-mnema setup claude
+npx mnema setup --apps claude-code
 ```
 
-To enable Mnema globally across all repositories you open in Claude Code:
+Or choose Claude Code in the wizard. Claude Desktop is covered in [Other apps](./other-apps.md#claude-desktop).
+
+## What setup writes
+
+| File | What |
+| --- | --- |
+| `.claude/settings.json` (project) or `~/.claude/settings.json` (`--scope user`) | Mnema's hooks, merged with your own settings. |
+| `.mcp.json` (project) | Only with `--mcp` (or an existing entry): the `mnema` MCP server entry. Hooks and the `mnema` CLI cover memory without it. With the default global scope Mnema does not edit `~/.claude.json`; it prints the `claude mcp add --scope user` command, and `--mcp-scope project` writes `.mcp.json`. |
+
+The hooks:
+
+- `SessionStart` (startup, resume, clear, compact): adds the boot card plus current stage and handoff.
+- `UserPromptSubmit`: notices reads of docs you did not ask for and points the agent at memory first.
+- `PreToolUse` (`Bash`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Read`, `Grep`, `Glob`): runs the guard before the action.
+- `Stop` and `SessionEnd`: capture newly run scripts and repeated shell failures.
+- `PreCompact`: saves unrecorded session state and lists what is not yet in memory, so exact numbers survive the summary.
+- `SubagentStart`: gives subagents a compact project card.
+
+For the user scope, Mnema does not edit `~/.claude.json`. Setup prints the command instead:
 
 ```bash
-mnema setup claude --user
+claude mcp add --scope user mnema -- npx -y --package=mnema mnema-mcp
 ```
 
-## What `setup claude` Installs
+The global entry has no `--root`: the server uses the project Claude Code is started in.
 
-- **Config file:** `.claude/settings.json` (project) or `~/.claude/settings.json` (user, with automatic timestamped backup before editing).
-- **Hooks wired:**
-  - `SessionStart` (`startup|resume|clear|compact`): repairs team files if missing and injects the ~20-line memory card + live stage/handoff.
-  - `UserPromptSubmit`: detects direct reads of unrequested human docs and enforces memory-first context rules.
-  - `PreToolUse` (`Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob`): runs the active guard (~115 ms p50) before execution and blocks/warns on retired scripts or protected commands/paths.
-  - `Stop` & `SessionEnd`: incrementally captures newly run scripts and recurring shell failures.
-  - `PreCompact` (`manual|auto`): flushes uncaptured session state and outputs a structured "Not yet in memory" reminder so exact metrics survive summarization.
-  - `SubagentStart`: injects a compact project card into subagent sessions.
+## Remove it
 
-Existing hooks, plugins, and settings in `settings.json` are always preserved. Running `mnema setup claude --remove` removes only Mnema's entries.
-
-## Adding MCP Tools (Optional)
-
-Hooks run automatically without MCP. If you also want Claude to search memory, inspect records, or submit/review candidates on demand:
+Re-run `mnema setup`, deselect Claude Code and confirm. Or:
 
 ```bash
-claude mcp add --scope project mnema -- mnema-mcp
+mnema hooks uninstall --targets claude
 ```
 
-Or if using a local checkout without global install:
+Then delete the `mnema` entry from `.mcp.json`. Only Mnema's entries are removed.
 
-```bash
-claude mcp add --scope project mnema -- npx -y --package=mnema mnema-mcp
-```
+## Windows
 
-## Windows Notes
-
-Claude Code executes command hooks inside Git Bash on Windows. Make sure Git for Windows and Node.js `>=22.5` are on your `PATH`. Project hook commands use POSIX checks and automatically resolve `MNEMA_BIN`, `.git/mnema-bin`, `mnema` on `PATH`, or `~/.agents/bin/mnema`.
+Claude Code runs command hooks through Git Bash. Install Git for Windows and Node.js 22.5 or newer and put both on your `PATH`.

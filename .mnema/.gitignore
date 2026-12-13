@@ -1,0 +1,11 @@
+# mnema: machine-local files; the ledgers, policy, and projections are shared
+cache/
+*.lock
+hook-state*
+hook.log*
+recovery.jsonl
+schedule.log
+upkeep-last.json
+upkeep-attempt.json
+retention-last.json
+.DS_Store

@@ -163,13 +163,18 @@ for (const step of plan) {
     if (result.diagnostics.length > 0) out.errors.push('append:' + result.diagnostics.map((d) => d.code).join(',')); else out.ids.push(step.id);
   } else if (step.op === 'review') {
     const result = await reviewCandidate(root, step.id, { action: 'accept', reviewer: 'human' });
-    // Auto-review may have decided it first; either way it is reviewed once.
-    if (!result.ok && !result.diagnostics.every((d) => d.code === 'review.missing_candidate')) out.errors.push('review:' + result.diagnostics.map((d) => d.code).join(','));
+    // Auto-review may have decided it first (with embeddings on by default it
+    // merges these near-identical seeds into accepted ones): the candidate is
+    // then gone from the inbox and the ledger holds it. Either way it is
+    // reviewed once.
+    if (!result.ok && !result.diagnostics.every((d) => d.code === 'review.missing_candidate' || d.code === 'review.not_in_inbox')) out.errors.push('review:' + result.diagnostics.map((d) => d.code).join(','));
   } else if (step.op === 'import') {
     const result = await importMemoryBundle(root, step.bundle);
     if (!result.ok) out.errors.push('import:' + result.diagnostics.map((d) => d.code).join(','));
   } else if (step.op === 'auto-review') {
-    const result = await runAutoReview(root, { env: {} });
+    // The offline embedder, so the run is the same on every machine (never a
+    // local LM Studio or Ollama the test machine happens to run).
+    const result = await runAutoReview(root, { env: { MNEMA_EMBEDDINGS_PROVIDER: 'local', MNEMA_DISCOVERY: 'off' } });
     if (!result.ok) out.errors.push('auto-review:' + result.diagnostics.map((d) => d.code).join(','));
   } else if (step.op === 'freshness') {
     const result = await checkFreshness(root);
