@@ -8,10 +8,12 @@ import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { withAiOff } from './helpers/policy.mjs';
 import { applyCursorExtras, applyHooks, applyUserHooks, CURSOR_HOOKS_PATH, CURSOR_MCP_PATH, cursorProjectCommand } from '../lib/memory/hook-install.mjs';
-import { runHook } from '../lib/memory/hooks.mjs';
+import { runHook, SESSION_START_DELTA_LINE } from '../lib/memory/hooks.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
+import { MEMORY_DATA_NOTICE } from '../lib/memory/projections.mjs';
 import { writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { initMemoryProject, memoryPaths } from '../lib/memory/store.mjs';
+import { withCacheLock } from '../lib/memory/write-layer.mjs';
 
 const execFile = promisify(execFileCallback);
 const cli = fromRepoRoot('bin', 'mnema.mjs');
@@ -217,4 +219,139 @@ test('mnema hooks uninstall --targets cursor also removes the Cursor MCP entry a
   await execFile(process.execPath, [cli, 'hooks', 'uninstall', '--targets', 'cursor'], { cwd: root, env });
   await assert.rejects(readFile(join(root, '.cursor', 'mcp.json'), 'utf8'), { code: 'ENOENT' });
   await assert.rejects(readFile(join(root, '.cursor', 'rules', 'mnema.mdc'), 'utf8'), { code: 'ENOENT' });
+});
+
+test('Cursor hooks emit resume delta, cap heavy ledger at 4000 chars, emit MEMORY_DATA_NOTICE once, and fail open when locked', async (t) => {
+  const root = await fixture(t);
+  await initMemoryProject(root);
+  await writeStageOrHandoff(root, 'state', 'cursor delta stage');
+  await writeFile(memoryPaths(root).policy, JSON.stringify(withAiOff({
+    ...defaultPolicy(),
+    mode: 'block-capable',
+    blocked_commands: ['rm -rf *'],
+    human_only_commands: ['git push --force'],
+  })), 'utf8');
+
+  // 1. Resume delta
+  const start = await runHook('session-start', JSON.stringify({
+    hook_event_name: 'sessionStart',
+    source: 'startup',
+    conversation_id: 'cursor-delta-1',
+    workspace_roots: [root],
+  }), { cursorUser: true });
+  assert.match(JSON.parse(start.stdout).additional_context, /cursor delta stage/);
+
+  const resume = await runHook('session-start', JSON.stringify({
+    hook_event_name: 'sessionStart',
+    source: 'resume',
+    conversation_id: 'cursor-delta-1',
+    workspace_roots: [root],
+  }), { cursorUser: true });
+  const resumeCtx = JSON.parse(resume.stdout).additional_context;
+  assert.equal(resumeCtx, SESSION_START_DELTA_LINE);
+  assert.ok(resumeCtx.length <= 120);
+
+  // 2. Advisory PreToolUse emits MEMORY_DATA_NOTICE once per conversation_id
+  const warn1 = await runHook('pre-tool-use', JSON.stringify({
+    hook_event_name: 'beforeShellExecution',
+    conversation_id: 'cursor-delta-1',
+    command: 'rm -rf build',
+    cwd: root,
+    workspace_roots: [root],
+  }), { cursorUser: true });
+  const warn1Out = JSON.parse(warn1.stdout);
+  assert.equal(warn1Out.permission, 'allow');
+  assert.ok(warn1Out.agent_message.startsWith(MEMORY_DATA_NOTICE));
+
+  const warn2 = await runHook('pre-tool-use', JSON.stringify({
+    hook_event_name: 'beforeShellExecution',
+    conversation_id: 'cursor-delta-1',
+    command: 'git push --force origin main',
+    cwd: root,
+    workspace_roots: [root],
+  }), { cursorUser: true });
+  const warn2Out = JSON.parse(warn2.stdout);
+  assert.equal(warn2Out.permission, 'ask');
+  assert.ok(!warn2Out.agent_message.includes(MEMORY_DATA_NOTICE), 'second advisory PreToolUse omits MEMORY_DATA_NOTICE');
+
+  // 3. Heavy 50-trap 200-attempt ledger <= 4000 chars
+  const T0 = '2026-09-01T10:00:00Z';
+  const traps = Array.from({ length: 50 }, (_, i) => ({
+    schema_version: 'project-memory.event.v1',
+    id: `mem_cursor_trap_${String(i).padStart(2, '0')}`,
+    type: 'trap',
+    scope: 'project',
+    subject: `cursor trap ${i}`,
+    statement: `Trap ${i}: avoid writing to data/live/cursor-${i}.csv directly.`,
+    status: 'accepted',
+    valid_from: T0,
+    valid_until: null,
+    supersedes: [],
+    superseded_by: [],
+    evidence: [{ kind: 'file', ref: `docs/c-${i}.md`, quote: 'cited', observed_at: T0 }],
+    confidence: 'high',
+    review: { state: 'reviewed', reviewed_by: 'human', reviewed_at: T0 },
+    tags: [],
+    created_by: 'human',
+    created_at: T0,
+  }));
+  const attempts = Array.from({ length: 200 }, (_, i) => ({
+    schema_version: 'project-memory.event.v1',
+    id: `mem_cursor_att_${String(i).padStart(3, '0')}`,
+    type: 'experiment',
+    scope: 'project',
+    subject: `attempt thread-${i % 8}: Cursor heavy idea ${i}`,
+    statement: `Cursor heavy idea ${i}: CONFIRMED — n=${i + 1} runs, p95 105 ms`,
+    status: 'accepted',
+    valid_from: T0,
+    valid_until: null,
+    supersedes: [],
+    superseded_by: [],
+    evidence: [{ kind: 'conversation', ref: 'cli: mnema attempt', observed_at: T0 }],
+    confidence: 'medium',
+    review: { state: 'reviewed', reviewed_by: 'auto', reviewed_at: T0 },
+    tags: ['attempt', 'confirmed', 'agent-recorded', `idea-${String(i).padStart(12, '0')}`],
+    created_by: 'agent',
+    created_at: new Date(Date.parse(T0) + i * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+  }));
+  const existing = await readFile(memoryPaths(root).events, 'utf8');
+  await writeFile(memoryPaths(root).events, existing + [...traps, ...attempts].map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+
+  const heavyStart = await runHook('session-start', JSON.stringify({
+    hook_event_name: 'sessionStart',
+    source: 'startup',
+    conversation_id: 'cursor-heavy',
+    workspace_roots: [root],
+  }), { cursorUser: true });
+  const heavyCtx = JSON.parse(heavyStart.stdout).additional_context;
+  assert.ok(heavyCtx.startsWith(MEMORY_DATA_NOTICE));
+  assert.ok(heavyCtx.length <= 4000, `heavy cursor context ${heavyCtx.length}`);
+
+  // 4. Locked hook-state fail-open
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const lockPromise = withCacheLock(root, 'hook-state', () => held);
+  try {
+    const lockedStart = await runHook('session-start', JSON.stringify({
+      hook_event_name: 'sessionStart',
+      source: 'startup',
+      conversation_id: 'cursor-locked',
+      workspace_roots: [root],
+    }), { cursorUser: true });
+    assert.equal(lockedStart.exitCode, 0);
+    assert.match(JSON.parse(lockedStart.stdout).additional_context, /cursor delta stage/);
+
+    const lockedTool = await runHook('pre-tool-use', JSON.stringify({
+      hook_event_name: 'beforeShellExecution',
+      conversation_id: 'cursor-locked',
+      command: 'rm -rf build',
+      cwd: root,
+      workspace_roots: [root],
+    }), { cursorUser: true });
+    assert.equal(lockedTool.exitCode, 0);
+    assert.match(JSON.parse(lockedTool.stdout).agent_message, /rm -rf \*/);
+  } finally {
+    release();
+    await lockPromise;
+  }
 });
