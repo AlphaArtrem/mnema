@@ -8,13 +8,13 @@ import { fromRepoRoot } from './helpers/paths.mjs';
 import { applyHooks, applyUserHooks } from '../lib/memory/hook-install.mjs';
 import { writeAttempt } from '../lib/memory/attempts.mjs';
 import { triggerAutoReview } from '../lib/memory/auto-review.mjs';
-import { runHook } from '../lib/memory/hooks.mjs';
+import { runHook, SESSION_START_DELTA_LINE } from '../lib/memory/hooks.mjs';
 import { loadValidatedCorpus } from '../lib/memory/operations.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { MEMORY_DATA_NOTICE } from '../lib/memory/projections.mjs';
 import { writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { initMemoryProject, readMemoryCorpus } from '../lib/memory/store.mjs';
-import { withMemoryLock } from '../lib/memory/write-layer.mjs';
+import { withCacheLock, withMemoryLock } from '../lib/memory/write-layer.mjs';
 
 const cli = fromRepoRoot('bin', 'mnema.mjs');
 
@@ -151,8 +151,12 @@ test('Codex hooks fail open and use only the hook input checkout', async (t) => 
   const read = { ...tool, tool_input: { command: 'cat docs/guide.md' } };
   const docs = await runHook('pre-tool-use', JSON.stringify(read), options);
   const docsContext = hookContext(docs, 'PreToolUse');
-  assert.ok(docsContext.startsWith(MEMORY_DATA_NOTICE));
+  assert.ok(!docsContext.includes(MEMORY_DATA_NOTICE), 'second advisory PreToolUse in same session omits MEMORY_DATA_NOTICE');
   assert.match(docsContext, /docs\/guide\.md/);
+  const secondGuard = await runHook('pre-tool-use', JSON.stringify({ ...tool, tool_input: { command: 'rm -rf dist' } }), options);
+  const secondGuardContext = hookContext(secondGuard, 'PreToolUse');
+  assert.ok(!secondGuardContext.includes(MEMORY_DATA_NOTICE));
+  assert.ok(secondGuardContext.length <= 600, `second guard warning ${secondGuardContext.length}`);
   const denied = await runHook('pre-tool-use', JSON.stringify(read), { env, cwd: memoryProject });
   assert.equal(denied.exitCode, 2);
 });
@@ -168,6 +172,31 @@ test('Codex full boot has one memory data notice before the ledger text', async 
   const notice = context.indexOf(MEMORY_DATA_NOTICE);
   assert.ok(notice >= 0 && notice < context.indexOf('fixture stage text'));
   assert.equal(notice, context.lastIndexOf(MEMORY_DATA_NOTICE));
+});
+
+test('Codex paired user and project SessionStart in context.boot full emits resume delta despite coverage difference', async (t) => {
+  const root = await fixture(t);
+  await initMemoryProject(root);
+  await mkdir(join(root, 'docs'));
+  await writeFile(join(root, 'docs', 'guide.md'), '# Guide\nSome human doc.\n');
+  await writeStageOrHandoff(root, 'state', 'full boot paired stage');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({
+    ...defaultPolicy(),
+    context: { boot: 'full', human_docs: ['docs/**'] },
+  }));
+  const now = new Date();
+  const base = { hook_event_name: 'SessionStart', session_id: 'paired-full', cwd: root, transcript_path: join(root, 'paired-full.jsonl') };
+  const startupUser = await runHook('session-start', JSON.stringify({ ...base, source: 'startup' }), { codexUser: true, env: {}, now });
+  assert.match(hookContext(startupUser, 'SessionStart'), /full boot paired stage/);
+  const startupProjDup = await runHook('session-start', JSON.stringify({ ...base, source: 'startup' }), { codexUser: false, env: {}, now });
+  assert.deepEqual(startupProjDup, { exitCode: 0, stdout: '', stderr: '' });
+
+  const resumeProj = await runHook('session-start', JSON.stringify({ ...base, source: 'resume' }), { codexUser: false, env: {}, now });
+  const delta = hookContext(resumeProj, 'SessionStart');
+  assert.equal(delta, SESSION_START_DELTA_LINE);
+  assert.ok(delta.length <= 120, `delta length ${delta.length}`);
+  const resumeUserDup = await runHook('session-start', JSON.stringify({ ...base, source: 'resume' }), { codexUser: true, env: {}, now });
+  assert.deepEqual(resumeUserDup, { exitCode: 0, stdout: '', stderr: '' });
 });
 
 test('Codex user and legacy project SessionStart hooks emit one card per paired start', async (t) => {
@@ -194,7 +223,9 @@ test('Codex user and legacy project SessionStart hooks emit one card per paired 
   card(await start(false));
   quiet(await start(true));
   card(await start(true));
-  card(await start(false, { source: 'resume' }));
+  const resumed = hookContext(await start(false, { source: 'resume' }), 'SessionStart');
+  assert.equal(resumed, SESSION_START_DELTA_LINE);
+  assert.ok(resumed.length <= 120);
   quiet(await start(true, { source: 'resume' }));
   card(await start(true, { source: 'compact' }));
   card(await start(false, { source: 'compact', transcript_path: join(root, 'different.jsonl') }));
@@ -203,7 +234,100 @@ test('Codex user and legacy project SessionStart hooks emit one card per paired 
   const simultaneous = await Promise.all([start(false, { session_id: 'concurrent' }), start(true, { session_id: 'concurrent' })]);
   card(simultaneous.find(({ stdout }) => stdout !== ''));
   quiet(simultaneous.find(({ stdout }) => stdout === ''));
+
+  // After stage changes, resume emits the full card again.
+  await writeStageOrHandoff(root, 'state', 'updated stage after resume');
+  const afterStage = hookContext(await start(true, { source: 'resume' }), 'SessionStart');
+  assert.match(afterStage, /updated stage after resume/);
+  quiet(await start(false, { source: 'resume' }));
   assert.equal(await readFile(projectHooks, 'utf8'), before);
+});
+
+test('Codex user hooks cap heavy ledger at 4000 chars (including MEMORY_DATA_NOTICE) and fail open when hook-state is locked', async (t) => {
+  const root = await fixture(t);
+  await initMemoryProject(root);
+  await writeStageOrHandoff(root, 'state', 'heavy codex stage');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({
+    ...defaultPolicy(),
+    mode: 'block-capable',
+    blocked_commands: ['rm -rf *'],
+  }));
+  const T0 = '2026-09-01T10:00:00Z';
+  const traps = Array.from({ length: 50 }, (_, i) => ({
+    schema_version: 'project-memory.event.v1',
+    id: `mem_codex_trap_${String(i).padStart(2, '0')}`,
+    type: 'trap',
+    scope: 'project',
+    subject: `codex trap ${i}`,
+    statement: `Trap ${i}: avoid writing directly to data/live/file-${i}.csv without snapshots.`,
+    status: 'accepted',
+    valid_from: T0,
+    valid_until: null,
+    supersedes: [],
+    superseded_by: [],
+    evidence: [{ kind: 'file', ref: `docs/t-${i}.md`, quote: 'cited', observed_at: T0 }],
+    confidence: 'high',
+    review: { state: 'reviewed', reviewed_by: 'human', reviewed_at: T0 },
+    tags: [],
+    created_by: 'human',
+    created_at: T0,
+  }));
+  const attempts = Array.from({ length: 200 }, (_, i) => ({
+    schema_version: 'project-memory.event.v1',
+    id: `mem_codex_att_${String(i).padStart(3, '0')}`,
+    type: 'experiment',
+    scope: 'project',
+    subject: `attempt thread-${i % 8}: Codex heavy idea ${i}`,
+    statement: `Codex heavy idea ${i}: CONFIRMED — n=${i + 1} runs, p95 140 ms`,
+    status: 'accepted',
+    valid_from: T0,
+    valid_until: null,
+    supersedes: [],
+    superseded_by: [],
+    evidence: [{ kind: 'conversation', ref: 'cli: mnema attempt', observed_at: T0 }],
+    confidence: 'medium',
+    review: { state: 'reviewed', reviewed_by: 'auto', reviewed_at: T0 },
+    tags: ['attempt', 'confirmed', 'agent-recorded', `idea-${String(i).padStart(12, '0')}`],
+    created_by: 'agent',
+    created_at: new Date(Date.parse(T0) + i * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+  }));
+  const existing = await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8');
+  await writeFile(join(root, '.mnema', 'events.jsonl'), existing + [...traps, ...attempts].map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+
+  const heavyStart = await runHook('session-start', JSON.stringify({
+    hook_event_name: 'SessionStart',
+    source: 'startup',
+    session_id: 'codex-heavy',
+    cwd: root,
+  }), { codexUser: true, env: {} });
+  const heavyContext = hookContext(heavyStart, 'SessionStart');
+  assert.ok(heavyContext.startsWith(MEMORY_DATA_NOTICE));
+  assert.ok(heavyContext.length <= 4000, `heavy codex context ${heavyContext.length}`);
+
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const lockPromise = withCacheLock(root, 'hook-state', () => held);
+  try {
+    const lockedStart = await runHook('session-start', JSON.stringify({
+      hook_event_name: 'SessionStart',
+      source: 'startup',
+      session_id: 'codex-locked',
+      cwd: root,
+    }), { codexUser: true, env: {} });
+    assert.ok(hookContext(lockedStart, 'SessionStart').includes('heavy codex stage'));
+
+    const lockedTool = await runHook('pre-tool-use', JSON.stringify({
+      hook_event_name: 'PreToolUse',
+      session_id: 'codex-locked',
+      cwd: root,
+      tool_name: 'Bash',
+      tool_input: { command: 'rm -rf build' },
+    }), { codexUser: true, env: {} });
+    assert.match(hookContext(lockedTool, 'PreToolUse'), /rm -rf \*/);
+  } finally {
+    release();
+    await lockPromise;
+  }
 });
 
 test('Codex user boot skips project-configured document coverage scans', async (t) => {

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BOOT_CARD_CHARS, buildBootCard, buildStatusLine, buildSubagentCard, localDay, truncateText, WRITE_SYNTAX } from '../lib/memory/boot-card.mjs';
+import { HOOK_LIMITS, MEMORY_CONTEXT_BUDGET } from '../lib/memory/hooks.mjs';
 import { ATTEMPT_VERDICTS, attemptsCard, statementOf, subagentAttemptsCard } from '../lib/memory/attempts.mjs';
 import { redactSecrets } from '../lib/memory/redaction.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
@@ -369,4 +370,10 @@ test('loaders derive stage and handoff from loaded records; the subagent loader 
   assert.ok(Array.isArray(light.records) && light.records.length > 0);
   assert.ok(Array.isArray(light.traps));
   for (const heavy of ['coverage', 'decisions', 'liveStateNotes', 'possiblyStale']) assert.equal(heavy in light, false, heavy);
+});
+
+test('MEMORY_CONTEXT_BUDGET is 4000 and reserves >= 5900 chars under harness limit', () => {
+  assert.equal(MEMORY_CONTEXT_BUDGET, 4000);
+  const reserved = HOOK_LIMITS.totalContextChars - HOOK_LIMITS.contextMargin - MEMORY_CONTEXT_BUDGET;
+  assert.ok(reserved >= 5900, `expected >= 5900 reserved chars, got ${reserved}`);
 });

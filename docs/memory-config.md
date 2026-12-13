@@ -429,7 +429,7 @@ What the hooks do when an agent reads a human doc the user did not ask for in th
 | --- | --- | --- | --- |
 | `docs_access` | string | `off` | `off`, `warn`, or `block`. `warn` adds a short note once per doc per session; `block` denies the read. A read is always allowed when the user asked for docs in the session or the session is updating that doc. The scaffold writes `warn`. |
 | `human_docs` | string[] | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. `mnema import docs` with no path argument reads exactly this set plus the root project docs. |
-| `boot` | string | `lite` | `lite` or `full`. What `SessionStart` injects. `lite` is a card of at most 3,200 characters: stage, handoff (first 10 lines), up to 5 traps and 5 recent decisions, and how to fetch more. `full` is the whole budgeted boot text (up to 6,000 characters). `mnema boot --lite` prints the card. |
+| `boot` | string | `lite` | `lite` or `full`. What `SessionStart` injects (both modes capped at 4,000 characters total, including the attempts card and any notice). `lite` is a compact card of up to 2,000 characters (stage, handoff, traps, recent decisions, write syntax) plus the attempts card; on `resume` with unchanged memory, only a one-line delta is emitted. `full` is the retrieval-ranked boot text plus attempts within the 4,000-character ceiling. `mnema boot --lite` prints the card. |
 
 ## User config: `~/.mnema/config.json`
 

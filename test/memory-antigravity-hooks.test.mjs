@@ -28,6 +28,7 @@ import {
   userWrittenPrompt,
 } from '../lib/memory/hooks.mjs';
 import { readHookState } from '../lib/memory/hook-state.mjs';
+import { withCacheLock } from '../lib/memory/write-layer.mjs';
 import { parseTranscript } from '../lib/memory/transcript.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { MEMORY_DATA_NOTICE } from '../lib/memory/projections.mjs';
@@ -472,7 +473,7 @@ test('PreToolUse guards run_command/write_file/edit_file and docs_access on read
   const userDoc = await runHook('pre-tool-use', makeCall('conv-user', 'u2', 'read_file', { Path: join(root, 'docs', 'guide.md') }), { antigravityUser: true, env: {} });
   const userDocBody = parseAntigravityStdout(userDoc);
   assert.equal(userDocBody.decision, 'allow');
-  assert.ok(userDocBody.reason.startsWith(MEMORY_DATA_NOTICE));
+  assert.ok(!userDocBody.reason.includes(MEMORY_DATA_NOTICE), 'second advisory PreToolUse in same conversation omits MEMORY_DATA_NOTICE');
   assert.match(userDocBody.reason, /docs\/guide\.md/);
 
   // PostInvocation drains both queued notes once, then emits {} on subsequent calls
@@ -483,6 +484,100 @@ test('PreToolUse guards run_command/write_file/edit_file and docs_access on read
 
   const secondPost = await runHook('post-invocation', postPayload, { antigravityUser: true, env: {} });
   assert.deepEqual(parseAntigravityStdout(secondPost), {});
+});
+
+test('Antigravity hooks cap heavy 50-trap 200-attempt ledger at 4000 chars and fail open when hook-state is locked', async (t) => {
+  const root = await fixture(t);
+  await initMemoryProject(root);
+  await writeStageOrHandoff(root, 'state', 'antigravity heavy stage');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({
+    ...defaultPolicy(),
+    mode: 'block-capable',
+    blocked_commands: ['rm -rf *'],
+  }));
+  const traps = Array.from({ length: 50 }, (_, i) => ({
+    schema_version: 'project-memory.event.v1',
+    id: `mem_agy_heavy_trap_${String(i).padStart(2, '0')}`,
+    type: 'trap',
+    scope: 'project',
+    subject: `agy trap ${i}`,
+    statement: `Trap ${i}: never write directly to data/live/out-${i}.csv without a snapshot.`,
+    status: 'accepted',
+    valid_from: T0,
+    valid_until: null,
+    supersedes: [],
+    superseded_by: [],
+    evidence: [{ kind: 'file', ref: `docs/agy-${i}.md`, quote: 'cited', observed_at: T0 }],
+    confidence: 'high',
+    review: { state: 'reviewed', reviewed_by: 'human', reviewed_at: T0 },
+    tags: [],
+    created_by: 'human',
+    created_at: T0,
+  }));
+  const attempts = Array.from({ length: 200 }, (_, i) => ({
+    schema_version: 'project-memory.event.v1',
+    id: `mem_agy_heavy_att_${String(i).padStart(3, '0')}`,
+    type: 'experiment',
+    scope: 'project',
+    subject: `attempt thread-${i % 8}: Antigravity heavy idea ${i}`,
+    statement: `Antigravity heavy idea ${i}: CONFIRMED — n=${i + 1} runs, p95 110 ms`,
+    status: 'accepted',
+    valid_from: T0,
+    valid_until: null,
+    supersedes: [],
+    superseded_by: [],
+    evidence: [{ kind: 'conversation', ref: 'cli: mnema attempt', observed_at: T0 }],
+    confidence: 'medium',
+    review: { state: 'reviewed', reviewed_by: 'auto', reviewed_at: T0 },
+    tags: ['attempt', 'confirmed', 'agent-recorded', `idea-${String(i).padStart(12, '0')}`],
+    created_by: 'agent',
+    created_at: new Date(Date.parse(T0) + i * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+  }));
+  const existing = await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8');
+  await writeFile(join(root, '.mnema', 'events.jsonl'), existing + [...traps, ...attempts].map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+
+  const startPayload = JSON.stringify({
+    conversationId: 'conv-heavy',
+    workspacePaths: [root],
+    cwd: root,
+    hookEventName: 'SessionStart',
+  });
+  const heavyRes = await runHook('session-start', startPayload, { antigravityUser: true, env: {} });
+  const body = parseAntigravityStdout(heavyRes);
+  assert.deepEqual(Object.keys(body), ['injectSteps']);
+  assert.equal(body.injectSteps.length, 1);
+  assert.deepEqual(Object.keys(body.injectSteps[0]), ['systemMessage']);
+  assert.deepEqual(Object.keys(body.injectSteps[0].systemMessage), ['systemMessage']);
+  const msg = body.injectSteps[0].systemMessage.systemMessage;
+  assert.ok(msg.startsWith(MEMORY_DATA_NOTICE));
+  assert.ok(msg.length <= 4000, `heavy antigravity message ${msg.length}`);
+
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const lockPromise = withCacheLock(root, 'hook-state', () => held);
+  try {
+    const lockedStart = await runHook('session-start', JSON.stringify({
+      conversationId: 'conv-locked',
+      workspacePaths: [root],
+      cwd: root,
+      hookEventName: 'SessionStart',
+    }), { antigravityUser: true, env: {} });
+    assert.match(injectedMessage(lockedStart), /antigravity heavy stage/);
+
+    const lockedTool = await runHook('pre-tool-use', JSON.stringify({
+      conversationId: 'conv-locked',
+      workspacePaths: [root],
+      cwd: root,
+      hookEventName: 'PreToolUse',
+      toolCall: { id: 'c1', name: 'run_command', args: { CommandLine: 'rm -rf dist' } },
+    }), { antigravityUser: true, env: {} });
+    const toolBody = parseAntigravityStdout(lockedTool);
+    assert.equal(toolBody.decision, 'allow');
+    assert.match(toolBody.reason, /rm -rf \*/);
+  } finally {
+    release();
+    await lockPromise;
+  }
 });
 
 // ---------------------------------------------------------------------------

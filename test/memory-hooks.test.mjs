@@ -1,5 +1,5 @@
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import { withAiOff } from './helpers/policy.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
-import { AUTO_CAPTURE_TAG, HOOK_LOG_FILENAME } from '../lib/memory/hooks.mjs';
+import { AUTO_CAPTURE_TAG, HOOK_LOG_FILENAME, MEMORY_CONTEXT_BUDGET, runHook as runHookDirect, SESSION_START_DELTA_LINE } from '../lib/memory/hooks.mjs';
+import { withCacheLock } from '../lib/memory/write-layer.mjs';
 import { BOOT_CARD_CHARS, buildBootCard } from '../lib/memory/boot-card.mjs';
 import { parseTranscript } from '../lib/memory/transcript.mjs';
 import { errorClass, isBenignRun, normalizeFailureCommand } from '../lib/memory/session-failures.mjs';
@@ -169,6 +170,132 @@ test('session-start injects the small card and re-injects it after compaction', 
 
   const cleared = additionalContext(runHook('session-start', { source: 'clear', cwd: root }).stdout, 'SessionStart');
   assert.match(cleared, /re-injected after the conversation was cleared/);
+});
+
+test('session-start resume delta skips repeating unchanged card and re-emits on memory change or startup/clear/compact', async () => {
+  const root = await project();
+  const sid = 'sess-resume-delta';
+  const startup = additionalContext(runHook('session-start', { session_id: sid, source: 'startup', cwd: root }).stdout, 'SessionStart');
+  assert.match(startup, /mem hooks export trap/);
+
+  // Unchanged memory on resume emits <= 120 char delta line.
+  const resumed = additionalContext(runHook('session-start', { session_id: sid, source: 'resume', cwd: root }).stdout, 'SessionStart');
+  assert.equal(resumed, SESSION_START_DELTA_LINE);
+  assert.ok(resumed.length <= 120, `delta length ${resumed.length}`);
+
+  // startup, clear, compact always emit full card even with same session_id and unchanged memory.
+  for (const source of ['startup', 'clear', 'compact']) {
+    const full = additionalContext(runHook('session-start', { session_id: sid, source, cwd: root }).stdout, 'SessionStart');
+    assert.match(full, /mem hooks export trap/, `${source} must emit full card`);
+  }
+
+  // Stage change invalidates hash on resume.
+  assert.equal((await runCli(['stage', 'new stage after resume', '--root', root])).code, 0);
+  const afterStage = additionalContext(runHook('session-start', { session_id: sid, source: 'resume', cwd: root }).stdout, 'SessionStart');
+  assert.match(afterStage, /Stage: new stage after resume/);
+  assert.ok(afterStage.length <= MEMORY_CONTEXT_BUDGET);
+  assert.equal(additionalContext(runHook('session-start', { session_id: sid, source: 'resume', cwd: root }).stdout, 'SessionStart'), SESSION_START_DELTA_LINE);
+
+  // Attempt change invalidates hash on resume.
+  assert.equal((await runCli(['attempt', 'test delta invalidation', '--thread', 'delta', '--verdict', 'confirmed', '--result', '1/1 pass', '--root', root])).code, 0);
+  const afterAttempt = additionalContext(runHook('session-start', { session_id: sid, source: 'resume', cwd: root }).stdout, 'SessionStart');
+  assert.match(afterAttempt, /test delta invalidation/);
+  assert.ok(afterAttempt.length <= MEMORY_CONTEXT_BUDGET);
+  assert.equal(additionalContext(runHook('session-start', { session_id: sid, source: 'resume', cwd: root }).stdout, 'SessionStart'), SESSION_START_DELTA_LINE);
+
+  // Trap change invalidates hash on resume.
+  const newTrap = memoryRecord('mem_hooks_new_trap', { statement: 'New trap added mid-session.' });
+  await appendFile(join(root, '.mnema', 'events.jsonl'), `${JSON.stringify(newTrap)}\n`, 'utf8');
+  const afterTrap = additionalContext(runHook('session-start', { session_id: sid, source: 'resume', cwd: root }).stdout, 'SessionStart');
+  assert.match(afterTrap, /mem hooks new trap/);
+  assert.ok(afterTrap.length <= MEMORY_CONTEXT_BUDGET);
+});
+
+test('session-start caps heavy 50-trap 200-attempt ledger at 4000 chars in lite and full boot', async () => {
+  const traps = Array.from({ length: 50 }, (_, i) => memoryRecord(`mem_heavy_trap_${String(i).padStart(2, '0')}`, {
+    statement: `Trap ${i}: never touch data/live/table-${i}.csv without a backup snapshot first.`,
+  }));
+  const attempts = Array.from({ length: 200 }, (_, i) => memoryRecord(`mem_heavy_attempt_${String(i).padStart(3, '0')}`, {
+    type: 'experiment',
+    scope: 'project',
+    subject: `attempt thread-${i % 10}: Idea number ${i} testing heavy ledger budget enforcement`,
+    statement: `Idea number ${i} testing heavy ledger budget enforcement: CONFIRMED — n=${i + 1} runs, p95 120 ms vs 240 ms`,
+    tags: ['attempt', 'confirmed', 'agent-recorded', `idea-${String(i).padStart(12, '0')}`],
+    review: { state: 'reviewed', reviewed_by: 'auto', reviewed_at: T0 },
+    created_by: 'agent',
+    created_at: new Date(Date.parse(T0) + i * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+  }));
+  const root = await project({ events: [...traps, ...attempts] });
+  await setStageAndHandoff(root, 10);
+
+  for (const boot of ['lite', 'full']) {
+    await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify(withAiOff({ ...defaultPolicy(), context: { boot } }), null, 2), 'utf8');
+    for (const source of ['startup', 'resume', 'clear', 'compact']) {
+      const res = runHook('session-start', { session_id: `heavy-${boot}-${source}`, source, cwd: root });
+      assert.equal(res.code, 0, res.stderr);
+      const context = additionalContext(res.stdout, 'SessionStart');
+      assert.ok(context.length <= 4000, `${boot} ${source} exceeded 4000 chars: ${context.length}`);
+    }
+  }
+});
+
+test('session-start and pre-tool-use fail open when hook-state is locked, missing, corrupt, or unwritable', async (t) => {
+  const root = await project({
+    policy: { mode: 'block-capable', blocked_commands: ['rm -rf *'] },
+  });
+  const cacheDir = join(root, '.mnema', 'cache');
+  const statePath = join(cacheDir, 'hook-state.json');
+
+  // 1. Missing hook-state.json
+  const missingStart = await runHookDirect('session-start', JSON.stringify({ session_id: 's-missing', source: 'resume', cwd: root }), { root, env: {} });
+  assert.equal(missingStart.exitCode, 0);
+  assert.match(additionalContext(missingStart.stdout, 'SessionStart'), /mem hooks export trap/);
+  const missingTool = await runHookDirect('pre-tool-use', JSON.stringify(toolInput(root, 'Bash', { command: 'rm -rf tmp' })), { root, env: {} });
+  assert.equal(missingTool.exitCode, 2);
+
+  // 2. Corrupt hook-state.json
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(statePath, '{corrupt json', 'utf8');
+  const corruptStart = await runHookDirect('session-start', JSON.stringify({ session_id: 's-corrupt', source: 'resume', cwd: root }), { root, env: {} });
+  assert.equal(corruptStart.exitCode, 0);
+  assert.match(additionalContext(corruptStart.stdout, 'SessionStart'), /mem hooks export trap/);
+  const corruptTool = await runHookDirect('pre-tool-use', JSON.stringify(toolInput(root, 'Bash', { command: 'ls' })), { root, env: {} });
+  assert.equal(corruptTool.exitCode, 0);
+
+  // 3. Locked hook-state
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const lockPromise = withCacheLock(root, 'hook-state', () => held);
+  try {
+    const lockedStart = await runHookDirect('session-start', JSON.stringify({ session_id: 's-locked', source: 'startup', cwd: root }), { root, env: {} });
+    assert.equal(lockedStart.exitCode, 0);
+    assert.match(additionalContext(lockedStart.stdout, 'SessionStart'), /mem hooks export trap/);
+    const lockedTool = await runHookDirect('pre-tool-use', JSON.stringify({ ...toolInput(root, 'Bash', { command: 'rm -rf tmp' }), session_id: 's-locked' }), { root, codexUser: true, env: {} });
+    assert.equal(lockedTool.exitCode, 0);
+    assert.match(additionalContext(lockedTool.stdout, 'PreToolUse'), /rm -rf \*/);
+  } finally {
+    release();
+    await lockPromise;
+  }
+
+  // 4. Unwritable hook-state.json / cache directory (skip if running as root)
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    await writeFile(statePath, 'unwritable', 'utf8');
+    await chmod(statePath, 0o000);
+    await chmod(cacheDir, 0o555);
+    t.after(async () => {
+      await chmod(cacheDir, 0o755).catch(() => {});
+      await chmod(statePath, 0o644).catch(() => {});
+    });
+    const unwritableStart = await runHookDirect('session-start', JSON.stringify({ session_id: 's-unwritable', source: 'resume', cwd: root }), { root, env: {} });
+    assert.equal(unwritableStart.exitCode, 0);
+    assert.match(additionalContext(unwritableStart.stdout, 'SessionStart'), /mem hooks export trap/);
+    const unwritableTool = await runHookDirect('pre-tool-use', JSON.stringify({ ...toolInput(root, 'Bash', { command: 'rm -rf tmp' }), session_id: 's-unwritable' }), { root, codexUser: true, env: {} });
+    assert.equal(unwritableTool.exitCode, 0);
+    assert.match(additionalContext(unwritableTool.stdout, 'PreToolUse'), /rm -rf \*/);
+    await chmod(cacheDir, 0o755);
+    await chmod(statePath, 0o644);
+  }
 });
 
 test('context.boot full keeps the whole budgeted boot text on session-start', async () => {
