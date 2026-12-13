@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { foldSupersession } from '../lib/memory/latest-wins.mjs';
-import { currentHandoff, currentStage } from '../lib/memory/stage-handoff.mjs';
+import { currentHandoff, currentStage, HANDOFF_REQUIRED_FIELDS, handoffCompleteness } from '../lib/memory/stage-handoff.mjs';
 
 const cliPath = fromRepoRoot('bin', 'mnema.mjs');
 
@@ -145,4 +145,134 @@ test('they never enter the inbox, and close-session does not propose them', asyn
   assert.ok(inbox.length > 0);
   assert.ok(inbox.every((record) => record.type !== 'state' && record.type !== 'handoff'));
   assert.ok(!closed.stdout.includes('a handoff') && !closed.stdout.includes('a stage'));
+});
+
+test('handoffCompleteness checks the 5 required fields across single-line, multi-line, and packet objects', () => {
+  assert.deepEqual(HANDOFF_REQUIRED_FIELDS, [
+    'stage',
+    'open tasks',
+    'files touched',
+    'failing tests',
+    'next command',
+  ]);
+
+  // Single-line Key: val
+  const singleLine = [
+    'Stage: P4 S6 watchdog',
+    'Open tasks: wire hooks',
+    'Files touched: lib/memory/hooks.mjs',
+    'Failing tests: none',
+    'Next command: node test/run-all.mjs',
+  ].join('\n');
+  assert.deepEqual(handoffCompleteness(singleLine), {
+    complete: true,
+    missing: [],
+    present: [...HANDOFF_REQUIRED_FIELDS],
+  });
+
+  // Multi-line Key:\n- val
+  const multiLine = [
+    'Stage: P4 S6 watchdog',
+    'Open tasks:',
+    '- add context-usage.mjs',
+    '- update hooks.mjs',
+    'Files touched:',
+    '- lib/memory/context-usage.mjs',
+    'Failing tests:',
+    '- none',
+    'Next command:',
+    '  node --test test/memory-watchdog.test.mjs',
+  ].join('\n');
+  assert.equal(handoffCompleteness(multiLine).complete, true);
+
+  // Empty Key: counts as missing even when followed by another Key:
+  const emptyKey = [
+    'Stage: P4 S6',
+    'Open tasks:',
+    'Files touched: lib/memory/hooks.mjs',
+    'Failing tests: ',
+    'Next command: npm test',
+  ].join('\n');
+  assert.deepEqual(handoffCompleteness(emptyKey), {
+    complete: false,
+    missing: ['open tasks', 'failing tests'],
+    present: ['stage', 'files touched', 'next command'],
+  });
+
+  // Unrecognized Key: or unrecognized ## Heading resets the active field
+  assert.deepEqual(
+    handoffCompleteness('Stage: P4\nOpen tasks:\nNotes: x\nFiles touched: a.mjs\nFailing tests: none\nNext command: npm test').missing,
+    ['open tasks'],
+  );
+  assert.deepEqual(
+    handoffCompleteness('Stage: P4\nOpen tasks:\n## Summary\nsome summary\nFiles touched: a.mjs\nFailing tests: none\nNext command: npm test').missing,
+    ['open tasks'],
+  );
+
+  // Markdown headings without ':' and numbered list prefixes are recognized
+  assert.deepEqual(
+    handoffCompleteness('## Stage\nP4\nOpen tasks: finish\nFiles touched: a.mjs\nFailing tests: none\n1. Next command: npm test'),
+    {
+      complete: true,
+      missing: [],
+      present: [...HANDOFF_REQUIRED_FIELDS],
+    },
+  );
+
+  // Packet objects (snake_case, space keys, arrays) and empty/null packets
+  assert.equal(handoffCompleteness({
+    stage: 'S6',
+    open_tasks: ['one'],
+    files_touched: ['a.mjs'],
+    failing_tests: 'none',
+    next_command: 'npm test',
+  }).complete, true);
+
+  assert.deepEqual(handoffCompleteness({ stage: 'S6', open_tasks: [], failing_tests: '' }).missing, [
+    'open tasks',
+    'files touched',
+    'failing tests',
+    'next command',
+  ]);
+
+  assert.deepEqual(handoffCompleteness(null).missing, [...HANDOFF_REQUIRED_FIELDS]);
+});
+
+test('mnema handoff --check [--json] verifies completeness without writing and exits 0 or 2', async () => {
+  const root = await project();
+
+  // Missing handoff -> exit 2, writes nothing
+  const missingRes = await run(['handoff', '--check', '--root', root, '--json']);
+  assert.equal(missingRes.code, 2);
+  const missingBody = JSON.parse(missingRes.stdout);
+  assert.equal(missingBody.complete, false);
+  assert.deepEqual(missingBody.missing, [...HANDOFF_REQUIRED_FIELDS]);
+  assert.equal(await currentHandoff(root), null);
+
+  // Incomplete handoff -> exit 2, lists missing fields
+  await run(['handoff', 'Stage: S6\nOpen tasks: finish tests', '--root', root]);
+  const eventsBefore = await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8');
+  const incText = await run(['handoff', '--check', '--root', root]);
+  assert.equal(incText.code, 2);
+  assert.match(incText.stdout, /files touched/);
+  assert.match(incText.stdout, /failing tests/);
+  assert.match(incText.stdout, /next command/);
+  const incJson = await run(['handoff', '--check', '--root', root, '--json']);
+  assert.equal(incJson.code, 2);
+  assert.deepEqual(JSON.parse(incJson.stdout).missing, ['files touched', 'failing tests', 'next command']);
+  assert.equal(await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8'), eventsBefore);
+
+  // Complete handoff -> exit 0, writes nothing
+  await run(['handoff', '--stdin', '--root', root], {
+    input: 'Stage: S6\nOpen tasks:\n- verify\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs\n',
+  });
+  const okRes = await run(['handoff', '--check', '--root', root, '--json']);
+  assert.equal(okRes.code, 0);
+  assert.equal(JSON.parse(okRes.stdout).complete, true);
+  assert.deepEqual(JSON.parse(okRes.stdout).missing, []);
+
+  // stage --check is rejected explicitly
+  const stageCheck = await run(['stage', '--check', '--root', root]);
+  assert.equal(stageCheck.code, 1);
+  assert.match(stageCheck.stderr, /stage does not support --check/);
 });

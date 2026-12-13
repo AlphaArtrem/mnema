@@ -384,6 +384,7 @@ test('PreInvocation unwraps <USER_REQUEST> and ignores Antigravity system wrappe
     workspacePaths: [root],
     cwd: root,
     hookEventName: 'PreInvocation',
+    invocationNum: 0,
     lastUserInput,
   }), { antigravity: true, env: {} });
 
@@ -995,4 +996,75 @@ test('Antigravity CLI emits valid JSON when MNEMA_HOOKS_DISABLED=1, relative cwd
   const winPreTool = winParsed[ANTIGRAVITY_HOOK_BUNDLE].PreToolUse[0].hooks[0].command;
   assert.match(winPreTool, /\|\| echo \{"decision":"allow"\}/);
   assert.ok(!winPreTool.includes('"scripts/mnema.mjs"'), 'relative bin path must be resolved before writing user hooks');
+});
+
+test('Antigravity PreInvocation gates on invocationNum === 0 and runs context watchdog on PLANNER_RESPONSE transcripts', async (t) => {
+  const dir = await fixture(t);
+  const root = join(dir, 'proj');
+  await mkdir(root);
+  await initMemoryProject(root);
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({
+    ...defaultPolicy(),
+    context: { docs_access: 'warn', human_docs: ['docs/**'] },
+  }));
+  await mkdir(join(root, 'docs'));
+  await writeFile(join(root, 'docs', 'guide.md'), '# Guide\n');
+
+  const transcript = join(dir, 'transcript.jsonl');
+  await writeFile(transcript, `${JSON.stringify({
+    step_index: 1,
+    type: 'PLANNER_RESPONSE',
+    input_tokens: 10_000,
+    cache_read_tokens: 150_000,
+    tool_calls: [],
+  })}\n`, 'utf8');
+
+  const preInvoke = (extra = {}) => runHook('user-prompt-submit', JSON.stringify({
+    conversationId: 'conv-wd',
+    transcriptPath: transcript,
+    workspacePaths: [root],
+    cwd: root,
+    hookEventName: 'PreInvocation',
+    lastUserInput: '<USER_REQUEST>Please read docs/guide.md</USER_REQUEST>',
+    ...extra,
+  }), { antigravity: true, env: {} });
+
+  // invocationNum 1, 3, or missing must be completely silent ({}) even with docs ask + 160K context
+  for (const extra of [{ invocationNum: 1 }, { invocationNum: 3 }, {}]) {
+    const res = await preInvoke(extra);
+    assert.deepEqual(parseAntigravityStdout(res), {});
+  }
+  assert.equal((await readHookState(root)).sessions['conv-wd'], undefined);
+
+  // invocationNum === 0 runs watchdog + docs-access combined
+  const first = injectedMessage(await preInvoke({ invocationNum: 0 }));
+  assert.match(first, /160K/);
+  assert.match(first, /asked for the project docs/);
+
+  // Repeat at 160K with invocationNum === 0 stays silent
+  assert.deepEqual(parseAntigravityStdout(await preInvoke({ invocationNum: 0, lastUserInput: 'keep going' })), {});
+
+  // Cross 200K -> handoff prompt, then complete handoff -> /clear is safe
+  await writeFile(transcript, `${JSON.stringify({
+    step_index: 2,
+    type: 'PLANNER_RESPONSE',
+    input_tokens: 10_000,
+    cache_read_tokens: 200_000,
+    tool_calls: [],
+  })}\n`, 'utf8');
+  const at210 = injectedMessage(await preInvoke({ invocationNum: 0, lastUserInput: 'next' }));
+  assert.match(at210, /mnema handoff/);
+
+  await writeStageOrHandoff(root, 'handoff', 'Stage: s6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs');
+  const done = injectedMessage(await preInvoke({ invocationNum: 0, lastUserInput: 'checked' }));
+  assert.match(done, /handoff complete; \/clear is safe/);
+
+  // salvageHookInput preserves numeric invocationNum on oversized Antigravity payloads
+  const salvaged = JSON.parse(salvageHookInput(JSON.stringify({
+    conversationId: 'big-inv',
+    cwd: root,
+    hookEventName: 'PreInvocation',
+    invocationNum: 0,
+  })));
+  assert.equal(salvaged.invocationNum, 0);
 });

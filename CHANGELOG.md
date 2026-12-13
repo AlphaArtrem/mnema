@@ -13,6 +13,8 @@ First public release.
 - Detection of installed agent CLIs, desktop apps, local model servers and API key names (`lib/memory/setup-detect.mjs`).
 - MCP server setup for Claude Code (`.mcp.json`), Claude Desktop, Codex CLI and the Codex/ChatGPT desktop app (`config.toml`), Gemini CLI, Antigravity, VS Code (user-level `mcp.json` or `.vscode/mcp.json`) and Copilot instructions (`lib/memory/mcp-install.mjs`).
 - One interactive walkthrough (`docs/public/walkthrough.html`), served by the docs site, with the Mnema logo and links to GitHub and the live docs.
+- Context-window watchdog in `UserPromptSubmit` (`PreInvocation` on `invocationNum === 0` in Antigravity), enabled by default via `context.watchdog` (`warn: 150000`, `handoff: 200000`): reads only the trailing 256 KiB of Claude, Codex, Antigravity, or generic JSONL transcripts, warns once at 150K tokens, prompts once for `mnema handoff` at 200K tokens, and checks new handoffs for completeness (`handoff complete; /clear is safe`).
+- Checked handoff support: `mnema handoff --check [--json]` validates the five required handoff fields (`stage`, `open tasks`, `files touched`, `failing tests`, `next command`) without writing and exits `0` when complete or `2` when incomplete.
 
 ### Changed
 

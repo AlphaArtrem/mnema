@@ -1147,3 +1147,78 @@ test('session-start and pre-tool-use stay under one second on a typical ledger',
     assert.ok(ms < 1000, `${name} took ${ms.toFixed(0)} ms`);
   }
 });
+
+test('user-prompt-submit context watchdog tracks 150K/200K thresholds, handoff completeness, and disabled/missing cases', async (t) => {
+  const claudeUsage = (tokens) => `${JSON.stringify({
+    type: 'assistant',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'ok' }],
+      usage: { input_tokens: 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: tokens - 1000 },
+    },
+  })}\n`;
+
+  // Default policy (docs_access is off, watchdog is enabled by default)
+  const root = await project();
+  const transcript = join(root, 'claude-session.jsonl');
+  const prompt = (sessionId, text = 'continue', tx = transcript, cwd = root) =>
+    runHook('user-prompt-submit', { session_id: sessionId, transcript_path: tx, cwd, hook_event_name: 'UserPromptSubmit', prompt: text });
+
+  // Missing transcript and non-memory project stay silent
+  assert.equal(prompt('s-missing', 'hi', join(root, 'nope.jsonl')).stdout, '');
+  const nonMemory = await mkdtemp(join(tmpdir(), 'mnema-no-mem-'));
+  t.after(() => rm(nonMemory, { recursive: true, force: true }));
+  await writeFile(transcript, claudeUsage(210_000), 'utf8');
+  assert.equal(runHook('user-prompt-submit', { session_id: 's-nonmem', transcript_path: transcript, cwd: nonMemory, prompt: 'hi' }, { cwd: nonMemory }).stdout, '');
+
+  // 140K -> silent
+  await writeFile(transcript, claudeUsage(140_000), 'utf8');
+  assert.equal(prompt('s1').stdout, '');
+
+  // 160K -> one warn line <= 250 chars, repeat silent
+  await writeFile(transcript, claudeUsage(160_000), 'utf8');
+  const warnRes = prompt('s1');
+  assert.equal(warnRes.code, 0);
+  const warnText = additionalContext(warnRes.stdout, 'UserPromptSubmit');
+  assert.match(warnText, /160K/);
+  assert.ok(warnText.length <= 250);
+  assert.equal(prompt('s1').stdout, '');
+
+  // 210K -> one handoff prompt <= 250 chars, repeat silent
+  await writeFile(transcript, claudeUsage(210_000), 'utf8');
+  const handoffRes = prompt('s1');
+  const handoffText = additionalContext(handoffRes.stdout, 'UserPromptSubmit');
+  assert.match(handoffText, /mnema handoff/);
+  assert.ok(handoffText.length <= 250);
+  assert.equal(prompt('s1').stdout, '');
+
+  // Incomplete handoff -> lists missing fields <= 250 chars, repeat silent
+  assert.equal((await runCli(['handoff', 'Stage: P4 S6\nOpen tasks: finish', '--root', root])).code, 0);
+  const incText = additionalContext(prompt('s1').stdout, 'UserPromptSubmit');
+  assert.match(incText, /files touched/i);
+  assert.match(incText, /failing tests/i);
+  assert.match(incText, /next command/i);
+  assert.ok(incText.length <= 250);
+  assert.equal(prompt('s1').stdout, '');
+
+  // Complete handoff -> "handoff complete; /clear is safe" <= 250 chars, repeat silent
+  assert.equal((await runCli(['handoff', 'Stage: P4 S6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs', '--root', root])).code, 0);
+  const doneText = additionalContext(prompt('s1').stdout, 'UserPromptSubmit');
+  assert.match(doneText, /handoff complete; \/clear is safe/);
+  assert.ok(doneText.length <= 250);
+  assert.equal(prompt('s1').stdout, '');
+
+  // context.watchdog.enabled: false -> silent even at 210K
+  const disabledRoot = await project({
+    policy: { ...defaultPolicy(), context: { watchdog: { enabled: false } } },
+  });
+  const disabledRes = runHook('user-prompt-submit', {
+    session_id: 's-off',
+    transcript_path: transcript,
+    cwd: disabledRoot,
+    hook_event_name: 'UserPromptSubmit',
+    prompt: 'hi',
+  });
+  assert.equal(disabledRes.code, 0);
+  assert.equal(disabledRes.stdout, '');
+});

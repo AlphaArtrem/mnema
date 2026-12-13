@@ -430,6 +430,9 @@ What the hooks do when an agent reads a human doc the user did not ask for in th
 | `docs_access` | string | `off` | `off`, `warn`, or `block`. `warn` adds a short note once per doc per session; `block` denies the read. A read is always allowed when the user asked for docs in the session or the session is updating that doc. The scaffold writes `warn`. |
 | `human_docs` | string[] | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. `mnema import docs` with no path argument reads exactly this set plus the root project docs. |
 | `boot` | string | `lite` | `lite` or `full`. What `SessionStart` injects (both modes capped at 4,000 characters total, including the attempts card and any notice). `lite` is a compact card of up to 2,000 characters (stage, handoff, traps, recent decisions, write syntax) plus the attempts card; on `resume` with unchanged memory, only a one-line delta is emitted. `full` is the retrieval-ranked boot text plus attempts within the 4,000-character ceiling. `mnema boot --lite` prints the card. |
+| `watchdog.enabled` | boolean | `true` | Enables the `UserPromptSubmit` (`PreInvocation` turn 0 in Antigravity) context-window watchdog. Runs even when `docs_access` is `off`. |
+| `watchdog.warn` | integer | `150000` | Positive integer token threshold where the watchdog emits a one-line warning (`<= 250` characters) once per session. Must be strictly less than `watchdog.handoff`. |
+| `watchdog.handoff` | integer | `200000` | Positive integer token threshold where the watchdog prompts once for `mnema handoff` and checks new handoffs for the five required fields (`stage`, `open tasks`, `files touched`, `failing tests`, `next command`). |
 
 ## User config: `~/.mnema/config.json`
 

@@ -583,3 +583,54 @@ test('non-recovering corpus reads and writes refuse a journal at point of use', 
   assert.equal(acquired, true);
   await assert.rejects(readFile(path, 'utf8'), { code: 'ENOENT' });
 });
+
+test('Codex UserPromptSubmit context watchdog warns at 150K, prompts handoff at 200K, and checks completeness with default docs_access off', async (t) => {
+  const dir = await fixture(t);
+  const root = join(dir, 'memory');
+  const ordinary = join(dir, 'ordinary');
+  await mkdir(root);
+  await mkdir(ordinary);
+  await initMemoryProject(root);
+
+  const rollout = join(dir, 'rollout.jsonl');
+  const tokenLine = (tokens) => `${JSON.stringify({
+    type: 'event_msg',
+    payload: { type: 'token_count', info: { last_token_usage: { input_tokens: tokens }, model_context_window: 258000 } },
+  })}\n`;
+
+  const prompt = (cwd = root, text = 'continue') => runHook('user-prompt-submit', JSON.stringify({
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 'codex-wd-1',
+    transcript_path: rollout,
+    cwd,
+    prompt: text,
+  }), { codexUser: true, env: {} });
+
+  // 140K -> silent; non-memory project -> silent even at 210K
+  await writeFile(rollout, tokenLine(140_000), 'utf8');
+  assert.deepEqual(await prompt(), { exitCode: 0, stdout: '', stderr: '' });
+
+  // 160K -> one warn line <= 250 chars, repeat silent
+  await writeFile(rollout, tokenLine(160_000), 'utf8');
+  const warnMsg = hookContext(await prompt(), 'UserPromptSubmit');
+  assert.match(warnMsg, /160K/);
+  assert.ok(warnMsg.length <= 250, `warn length ${warnMsg.length}`);
+  assert.deepEqual(await prompt(), { exitCode: 0, stdout: '', stderr: '' });
+
+  // 210K in ordinary (non-memory) project -> silent
+  await writeFile(rollout, tokenLine(210_000), 'utf8');
+  assert.deepEqual(await prompt(ordinary), { exitCode: 0, stdout: '', stderr: '' });
+
+  // 210K in memory project -> handoff prompt <= 250 chars, repeat silent
+  const handoffMsg = hookContext(await prompt(root), 'UserPromptSubmit');
+  assert.match(handoffMsg, /mnema handoff/);
+  assert.ok(handoffMsg.length <= 250, `handoff prompt length ${handoffMsg.length}`);
+  assert.deepEqual(await prompt(root), { exitCode: 0, stdout: '', stderr: '' });
+
+  // Complete handoff -> "handoff complete; /clear is safe"
+  await writeStageOrHandoff(root, 'handoff', 'Stage: s6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs');
+  const completeMsg = hookContext(await prompt(root), 'UserPromptSubmit');
+  assert.match(completeMsg, /handoff complete; \/clear is safe/);
+  assert.ok(completeMsg.length <= 250, `complete length ${completeMsg.length}`);
+  assert.deepEqual(await prompt(root), { exitCode: 0, stdout: '', stderr: '' });
+});
