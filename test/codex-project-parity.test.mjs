@@ -13,6 +13,15 @@ import { writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { initMemoryProject, memoryPaths } from '../lib/memory/store.mjs';
 
 const execFile = promisify(execFileCallback);
+const noopSpawn = () => ({ on() {}, unref() {} });
+process.env.MNEMA_DISCOVERY = 'off';
+
+function cleanEnv() {
+  return {
+    MNEMA_DISCOVERY: 'off',
+    ...(process.env.MNEMA_HOME ? { MNEMA_HOME: process.env.MNEMA_HOME } : {}),
+  };
+}
 
 async function fixture(t) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'mnema-codex-parity-')));
@@ -50,6 +59,7 @@ test('Codex project hooks install full parity events and guard exec_command / ap
     mode: 'block-capable',
     blocked_commands: ['rm -rf *'],
     domains: [{ name: 'prod-config', outcome: 'block', reason: 'production config is locked', paths: ['config/prod.json'] }],
+    upkeep: { catch_up_hours: 0 },
   }), 'utf8');
 
   const execGuard = await runHook('pre-tool-use', JSON.stringify({
@@ -86,7 +96,7 @@ test('Codex project hooks install full parity events and guard exec_command / ap
     source: 'compact',
     session_id: 'codex-p1',
     cwd: root,
-  }), { cwd: root });
+  }), { cwd: root, env: cleanEnv(), spawnImpl: noopSpawn });
   assert.equal(replay.exitCode, 0);
   const ctx = JSON.parse(replay.stdout).hookSpecificOutput.additionalContext;
   assert.match(ctx, /codex parity stage/);
