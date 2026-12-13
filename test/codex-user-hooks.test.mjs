@@ -17,6 +17,15 @@ import { initMemoryProject, readMemoryCorpus } from '../lib/memory/store.mjs';
 import { withCacheLock, withMemoryLock } from '../lib/memory/write-layer.mjs';
 
 const cli = fromRepoRoot('bin', 'mnema.mjs');
+const noopSpawn = () => ({ on() {}, unref() {} });
+process.env.MNEMA_DISCOVERY = 'off';
+
+function cleanEnv() {
+  return {
+    MNEMA_DISCOVERY: 'off',
+    ...(process.env.MNEMA_HOME ? { MNEMA_HOME: process.env.MNEMA_HOME } : {}),
+  };
+}
 
 async function fixture(t) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'mnema-codex-hooks-')));
@@ -106,7 +115,7 @@ test('Codex hooks fail open and use only the hook input checkout', async (t) => 
     context: { docs_access: 'block' },
     upkeep: { catch_up_hours: 1 },
   }));
-  const env = { CLAUDE_PROJECT_DIR: memoryProject };
+  const env = { ...cleanEnv(), CLAUDE_PROJECT_DIR: memoryProject };
   const spawned = [];
   const spawnImpl = (...args) => { spawned.push(args); return {}; };
   const options = { codexUser: true, env, cwd: memoryProject, spawnImpl };
@@ -167,7 +176,7 @@ test('Codex full boot has one memory data notice before the ledger text', async 
   await writeStageOrHandoff(root, 'state', 'fixture stage text');
   await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({ ...defaultPolicy(), context: { boot: 'full' } }));
   const input = { hook_event_name: 'SessionStart', cwd: root };
-  const result = await runHook('session-start', JSON.stringify(input), { codexUser: true, env: {} });
+  const result = await runHook('session-start', JSON.stringify(input), { codexUser: true, env: cleanEnv() });
   const context = hookContext(result, 'SessionStart');
   const notice = context.indexOf(MEMORY_DATA_NOTICE);
   assert.ok(notice >= 0 && notice < context.indexOf('fixture stage text'));
@@ -183,19 +192,20 @@ test('Codex paired user and project SessionStart in context.boot full emits resu
   await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({
     ...defaultPolicy(),
     context: { boot: 'full', human_docs: ['docs/**'] },
+    upkeep: { catch_up_hours: 0 },
   }));
   const now = new Date();
   const base = { hook_event_name: 'SessionStart', session_id: 'paired-full', cwd: root, transcript_path: join(root, 'paired-full.jsonl') };
-  const startupUser = await runHook('session-start', JSON.stringify({ ...base, source: 'startup' }), { codexUser: true, env: {}, now });
+  const startupUser = await runHook('session-start', JSON.stringify({ ...base, source: 'startup' }), { codexUser: true, env: cleanEnv(), now });
   assert.match(hookContext(startupUser, 'SessionStart'), /full boot paired stage/);
-  const startupProjDup = await runHook('session-start', JSON.stringify({ ...base, source: 'startup' }), { codexUser: false, env: {}, now });
+  const startupProjDup = await runHook('session-start', JSON.stringify({ ...base, source: 'startup' }), { codexUser: false, env: cleanEnv(), now });
   assert.deepEqual(startupProjDup, { exitCode: 0, stdout: '', stderr: '' });
 
-  const resumeProj = await runHook('session-start', JSON.stringify({ ...base, source: 'resume' }), { codexUser: false, env: {}, now });
+  const resumeProj = await runHook('session-start', JSON.stringify({ ...base, source: 'resume' }), { codexUser: false, env: cleanEnv(), now });
   const delta = hookContext(resumeProj, 'SessionStart');
   assert.equal(delta, SESSION_START_DELTA_LINE);
   assert.ok(delta.length <= 120, `delta length ${delta.length}`);
-  const resumeUserDup = await runHook('session-start', JSON.stringify({ ...base, source: 'resume' }), { codexUser: true, env: {}, now });
+  const resumeUserDup = await runHook('session-start', JSON.stringify({ ...base, source: 'resume' }), { codexUser: true, env: cleanEnv(), now });
   assert.deepEqual(resumeUserDup, { exitCode: 0, stdout: '', stderr: '' });
 });
 
@@ -210,7 +220,7 @@ test('Codex user and legacy project SessionStart hooks emit one card per paired 
 
   const now = new Date();
   const input = { hook_event_name: 'SessionStart', source: 'startup', session_id: 'paired', cwd: root, transcript_path: join(root, 'fixture.jsonl') };
-  const start = (codexUser, fields = {}, time = now) => runHook('session-start', JSON.stringify({ ...input, ...fields }), { codexUser, env: {}, now: time });
+  const start = (codexUser, fields = {}, time = now) => runHook('session-start', JSON.stringify({ ...input, ...fields }), { codexUser, env: cleanEnv(), now: time, spawnImpl: noopSpawn });
   const card = (result) => assert.match(hookContext(result, 'SessionStart'), /fixture stage text/);
   const quiet = (result) => assert.deepEqual(result, { exitCode: 0, stdout: '', stderr: '' });
 
@@ -299,7 +309,7 @@ test('Codex user hooks cap heavy ledger at 4000 chars (including MEMORY_DATA_NOT
     source: 'startup',
     session_id: 'codex-heavy',
     cwd: root,
-  }), { codexUser: true, env: {} });
+  }), { codexUser: true, env: cleanEnv() });
   const heavyContext = hookContext(heavyStart, 'SessionStart');
   assert.ok(heavyContext.startsWith(MEMORY_DATA_NOTICE));
   assert.ok(heavyContext.length <= 4000, `heavy codex context ${heavyContext.length}`);
@@ -313,7 +323,7 @@ test('Codex user hooks cap heavy ledger at 4000 chars (including MEMORY_DATA_NOT
       source: 'startup',
       session_id: 'codex-locked',
       cwd: root,
-    }), { codexUser: true, env: {} });
+    }), { codexUser: true, env: cleanEnv() });
     assert.ok(hookContext(lockedStart, 'SessionStart').includes('heavy codex stage'));
 
     const lockedTool = await runHook('pre-tool-use', JSON.stringify({
@@ -322,7 +332,7 @@ test('Codex user hooks cap heavy ledger at 4000 chars (including MEMORY_DATA_NOT
       cwd: root,
       tool_name: 'Bash',
       tool_input: { command: 'rm -rf build' },
-    }), { codexUser: true, env: {} });
+    }), { codexUser: true, env: cleanEnv() });
     assert.match(hookContext(lockedTool, 'PreToolUse'), /rm -rf \*/);
   } finally {
     release();
@@ -341,9 +351,9 @@ test('Codex user boot skips project-configured document coverage scans', async (
   await writeFile(join(external, 'guide.md'), 'external guide');
   await symlink(external, join(root, 'linked'), 'junction');
   const policy = join(root, '.mnema', 'policy.yaml');
-  const start = (event, codexUser) => runHook(event === 'SessionStart' ? 'session-start' : 'subagent-start', JSON.stringify({ hook_event_name: event, cwd: root }), { codexUser, env: {} });
+  const start = (event, codexUser) => runHook(event === 'SessionStart' ? 'session-start' : 'subagent-start', JSON.stringify({ hook_event_name: event, cwd: root }), { codexUser, env: cleanEnv(), spawnImpl: noopSpawn });
   for (const boot of ['lite', 'full']) {
-    await writeFile(policy, JSON.stringify({ ...defaultPolicy(), context: { boot, human_docs: ['linked/guide.md'] } }));
+    await writeFile(policy, JSON.stringify({ ...defaultPolicy(), context: { boot, human_docs: ['linked/guide.md'] }, upkeep: { catch_up_hours: 0 } }));
     const trusted = hookContext(await start('SessionStart', false), 'SessionStart');
     assert.match(trusted, boot === 'lite' ? /0\/1 docs current/ : /not imported: `linked\/guide\.md`/);
     const user = hookContext(await start('SessionStart', true), 'SessionStart');
@@ -382,7 +392,7 @@ test('Codex user Stop captures once alongside a legacy Stop and keeps the projec
   await writeFile(transcriptPath, log.map((entry) => JSON.stringify(entry)).join('\n'));
   const input = { hook_event_name: 'Stop', session_id: 'codex-hook-fixture', turn_id: '1', cwd: root, transcript_path: transcriptPath };
   const spawned = [];
-  const opts = { cwd: root, env: {}, spawnImpl: (...args) => { spawned.push(args); return {}; } };
+  const opts = { cwd: root, env: cleanEnv(), spawnImpl: (...args) => { spawned.push(args); return {}; } };
   const first = await runHook('stop', JSON.stringify(input), { ...opts, codexUser: true });
   assert.deepEqual(first, { exitCode: 0, stdout: '', stderr: '' });
   assert.equal(spawned.length, 0);
@@ -424,7 +434,7 @@ for (const trigger of ['manual', 'auto']) {
       turn_id: 'turn-fixture',
       trigger,
     };
-    const options = { codexUser: true, env: {} };
+    const options = { codexUser: true, env: cleanEnv() };
     const silent = { exitCode: 0, stdout: '', stderr: '' };
     const before = await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8');
     assert.deepEqual(await runHook('pre-compact', JSON.stringify(input), options), silent);
@@ -462,7 +472,7 @@ test('Codex PreCompact stays silent on stdout when capture fails', async (t) => 
     turn_id: 'turn-fixture',
     trigger: 'manual',
   };
-  const result = await runHook('pre-compact', JSON.stringify(input), { codexUser: true, env: {} });
+  const result = await runHook('pre-compact', JSON.stringify(input), { codexUser: true, env: cleanEnv() });
   assert.equal(result.exitCode, 0);
   assert.equal(result.stdout, '');
   const hookLog = await readFile(join(root, '.mnema', 'cache', 'hook.log'), 'utf8');
@@ -481,7 +491,7 @@ test('Codex linked worktree routes card, guard, and captures to main memory whil
   await writeFile(join(main, '.mnema', 'policy.yaml'), JSON.stringify({ ...defaultPolicy(), blocked_commands: ['rm -rf *'] }));
   const nested = join(worktree, 'nested');
   await mkdir(nested);
-  const options = { codexUser: true, env: {}, cwd: main };
+  const options = { codexUser: true, env: cleanEnv(), cwd: main };
   const event = { hook_event_name: 'SessionStart', source: 'startup', session_id: 'linked', cwd: nested };
   const start = await runHook('session-start', JSON.stringify(event), options);
   assert.match(hookContext(start, 'SessionStart'), /Project memory/i);
@@ -528,7 +538,7 @@ test('Codex user hooks reject a symlink to a registered worktree pointer', { ski
   await mkdir(imitation);
   await symlink(join(worktree, '.git'), join(imitation, '.git'), 'file');
   const input = { hook_event_name: 'SessionStart', cwd: imitation };
-  const result = await runHook('session-start', JSON.stringify(input), { codexUser: true, env: {} });
+  const result = await runHook('session-start', JSON.stringify(input), { codexUser: true, env: cleanEnv() });
   assert.equal(result.exitCode, 0);
   assert.equal(result.stdout, '', 'a symlinked .git pointer cannot borrow another checkout’s memory');
 });
@@ -541,7 +551,7 @@ test('Codex user hooks skip pending journals, linked memory directories, and har
   await mkdir(other);
   await initMemoryProject(other);
   const input = JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd: root });
-  const options = { codexUser: true, env: {} };
+  const options = { codexUser: true, env: cleanEnv() };
   const quietStart = async () => {
     const { exitCode, stdout, stderr } = await runHook('session-start', input, options);
     assert.deepEqual([exitCode, stdout, stderr], [0, '', '']);
@@ -610,7 +620,7 @@ test('Codex UserPromptSubmit context watchdog warns at 150K, prompts handoff at 
     transcript_path: rollout,
     cwd,
     prompt: text,
-  }), { codexUser: true, env: {} });
+  }), { codexUser: true, env: cleanEnv() });
 
   // 140K -> silent; non-memory project -> silent even at 210K
   await writeFile(rollout, tokenLine(140_000), 'utf8');

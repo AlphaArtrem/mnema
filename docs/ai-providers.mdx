@@ -106,7 +106,7 @@ Configure tier 1 in `~/.mnema/config.json`. It holds non-secret settings only; c
 ```json
 {
   "version": 1,
-  "ai": { "endpoint": { "base_url": "https://api.anthropic.com/v1", "model": "claude-haiku-4-5", "escalation_model": "claude-opus-5" } },
+  "ai": { "endpoint": { "base_url": "https://api.anthropic.com/v1", "model": "claude-haiku-4-5", "escalation_model": "claude-opus-4-6" } },
   "embeddings": { "endpoint": { "base_url": "https://api.openai.com/v1", "model": "text-embedding-3-small" } }
 }
 ```
@@ -150,7 +150,7 @@ Hooks inherit the harness environment. The nightly job does not read your shell 
 </TabItem>
 <TabItem value="windows" label="Windows">
 
-`ai set-key` is macOS-only, and there is no scheduler support. Set the key as an environment variable for the shell (Git Bash or WSL) that starts your harness.
+`ai set-key` is macOS-only. Set the key as an environment variable for the shell (Git Bash or WSL) that starts your harness; like Linux, scheduled Task Scheduler runs (`Mnema Upkeep`) do not read your shell profile, so signed-in CLIs or local servers work best there.
 
 </TabItem>
 </Tabs>
@@ -164,11 +164,11 @@ Hooks inherit the harness environment. The nightly job does not read your shell 
 | `none` | Machine checks only; high-risk candidates escalate. |
 | `auto` (default, also when the section is missing) | The first available of `openai`, `claude-cli`, `codex-cli`, `agy-cli`, `lmstudio`, `ollama`, then `none`. |
 | `openai` | An OpenAI-compatible `POST <base_url>/chat/completions` endpoint (OpenAI, DeepSeek, Anthropic's OpenAI-compatible endpoint, OpenRouter, LM Studio, and similar), with the endpoint's model and escalation model, a per-call timeout, retries, and a response cap. |
-| `claude-cli` | `claude -p --output-format json` headless on the owner's login, in an empty temporary directory, with no tools, no MCP servers, hooks disabled, and `claude-haiku-4-5-20251001` / `claude-opus-5` (configurable). |
+| `claude-cli` | `claude -p --output-format json` headless on the owner's login, in an empty temporary directory, with no tools, no MCP servers, hooks disabled, and `haiku` / `opus` (configurable). When multiple `claude` binaries exist across `PATH`/install locations and the macOS Claude Desktop bundle, Mnema probes `--version` and picks the highest semver (`PATH` order breaks ties). |
 | `codex-cli` | `codex exec --sandbox read-only` headless on the owner's login, in an empty temporary directory, reading the final message from `--output-last-message`. |
 | `agy-cli` | `agy -p` headless on the owner's login, in an empty temporary directory, asked to read a request file and answer with JSON only (`--output-format json --mode plan`). Needs one interactive `agy` sign-in first. |
 | `lmstudio`, `ollama` | A local chat model through the server's OpenAI-compatible endpoint (LM Studio `http://127.0.0.1:1234/v1`; Ollama `$OLLAMA_HOST` or `http://127.0.0.1:11434`, plus `/v1`). Uses the configured model or the first non-embedding model the server lists. Nothing leaves the machine. |
-| `anthropic` (explicit only) | Messages API with `ANTHROPIC_API_KEY`, `claude-haiku-4-5-20251001` for low risk and `claude-opus-5` for high risk (both configurable), a per-call timeout, up to 2 retries on 408/409/429/5xx/529 and network errors, and a 64 KB response cap. |
+| `anthropic` (explicit only) | Messages API with `ANTHROPIC_API_KEY`, `haiku` for low risk and `opus` for high risk (both configurable), a per-call timeout, up to 2 retries on 408/409/429/5xx/529 and network errors, and a 64 KB response cap. |
 | `command` | Runs a local argv without a shell: JSON on stdin (`instructions`, `input`, and the structured `request`), one `{"verdict", "confidence", "reason"}` object on stdout. |
 
 `retrieval.adapters.embeddings.enabled` (default `true`) switches meaning-based search on or off. `retrieval.adapters.embeddings.provider` accepts `auto`, `openai`, `lmstudio`, `ollama`, `voyage`, `local`, or `command`. Every field is listed in [Memory configuration](./memory-config.md), and the `workspace:project-memory-policy` reference explains them in its Auto Review, Retrieval, and Which AI It Uses sections.

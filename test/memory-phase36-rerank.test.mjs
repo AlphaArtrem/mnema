@@ -922,7 +922,7 @@ test('provider ai with the reviewer model: no override sends the reviewer config
   const records = crowdedRecords();
   const { root, claude, env } = await cliProject(records, { model: null });
   await withCli(env, () => search(root, 'worker pool size', { limit: 3 }));
-  assert.equal(argAfter((await claude.calls())[0], '--model'), 'claude-haiku-4-5-20251001');
+  assert.equal(argAfter((await claude.calls())[0], '--model'), 'haiku');
 });
 
 // ---------------------------------------------------------------------------

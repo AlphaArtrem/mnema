@@ -60,7 +60,7 @@ mnema show <id> [--root <dir>]       (also an archive chunk id, mem_archive_...)
 ```text
 mnema boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--no-rerank] [--explain] [--lite] [--json]
                --explain without a task reports why each briefing section chose what it did
-               --lite prints the small session card (stage, handoff, a few traps and decisions)
+               --lite prints the small session card (stage, handoff, a few traps and decisions), or "memory empty" when the store and inbox are empty
 ```
 
 ## mnema search
@@ -291,11 +291,20 @@ mnema maintain [--check] [--as-of <iso>] [--root <dir>] [--json]
 ## mnema upkeep
 
 ```text
-mnema upkeep [--dry-run] [--time-budget <seconds>] [--root <dir>] [--json]
+mnema upkeep [--all] [--dry-run] [--time-budget <seconds>] [--root <dir>] [--json]
                unattended nightly job: validate, freshness check and recheck, auto-review of the whole
                inbox, embeddings warm-up, index, projections, marker doc blocks, docs drift, compaction,
-               digest, and report; writes .mnema/cache/upkeep-last.json; an overlapping run skips
-               exit 0 for any findings, 1 only when memory is invalid
+               digest, and report; writes .mnema/cache/upkeep-last.json; an overlapping run skips.
+               --all runs background upkeep across every non-empty project in ~/.mnema/projects.json,
+               pruning missing directories and repairing project plumbing; exit 0 for any findings, 1 only when memory is invalid
+```
+
+## mnema policy
+
+```text
+mnema policy upgrade [--dry-run] [--root <dir>] [--json]
+               adds missing C4 default sections (context.docs_access: "warn", upkeep.catch_up_hours: 36,
+               freshness.enabled: true) to .mnema/policy.yaml without overwriting existing settings
 ```
 
 ## mnema embeddings
@@ -324,10 +333,12 @@ mnema ai set-key <ENV_NAME>
 ## mnema schedule
 
 ```text
-mnema schedule install|uninstall|status [--scheduler <launchd|systemd|cron>] [--dry-run] [--root <dir>] [--json]
+mnema schedule install|uninstall|status [--global] [--scheduler <launchd|systemd|cron|schtasks>] [--dry-run] [--root <dir>] [--json]
 mnema schedule install --ci github [--dry-run] [--root <dir>]
-               installs a nightly upkeep job in the user scheduler (launchd on macOS, a systemd user
-               timer or crontab line on Linux), or writes a GitHub Actions workflow only if absent
+               installs, removes, or reports the single global nightly upkeep job (mnema upkeep --all --background)
+               in the user scheduler (launchd on macOS, a systemd user timer or crontab line on Linux, or Task Scheduler
+               on Windows), migrating legacy per-repo schedules into ~/.mnema/projects.json (--global skips requiring
+               a project root), or writes a GitHub Actions workflow only if absent
 ```
 
 ## mnema compact
@@ -388,9 +399,9 @@ mnema scaffold adopt-existing|create-new [--dry-run] [--import <docs,scripts,git
                [--guard-mode warn-only|block-capable] [--human-only <command>]... [--root <dir>] [--json]
                [--hooks <claude,codex,git,pre-commit|none>] [--schedule <local|none>]
                inspects the repo, initializes memory, imports candidates only, writes projections,
-               proposes agent instructions, installs hooks (default claude,git) and the nightly upkeep
-               schedule (default local; user-level, printed with how to remove it); never overwrites
-               an existing file except to merge mnema hooks into .claude/settings.json
+               proposes agent instructions, installs hooks (default claude,git), registers the project in
+               ~/.mnema/projects.json, and installs the global nightly upkeep schedule (default local; user-level,
+               printed with how to remove it); never overwrites an existing file except to merge mnema hooks into .claude/settings.json
 ```
 
 ## mnema hooks

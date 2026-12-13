@@ -303,7 +303,7 @@ test('the AI reviewer order: configured endpoint, then Claude Code CLI, then Cod
   resolved = await resolveAiReviewer(autoAi(), { context: machine({ home, path: both, env: { ANTHROPIC_API_KEY: FAKE_KEY } }) });
   assert.equal(resolved.provider, 'claude-cli');
   assert.equal(resolved.bin, claude.path);
-  assert.equal(resolved.models.model, 'claude-haiku-4-5-20251001');
+  assert.equal(resolved.models.model, 'haiku');
 
   // 1: a configured endpoint with a key wins over both CLIs.
   await writeUserConfig(home, { ai: { endpoint: { base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', escalation_model: 'deepseek-reasoner' } } });
@@ -498,8 +498,8 @@ test('the Claude desktop app bundle is found when nothing is on PATH, newest ver
   assert.equal((await discoverCli('claude', machine({ home, platform: 'linux' }))).found, false, 'the desktop bundle is macOS only');
   assert.equal((await discoverCli('codex', machine({ home }))).found, false, 'Codex has no desktop bundle');
 
-  // PATH wins over the bundle; ~/.local/bin is searched for launchd jobs.
-  await executable(join(home, '.local', 'bin', 'claude'), '#!/bin/sh\nexit 0\n');
+  // Higher-semver PATH binary wins over the bundle; ~/.local/bin is searched for launchd jobs.
+  await executable(join(home, '.local', 'bin', 'claude'), '#!/bin/sh\necho "2.1.11 (Claude Code)"\n');
   assert.equal((await discoverCli('claude', machine({ home }))).path, join(home, '.local', 'bin', 'claude'));
 });
 
@@ -562,6 +562,72 @@ test('the older one-level desktop layout (<version>/claude.app) is still found',
   assert.equal(builds[0].path, both);
 });
 
+test('Claude CLI discovery picks the highest semver across PATH and desktop, preferring PATH on ties', async () => {
+  // 1. Desktop 2.1.345 beats older PATH 2.1.323.
+  const home1 = await tempDir('semver-desktop-wins');
+  const desktop345 = await desktopBuild(desktopRoot(home1), '2.1.345', 'aaaaaaaaaaaa', { verified: true });
+  const pathDir1 = join(home1, 'bin');
+  await executable(join(pathDir1, 'claude'), '#!/bin/sh\necho "2.1.323 (Claude Code)"\n');
+  let found = await discoverCli('claude', machine({ home: home1, path: pathDir1 }));
+  assert.equal(found.source, 'desktop');
+  assert.equal(found.path, desktop345);
+  assert.match(found.reason, /2\.1\.345/);
+
+  // 2. PATH 2.1.350 beats desktop 2.1.345.
+  const home2 = await tempDir('semver-path-wins');
+  await desktopBuild(desktopRoot(home2), '2.1.345', 'aaaaaaaaaaaa', { verified: true });
+  const pathDir2 = join(home2, 'bin');
+  const path350 = await executable(join(pathDir2, 'claude'), '#!/bin/sh\necho "2.1.350 (Claude Code)"\n');
+  found = await discoverCli('claude', machine({ home: home2, path: pathDir2 }));
+  assert.equal(found.source, 'path');
+  assert.equal(found.path, path350);
+  assert.match(found.reason, /2\.1\.350/);
+
+  // 3. Equal versions (2.1.341 PATH vs 2.1.341 desktop) prefer PATH.
+  const home3 = await tempDir('semver-tie');
+  await desktopBuild(desktopRoot(home3), '2.1.341', 'aaaaaaaaaaaa', { verified: true });
+  const pathDir3 = join(home3, 'bin');
+  const path341 = await executable(join(pathDir3, 'claude'), '#!/bin/sh\necho "2.1.341 (Claude Code)"\n');
+  found = await discoverCli('claude', machine({ home: home3, path: pathDir3 }));
+  assert.equal(found.source, 'path');
+  assert.equal(found.path, path341);
+
+  // 4. Multiple PATH entries: highest semver wins; higher PATH dir wins on ties.
+  const home4 = await tempDir('semver-multi-path');
+  const highDir = join(home4, 'high');
+  const lowDir = join(home4, 'low');
+  const high341 = await executable(join(highDir, 'claude'), '#!/bin/sh\necho "2.1.341 (Claude Code)"\n');
+  const low341 = await executable(join(lowDir, 'claude'), '#!/bin/sh\necho "2.1.341 (Claude Code)"\n');
+  found = await discoverCli('claude', machine({ home: home4, path: `${highDir}:${lowDir}` }));
+  assert.equal(found.source, 'path');
+  assert.equal(found.path, high341, 'higher PATH dir wins when versions tie');
+  assert.notEqual(found.path, low341);
+
+  const low360 = await executable(join(lowDir, 'claude'), '#!/bin/sh\necho "2.1.360 (Claude Code)"\n');
+  found = await discoverCli('claude', machine({ home: home4, path: `${highDir}:${lowDir}` }));
+  assert.equal(found.source, 'path');
+  assert.equal(found.path, low360, 'higher semver in a lower PATH dir wins');
+
+  // 5. Unparseable PATH output loses to a valid desktop build.
+  const home5 = await tempDir('semver-unparseable');
+  const desktopValid = await desktopBuild(desktopRoot(home5), '2.1.10', 'aaaaaaaaaaaa', { verified: true });
+  const pathDir5 = join(home5, 'bin');
+  await executable(join(pathDir5, 'claude'), '#!/bin/sh\necho "unknown"\n');
+  found = await discoverCli('claude', machine({ home: home5, path: pathDir5 }));
+  assert.equal(found.source, 'desktop');
+  assert.equal(found.path, desktopValid);
+
+  // 6. Single PATH binary with no desktop builds skips spawning --version.
+  const home6 = await tempDir('semver-single-fast');
+  const marker = join(home6, 'probed');
+  const pathDir6 = join(home6, 'bin');
+  const singleBin = await executable(join(pathDir6, 'claude'), `#!/bin/sh\ntouch ${JSON.stringify(marker)}\necho "2.1.0"\n`);
+  found = await discoverCli('claude', machine({ home: home6, path: pathDir6 }));
+  assert.equal(found.source, 'path');
+  assert.equal(found.path, singleBin);
+  await assert.rejects(stat(marker), { code: 'ENOENT' });
+});
+
 test('headless Claude runs with no tools in a temp cwd, a stripped env, and strict verdict parsing', async () => {
   const dir = await tempDir('headless');
   const claude = await fakeCli(dir, 'claude', 'structured');
@@ -573,7 +639,7 @@ test('headless Claude runs with no tools in a temp cwd, a stripped env, and stri
   const result = await runAutoReview(root, { now: NOW, env });
   assert.equal(result.provider, 'claude-cli');
   assert.equal(result.items[0].decision, 'accept', result.items[0].reason);
-  assert.equal(result.items[0].model, 'claude-cli:claude-haiku-4-5-20251001');
+  assert.equal(result.items[0].model, 'claude-cli:haiku');
 
   const [call] = await claude.calls();
   const flag = (name) => call.argv[call.argv.indexOf(name) + 1];
@@ -587,7 +653,7 @@ test('headless Claude runs with no tools in a temp cwd, a stripped env, and stri
   assert.ok(call.argv.includes('--disable-slash-commands'));
   assert.deepEqual(JSON.parse(flag('--settings')), { disableAllHooks: true });
   assert.equal(JSON.parse(flag('--json-schema')).required.join(','), 'verdict,confidence,reason');
-  assert.deepEqual(call.argv, claudeReviewArgs({ model: 'claude-haiku-4-5-20251001', instructions: flag('--system-prompt'), schema: JSON.parse(flag('--json-schema')) }));
+  assert.deepEqual(call.argv, claudeReviewArgs({ model: 'haiku', instructions: flag('--system-prompt'), schema: JSON.parse(flag('--json-schema')) }));
   assert.ok(!call.argv.some((arg) => arg.includes('mem_cli_supports') || arg.includes('npm run build')), 'project data is never in argv');
   assert.match(call.stdin, /^<review_data>\n/);
   assert.match(call.stdin, /mem_cli_supports/);

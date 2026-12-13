@@ -130,8 +130,8 @@ A passage is replaced whole: a later sentence in it that restates where context 
 
 | Mode | Effect |
 | --- | --- |
-| `off` (no `context` section) | Nothing. |
-| `warn` (what the scaffold writes) | The read goes ahead with a short note, at most once per doc per session: project context comes from memory; reading a doc to update it is fine. |
+| `off` | Nothing (must be set explicitly in `.mnema/policy.yaml`). |
+| `warn` (default, also written by the scaffold) | The read goes ahead with a short note, at most once per doc per session: project context comes from memory; reading a doc to update it is fine. |
 | `block` | The read is refused with the same note. |
 
 A read always goes ahead when:

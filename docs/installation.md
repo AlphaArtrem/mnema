@@ -47,7 +47,7 @@ npx mnema setup --yes --dry-run                        # show the plan; changes 
 | `--mcp-scope user\|project` | Where MCP entries go: `user` (default, all projects; the server finds the project from the app) or `project` (this project only). Apps with a single user-level config (Claude Desktop, Antigravity) always use it. `--scope` controls hooks only. |
 | `--mcp` | Also add the MCP server for apps that have hooks (Claude Code, Codex CLI / IDE extension, Antigravity, Cursor). Without it they get memory through hooks and the `mnema` CLI; Claude Desktop, ChatGPT desktop (its chats do not run project hooks), VS Code and Gemini CLI always get MCP. An existing MCP entry is kept on re-run. Cannot be combined with `--no-mcp`. |
 | `--no-hooks` / `--no-mcp` / `--no-git` | Skip app hooks, the MCP server entry, or Git hooks and the merge driver. Git hooks are otherwise installed on every run where they are missing. |
-| `--schedule` | Also install the nightly upkeep job (off by default). |
+| `--schedule` | Also install the global nightly upkeep job (off by default). |
 | `--ai <provider>` | AI reviewer: `auto` (default), `claude-cli`, `codex-cli`, `agy-cli`, `lmstudio`, `ollama`, `openai`, `anthropic` or `none`. See [Which AI It Uses](./ai-providers.mdx). |
 | `--embeddings <provider>` | Search provider; default `auto`. |
 | `--scope project\|user` | Write into the repository (default) or into your home directory for all projects. |
@@ -69,9 +69,9 @@ Each page lists what setup writes and how to remove it:
 
 **macOS.** Works in `zsh` and `bash`. Optional API keys can go in the login Keychain with `mnema ai set-key <ENV_VAR>`.
 
-**Linux.** Nightly upkeep uses a systemd user timer when available, otherwise `crontab`.
+**Linux.** Global nightly upkeep uses a `systemd` user timer (`mnema-upkeep`) when available, otherwise a `crontab` line (`# mnema-upkeep`).
 
-**Windows.** Setup works natively. Codex hooks include a PowerShell command, and Cursor and Antigravity hooks use cross-platform wrappers. Claude Code runs its hooks through Git Bash, so install Git for Windows (or use WSL). There is no nightly scheduler on native Windows; run `mnema upkeep` from Task Scheduler if you want one.
+**Windows.** Setup works natively. Codex hooks include a PowerShell command, and Cursor and Antigravity hooks use cross-platform wrappers. Claude Code runs its hooks through Git Bash, so install Git for Windows (or use WSL). Global nightly upkeep uses Windows Task Scheduler (`Mnema Upkeep` via `schtasks`).
 
 ## Next steps
 

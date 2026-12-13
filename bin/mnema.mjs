@@ -54,11 +54,13 @@ import {
   installSchedule,
   renderScheduleChanges,
   renderScheduleStatus,
+  runScheduledUpkeepAll,
+  scheduleContext,
   scheduleStatus,
   uninstallSchedule,
 } from '../lib/memory/schedule.mjs';
 import { DOCS_DRIFT_EXIT_CODE } from '../lib/memory/docs-drift.mjs';
-import { loadPolicy } from '../lib/memory/policy.mjs';
+import { loadPolicy, upgradePolicy } from '../lib/memory/policy.mjs';
 import { MEMORY_TYPES } from '../lib/memory/schema.mjs';
 import { GUARD_EXIT_CODES } from '../lib/memory/guard.mjs';
 import { SESSION_CLOSE_STRICT_EXIT_CODE, SESSION_LIST_FIELDS } from '../lib/memory/session-close.mjs';
@@ -252,10 +254,11 @@ function usageBody() {
     '  mnema maintain [--check] [--as-of <iso>] [--root <dir>] [--json]',
     '                 validate, index, projections, docs drift, report; --check writes nothing',
     '                 exit 0 no problems, 2 problems found, 1 error or invalid memory',
-    '  mnema upkeep [--dry-run] [--time-budget <seconds>] [--root <dir>] [--json]',
+    '  mnema upkeep [--all] [--dry-run] [--time-budget <seconds>] [--background] [--root <dir>] [--json]',
     '                 unattended nightly job: validate, freshness check and recheck, auto-review of the whole',
     '                 inbox, embeddings warm-up, index, projections, marker doc blocks, docs drift, compaction,',
-    '                 digest, and report; writes .mnema/cache/upkeep-last.json; an overlapping run skips',
+    '                 digest, and report; writes .mnema/cache/upkeep-last.json; an overlapping run skips.',
+    '                 --all runs across every non-empty project in ~/.mnema/projects.json (repairing hooks/pin)',
     '                 exit 0 for any findings, 1 only when memory is invalid',
     '  mnema embeddings warm [--root <dir>] [--json]',
     '                 embeds every current accepted record into the embedding cache',
@@ -270,10 +273,14 @@ function usageBody() {
     '  mnema ai set-key <ENV_NAME>',
     '                 stores an API key in the macOS login Keychain (service mnema, account <ENV_NAME>);',
     '                 the key is read from stdin, never from an argument',
-    '  mnema schedule install|uninstall|status [--scheduler <launchd|systemd|cron>] [--dry-run] [--root <dir>] [--json]',
+    '  mnema schedule install|uninstall|status [--scheduler <launchd|systemd|cron|schtasks>] [--global] [--dry-run] [--root <dir>] [--json]',
     '  mnema schedule install --ci github [--dry-run] [--root <dir>]',
-    '                 installs a nightly upkeep job in the user scheduler (launchd on macOS, a systemd user',
-    '                 timer or crontab line on Linux), or writes a GitHub Actions workflow only if absent',
+    '                 installs a single global nightly upkeep job in the user scheduler (launchd on macOS, a systemd',
+    '                 user timer or crontab line on Linux, schtasks on Windows), or writes a GitHub Actions workflow',
+    '                 only if absent; --global skips per-project root checks',
+    '  mnema policy upgrade [--root <dir>] [--dry-run] [--json]',
+    '                 adds missing top-level policy sections (context, upkeep, freshness) with current defaults',
+    '                 without overwriting existing sections or values; safe to repeat',
     '  mnema compact [--dry-run] [--as-of <iso>] [--root <dir>] [--json]',
     '                 summarizes old superseded, rejected, and expired records; never changes events.jsonl',
     '  mnema migrate [--apply] [--only subjects|as_of|links[,...]] [--root <dir>] [--json]',
@@ -764,6 +771,11 @@ function parseArgs(argv) {
       continue;
     }
 
+    if (arg === '--global') {
+      options.global = true;
+      continue;
+    }
+
     if (arg === '--settings') {
       options.settings = rest[++index];
       if (options.settings === undefined) throw new Error('--settings requires a settings.json path');
@@ -784,7 +796,7 @@ function parseArgs(argv) {
 
     if (arg === '--scheduler') {
       options.scheduler = rest[++index];
-      if (options.scheduler === undefined) throw new Error('--scheduler requires launchd, systemd, or cron');
+      if (options.scheduler === undefined) throw new Error('--scheduler requires launchd, systemd, cron, or schtasks');
       continue;
     }
 
@@ -1101,10 +1113,10 @@ async function commandBoot(options) {
       : null;
     const notes = shadowNotice ? [...inputs.liveStateNotes, shadowNotice] : inputs.liveStateNotes;
     if (options.json) {
-      const card = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: name, name, notes });
-      process.stdout.write(`${JSON.stringify({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, card_chars: card.length }, null, 2)}\n`);
+      const card = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, empty: inputs.empty, cli: name, name, notes });
+      process.stdout.write(`${JSON.stringify({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, empty: inputs.empty, card_chars: card.length }, null, 2)}\n`);
     } else {
-      process.stdout.write(buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: name, name, notes }));
+      process.stdout.write(buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, empty: inputs.empty, cli: name, name, notes }));
     }
     return;
   }
@@ -2037,9 +2049,48 @@ async function commandUpkeepBackground(options) {
   }
 }
 
+function renderScheduledUpkeepAll(result) {
+  const lines = [
+    `# Project Memory Upkeep (${result.dry_run ? 'dry run' : 'all registered projects'})`,
+    '',
+    `- registry: \`${result.registry_path}\``,
+    `- projects: ${result.total} active, ${result.ran} ran, ${result.skipped} skipped (empty), ${result.failed} failed${result.pruned.length > 0 ? `, ${result.pruned.length} pruned` : ''}`,
+  ];
+  for (const entry of result.results) {
+    const detail = entry.repair_error ?? entry.error ?? entry.reason ?? entry.upkeep?.summary ?? '';
+    lines.push(`- \`${entry.root}\`: ${entry.status}${detail ? ` (${detail})` : ''}`);
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
+async function commandUpkeepAll(options) {
+  const context = scheduleContext({ bin: process.argv[1] });
+  if (options.background) {
+    try {
+      const result = await runScheduledUpkeepAll({ dryRun: Boolean(options.dryRun), context, now: new Date() });
+      if (!result.ok) {
+        for (const entry of result.results.filter((item) => !item.ok)) {
+          const reason = entry.repair_error ?? entry.error ?? entry.upkeep?.summary ?? 'upkeep failed';
+          process.stderr.write(`mnema upkeep --all: ${entry.root}: ${reason}\n`);
+        }
+      }
+    } catch (error) {
+      process.stderr.write(`mnema upkeep --all: ${error.message}\n`);
+    }
+    return undefined;
+  }
+  const result = await runScheduledUpkeepAll({ dryRun: Boolean(options.dryRun), context, now: new Date() });
+  if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  else process.stdout.write(renderScheduledUpkeepAll(result));
+  if (!result.ok) process.exitCode = 1;
+  return undefined;
+}
+
 // Exit 0 for every routine finding; 1 only when memory is invalid.
 async function commandUpkeep(options) {
   if (options.positional.length > 0) throw new Error('upkeep takes no arguments');
+  if (options.all) return commandUpkeepAll(options);
   if (options.background) return commandUpkeepBackground(options);
   const result = await runUpkeep(options.root, { dryRun: Boolean(options.dryRun), timeBudget: options.timeBudget });
   if (!result.ok) {
@@ -2134,18 +2185,42 @@ async function commandSchedule(options) {
     throw new Error('schedule requires install, uninstall, or status');
   }
   if (options.ci !== undefined && action !== 'install') throw new Error('--ci is only used with schedule install');
+  if (options.ci !== undefined && options.global) throw new Error('--ci cannot be combined with --global');
+  const targetRoot = options.global ? null : options.root;
   if (action === 'status') {
-    const status = await scheduleStatus(options.root, { lastRun: await readUpkeepRecord(options.root) });
+    const lastRun = targetRoot ? await readUpkeepRecord(targetRoot) : null;
+    const status = await scheduleStatus(targetRoot, { lastRun });
     if (options.json) writeStructured(status);
     else process.stdout.write(renderScheduleStatus(status));
     return;
   }
   let result;
   if (options.ci !== undefined) result = unwrap(await installCiWorkflow(options.root, { provider: options.ci, dryRun: Boolean(options.dryRun) }));
-  else if (action === 'install') result = unwrap(await installSchedule(options.root, { dryRun: Boolean(options.dryRun), scheduler: options.scheduler ?? 'auto' }));
-  else result = unwrap(await uninstallSchedule(options.root, { dryRun: Boolean(options.dryRun) }));
+  else if (action === 'install') result = unwrap(await installSchedule(targetRoot, { dryRun: Boolean(options.dryRun), scheduler: options.scheduler ?? 'auto' }));
+  else result = unwrap(await uninstallSchedule(targetRoot, { dryRun: Boolean(options.dryRun) }));
   if (options.json) writeStructured(result);
   else process.stdout.write(renderScheduleChanges(result, { heading: `# Project Memory Upkeep Schedule (${action}${result.dry_run ? ', dry run' : ''})` }));
+}
+
+async function commandPolicy(options) {
+  const [action, ...extra] = options.positional;
+  if (action !== 'upgrade' || extra.length > 0) {
+    throw new Error('policy requires upgrade');
+  }
+  const result = unwrap(await upgradePolicy(options.root, { dryRun: Boolean(options.dryRun) }));
+  if (options.json) {
+    writeStructured({ ...result, dry_run: Boolean(options.dryRun) });
+    return;
+  }
+  const rel = relative(process.cwd(), result.path) || result.path;
+  if (result.action === 'skipped') {
+    process.stdout.write(`Policy upgrade: skipped (${rel} does not exist).\n`);
+  } else if (result.action === 'unchanged') {
+    process.stdout.write(`Policy upgrade: ${rel} is already up to date.\n`);
+  } else {
+    const verb = options.dryRun ? `would be ${result.action}` : result.action;
+    process.stdout.write(`Policy upgrade: ${rel} ${verb}; added ${result.added.join(', ')}.\n`);
+  }
 }
 
 // The write commands a headless reviewer is refused, as the name shown in the
@@ -2158,6 +2233,7 @@ function headlessWriteTarget(command, options) {
   if (command === 'attempt' && options.positional.length > 0) return command;
   if (command === 'migrate' && options.apply) return command;
   if (command === 'retention' && !options.dryRun) return command;
+  if (command === 'policy' && options.positional[0] === 'upgrade' && !options.dryRun) return 'policy upgrade';
   if (command === 'import' && options.positional[0] === 'claude-auto' && !options.dryRun) return 'import claude-auto';
   if (command === 'review' && !['list', 'digest'].includes(options.positional[0])) return `review ${options.positional[0] ?? ''}`.trim();
   return null;
@@ -2182,41 +2258,44 @@ async function main() {
     return;
   }
 
-  // Without --root, find the project's memory instead of trusting cwd, so a
-  // linked worktree or subfolder never starts a second, empty store.
-  const resolution = await resolveCliRoot({
-    cwd: options.root,
-    explicitRoot: options.rootGiven ? options.root : null,
-    command,
-    positional: options.positional,
-  });
-  // Evidence commits are taken from where the user stands, not from the store's checkout.
-  if (!options.rootGiven) options.evidenceDir = resolution.worktreeTop || options.root;
-  options.checkoutRoot = resolution.worktreeTop || options.evidenceDir || resolution.root;
-  options.shadowedWorktreeStore = resolution.trackedWorktreeStore || resolution.shadowedWorktreeStore || null;
-  options.root = resolution.root;
-  const rootError = rootRefusal(resolution, command, options.positional, options);
-  if (rootError) {
-    process.stderr.write(`mnema: ${rootError}\n`);
-    process.exit(1);
-  }
-  if (resolution.warning) process.stderr.write(`mnema: ${resolution.warning}\n`);
-  if (resolution.shadowedTop) process.stderr.write(`mnema: using nested store ${resolution.root}; the toplevel ${resolution.shadowedTop} also has memory\n`);
+  const isGlobalUpkeep = command === 'upkeep' && Boolean(options.all);
+  if (!isGlobalUpkeep) {
+    // Without --root, find the project's memory instead of trusting cwd, so a
+    // linked worktree or subfolder never starts a second, empty store.
+    const resolution = await resolveCliRoot({
+      cwd: options.root,
+      explicitRoot: options.rootGiven ? options.root : null,
+      command,
+      positional: options.positional,
+    });
+    // Evidence commits are taken from where the user stands, not from the store's checkout.
+    if (!options.rootGiven) options.evidenceDir = resolution.worktreeTop || options.root;
+    options.checkoutRoot = resolution.worktreeTop || options.evidenceDir || resolution.root;
+    options.shadowedWorktreeStore = resolution.trackedWorktreeStore || resolution.shadowedWorktreeStore || null;
+    options.root = resolution.root;
+    const rootError = rootRefusal(resolution, command, options.positional, options);
+    if (rootError) {
+      process.stderr.write(`mnema: ${rootError}\n`);
+      process.exit(1);
+    }
+    if (resolution.warning) process.stderr.write(`mnema: ${resolution.warning}\n`);
+    if (resolution.shadowedTop) process.stderr.write(`mnema: using nested store ${resolution.root}; the toplevel ${resolution.shadowedTop} also has memory\n`);
 
-  // A headless AI reviewer may read memory but never write it
-  // (headless-guard.mjs); checked before anything else touches the store.
-  const writes = headlessWriteTarget(command, options);
-  const refusal = writes ? headlessWriteRefusal(writes) : null;
-  if (refusal) printDiagnosticsAndExit(refusal);
-  // stderr only: JSON callers parse stdout.
-  if (writes && isRedirected(resolution)) process.stderr.write(`mnema: using project memory at ${resolution.root} (${resolution.reason})\n`);
+    // A headless AI reviewer may read memory but never write it
+    // (headless-guard.mjs); checked before anything else touches the store.
+    const writes = headlessWriteTarget(command, options);
+    const refusal = writes ? headlessWriteRefusal(writes) : null;
+    if (refusal) printDiagnosticsAndExit(refusal);
+    // stderr only: JSON callers parse stdout.
+    if (writes && isRedirected(resolution)) process.stderr.write(`mnema: using project memory at ${resolution.root} (${resolution.reason})\n`);
 
-  // An interrupted write or spooled hook captures are recovered before any
-  // command reads memory (write-layer.mjs). Setup commands skip it.
-  // A plan writes nothing at all, so it skips the recovery too.
-  const isClaudeAutoImport = command === 'import' && options.positional[0] === 'claude-auto';
-  if (!STARTUP_RECOVERY_SKIPPED.has(command) && !options.plan && !isClaudeAutoImport) {
-    for (const entry of await recoverPendingWrites(options.root)) process.stderr.write(`self-repair: ${describeRepair(entry)}\n`);
+    // An interrupted write or spooled hook captures are recovered before any
+    // command reads memory (write-layer.mjs). Setup commands skip it.
+    // A plan writes nothing at all, so it skips the recovery too.
+    const isClaudeAutoImport = command === 'import' && options.positional[0] === 'claude-auto';
+    if (!STARTUP_RECOVERY_SKIPPED.has(command) && !options.plan && !isClaudeAutoImport) {
+      for (const entry of await recoverPendingWrites(options.root)) process.stderr.write(`self-repair: ${describeRepair(entry)}\n`);
+    }
   }
 
   if (command === 'init') return commandInit(options);
@@ -2251,6 +2330,7 @@ async function main() {
   if (command === 'embeddings') return commandEmbeddings(options);
   if (command === 'ai') return commandAi(options);
   if (command === 'schedule') return commandSchedule(options);
+  if (command === 'policy') return commandPolicy(options);
   if (command === 'export') return commandExport(options);
   if (command === 'share') return commandShare(options);
   if (command === 'scaffold') return commandScaffold(options);
