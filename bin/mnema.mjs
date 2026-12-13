@@ -76,7 +76,8 @@ import { docImportPlanPayload, planDocImport, renderDocImportPlan } from '../lib
 import { applyInstructions, instructionsStatus, proposeInstructions } from '../lib/memory/instructions.mjs';
 import { antigravityEmptyStdout, cursorEmptyStdout, runHookCli, writeHookLog } from '../lib/memory/hooks.mjs';
 import { armBackgroundHardStop, backgroundHardStopSeconds, hardStopProcess } from '../lib/memory/background-hard-stop.mjs';
-import { isRedirected, resolveCliRoot, rootRefusal } from '../lib/memory/memory-root.mjs';
+import { isRedirected, isStore, resolveCliRoot, rootRefusal } from '../lib/memory/memory-root.mjs';
+import { recordWorktreeShadowNotice } from '../lib/memory/hook-state.mjs';
 import { headlessWriteRefusal } from '../lib/memory/headless-guard.mjs';
 import { resolveSince, runBackgroundAutoReview, runTriage } from '../lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from '../lib/memory/freshness.mjs';
@@ -87,7 +88,7 @@ import { buildBootCard } from '../lib/memory/boot-card.mjs';
 import { cliName } from '../lib/memory/layout.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
 import { currentHandoff, currentStage, handoffCompleteness, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
-import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, writeAttempt } from '../lib/memory/attempts.mjs';
+import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, resolveBranchOnlyBranches, writeAttempt } from '../lib/memory/attempts.mjs';
 import {
   applyCursorExtras,
   applyHooks,
@@ -1093,13 +1094,17 @@ function retrievalJson(options, payload, result) {
 
 async function commandBoot(options) {
   if (options.lite) {
-    const inputs = unwrap(await loadBootCardInputs(options.root));
+    const inputs = unwrap(await loadBootCardInputs(options.root, { checkoutRoot: options.checkoutRoot }));
     const name = cliName();
+    const shadowNotice = options.shadowedWorktreeStore && await isStore(options.root)
+      ? await recordWorktreeShadowNotice(options.root, { shadowedWorktreeStore: options.shadowedWorktreeStore })
+      : null;
+    const notes = shadowNotice ? [...inputs.liveStateNotes, shadowNotice] : inputs.liveStateNotes;
     if (options.json) {
-      const card = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: name, name, notes: inputs.liveStateNotes });
+      const card = buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: name, name, notes });
       process.stdout.write(`${JSON.stringify({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, card_chars: card.length }, null, 2)}\n`);
     } else {
-      process.stdout.write(buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: name, name, notes: inputs.liveStateNotes }));
+      process.stdout.write(buildBootCard({ stage: inputs.stage, handoff: inputs.handoff, traps: inputs.traps, decisions: inputs.decisions, counts: inputs.counts, cli: name, name, notes }));
     }
     return;
   }
@@ -1110,6 +1115,8 @@ async function commandBoot(options) {
     adapters: options.adapters,
     explain: options.explain,
     rerank: !options.noRerank,
+    checkoutRoot: options.checkoutRoot,
+    shadowedWorktreeStore: options.shadowedWorktreeStore,
   }));
 
   if (options.json) process.stdout.write(`${JSON.stringify(retrievalJson(options, result.records, result), null, 2)}\n`);
@@ -1189,7 +1196,7 @@ async function commandRecord(options) {
     confidence: fields.confidence,
     tags: fields.tags === undefined ? undefined : normalizeTags(splitList(fields.tags)),
     evidence: options.evidence ?? [],
-  }, { createdBy: options.createdBy ?? 'agent' }));
+  }, { createdBy: options.createdBy ?? 'agent', evidenceDir: options.evidenceDir }));
 
   process.stdout.write(options.json ? `${JSON.stringify(result.record, null, 2)}\n` : result.text);
 }
@@ -1219,6 +1226,7 @@ async function commandCloseSession(options) {
   const result = unwrap(await closeSession(options.root, input, {
     createdBy: options.createdBy ?? 'agent',
     summaryRef,
+    evidenceDir: options.evidenceDir,
   }));
 
   if (options.json) writeStructured(result);
@@ -1413,10 +1421,10 @@ async function commandFreshness(options) {
   if (action === 'check') {
     if (options.background) return commandFreshnessBackground(options);
     if (options.head) throw new Error('--head is only used with --background');
-    result = unwrap(await checkFreshness(options.root, { dryRun: Boolean(options.dryRun) }));
+    result = unwrap(await checkFreshness(options.root, { dryRun: Boolean(options.dryRun), checkoutRoot: options.checkoutRoot }));
   } else if (action === 'recheck') {
     if (options.limit !== undefined && Number.isNaN(options.limit)) throw new Error('--limit requires an integer');
-    result = unwrap(await recheckFreshness(options.root, { dryRun: Boolean(options.dryRun), limit: options.limit, noAi: Boolean(options.noAi) }));
+    result = unwrap(await recheckFreshness(options.root, { dryRun: Boolean(options.dryRun), limit: options.limit, noAi: Boolean(options.noAi), checkoutRoot: options.checkoutRoot }));
   } else {
     result = unwrap(await freshnessStatus(options.root));
   }
@@ -1576,7 +1584,10 @@ async function commandAttempt(options) {
     if (!listed.ok) printDiagnosticsAndExit(listed.diagnostics);
     if (options.json) process.stdout.write(`${JSON.stringify({ ok: true, attempts: listed.attempts }, null, 2)}\n`);
     else if (listed.attempts.length === 0) process.stdout.write(`No attempts recorded${thread ? ` in thread ${thread}` : ''}.\n`);
-    else process.stdout.write(buildAttemptsCard(listed.attempts, { maxChars: Number.POSITIVE_INFINITY, header: false }));
+    else {
+      const branchOnlyBranches = await resolveBranchOnlyBranches(options.checkoutRoot ?? options.root, listed.attempts);
+      process.stdout.write(buildAttemptsCard(listed.attempts, { maxChars: Number.POSITIVE_INFINITY, header: false, branchOnlyBranches }));
+    }
     return;
   }
 
@@ -2180,7 +2191,9 @@ async function main() {
     positional: options.positional,
   });
   // Evidence commits are taken from where the user stands, not from the store's checkout.
-  if (!options.rootGiven) options.evidenceDir = options.root;
+  if (!options.rootGiven) options.evidenceDir = resolution.worktreeTop || options.root;
+  options.checkoutRoot = resolution.worktreeTop || options.evidenceDir || resolution.root;
+  options.shadowedWorktreeStore = resolution.trackedWorktreeStore || resolution.shadowedWorktreeStore || null;
   options.root = resolution.root;
   const rootError = rootRefusal(resolution, command, options.positional, options);
   if (rootError) {
