@@ -9,10 +9,12 @@ import { fromRepoRoot } from './helpers/paths.mjs';
 import {
   SUPPORTED_HARNESSES,
   renderHarnessDoctorText,
+  runAntigravityDoctor,
   runClaudeDoctor,
+  runCodexDoctor,
   runHarnessDoctor,
 } from '../lib/memory/harness-doctor.mjs';
-import { hookCommand } from '../lib/memory/hook-install.mjs';
+import { applyUserHooks, hookCommand } from '../lib/memory/hook-install.mjs';
 import { encodeClaudeProjectSlug, isOffLimitsSlug } from '../lib/memory/importers/claude-auto.mjs';
 
 process.env.MNEMA_DISCOVERY = 'off';
@@ -171,8 +173,8 @@ async function createHealthyFixture(base, { now = new Date('2026-12-13T12:00:00Z
   };
 }
 
-test('SUPPORTED_HARNESSES lists claude and runHarnessDoctor rejects unknown harness', async () => {
-  assert.deepEqual(SUPPORTED_HARNESSES, ['claude']);
+test('SUPPORTED_HARNESSES lists claude, codex, antigravity and runHarnessDoctor rejects unknown harness', async () => {
+  assert.deepEqual(SUPPORTED_HARNESSES, ['claude', 'codex', 'antigravity']);
   await assert.rejects(
     () => runHarnessDoctor({ harness: 'unknown-harness' }),
     /unsupported harness/i,
@@ -885,4 +887,511 @@ test('extractHookScriptTargets detects f="${VAR:-<path>}" hooks and AW_HOME/AW_U
   assert.ok(report.checks.hooks.broken_targets.some((t) => t.path === missingHook && t.reason === 'missing'));
   assert.equal(report.checks.global_files.ok, false);
   assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'non_aw_agent' && f.file === 'agents/custom-project.md'));
+});
+
+async function createCodexFixture(base, { now = new Date('2026-12-13T12:00:00Z'), storeDir = '.mnema', cliName = 'mnema', withRtk = false } = {}) {
+  const home = join(base, 'home');
+  const codexDir = join(home, '.codex');
+  const agentsDir = join(codexDir, 'agents');
+  const sharedAgentsDir = join(home, '.agents');
+  const projectRoot = join(base, 'repo');
+  const binScript = join(base, 'bin', 'mnema.mjs');
+  const rtkBinDir = join(base, 'rtk-bin');
+  const rtkBin = join(rtkBinDir, process.platform === 'win32' ? 'rtk.exe' : 'rtk');
+
+  await mkdir(agentsDir, { recursive: true });
+  await mkdir(join(sharedAgentsDir, 'skills'), { recursive: true });
+  await mkdir(join(sharedAgentsDir, 'references'), { recursive: true });
+  await mkdir(dirname(binScript), { recursive: true });
+  await writeFile(binScript, '#!/usr/bin/env node\n', 'utf8');
+
+  if (withRtk) {
+    await mkdir(rtkBinDir, { recursive: true });
+    await writeFile(rtkBin, '#!/bin/sh\nexit 0\n', 'utf8');
+    if (process.platform !== 'win32') await chmod(rtkBin, 0o755);
+  }
+
+  await createMemoryStore(projectRoot, {
+    storeDir,
+    upkeepLast: {
+      schema: 'mnema.upkeep-run.v1',
+      finished_at: new Date(now.getTime() - 2 * 3_600_000).toISOString(),
+      status: 'ok',
+    },
+    hookLog: `${new Date(now.getTime() - 3_600_000).toISOString()} session-start info ok\n`,
+  });
+
+  const settingsPath = join(codexDir, 'hooks.json');
+  await applyUserHooks({ action: 'install', target: 'codex', settingsPath, bin: binScript, env: process.env, home });
+  if (withRtk) {
+    const parsed = JSON.parse(await readFile(settingsPath, 'utf8'));
+    parsed.hooks.PreToolUse.push({
+      matcher: 'Bash',
+      hooks: [{ type: 'command', command: `"${rtkBin}" hook codex`, timeout: 5 }],
+    });
+    await writeFile(settingsPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+  }
+
+  await writeFile(join(codexDir, 'AGENTS.md'), '# Global Codex rules\nSee ~/.agents/global/AGENTS.md.\n', 'utf8');
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    await writeFile(join(agentsDir, `${role}.toml`), `name = "${role}"\nsandbox_mode = "read-only"\n`, 'utf8');
+  }
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    CODEX_HOME: codexDir,
+    MNEMA_DISCOVERY: 'off',
+    PATH: withRtk ? `${rtkBinDir}:${process.env.PATH ?? ''}` : '/usr/bin:/bin',
+    ...(storeDir === '.aw/memory' ? { MNEMA_STORE_DIR: '.aw/memory' } : {}),
+    ...(cliName !== 'mnema' ? { MNEMA_CLI_NAME: cliName } : {}),
+  };
+
+  const scheduleStatusFn = async () => ({
+    ok: true,
+    installed: true,
+    bin: binScript,
+    bin_exists: true,
+    schedulers: [{ scheduler: 'launchd', installed: true, loaded: true }],
+    projects: [{ root: projectRoot, registered_at: new Date(now.getTime() - 48 * 3_600_000).toISOString() }],
+  });
+
+  return { home, codexDir, settingsPath, projectRoot, binScript, rtkBin, env, now, scheduleStatusFn };
+}
+
+async function createAntigravityFixture(base, { now = new Date('2026-12-13T12:00:00Z'), storeDir = '.mnema', cliName = 'mnema', withRtk = false } = {}) {
+  const home = join(base, 'home');
+  const antigravityDir = join(home, '.gemini', 'config');
+  const agentsDir = join(antigravityDir, 'agents');
+  const rulesDir = join(antigravityDir, 'rules');
+  const sharedAgents = join(home, '.agents');
+  const sharedSkills = join(sharedAgents, 'skills');
+  const sharedRefs = join(sharedAgents, 'references');
+  const sharedRules = join(sharedAgents, 'antigravity-rules');
+  const projectRoot = join(base, 'repo');
+  const binScript = join(base, 'bin', 'mnema.mjs');
+  const rtkBinDir = join(base, 'rtk-bin');
+  const rtkBin = join(rtkBinDir, process.platform === 'win32' ? 'rtk.exe' : 'rtk');
+
+  await mkdir(agentsDir, { recursive: true });
+  await mkdir(rulesDir, { recursive: true });
+  await mkdir(sharedSkills, { recursive: true });
+  await mkdir(sharedRefs, { recursive: true });
+  await mkdir(sharedRules, { recursive: true });
+  await mkdir(dirname(binScript), { recursive: true });
+  await writeFile(binScript, '#!/usr/bin/env node\n', 'utf8');
+
+  if (withRtk) {
+    await mkdir(rtkBinDir, { recursive: true });
+    await writeFile(rtkBin, '#!/bin/sh\nexit 0\n', 'utf8');
+    if (process.platform !== 'win32') await chmod(rtkBin, 0o755);
+  }
+
+  await createMemoryStore(projectRoot, {
+    storeDir,
+    upkeepLast: {
+      schema: 'mnema.upkeep-run.v1',
+      finished_at: new Date(now.getTime() - 2 * 3_600_000).toISOString(),
+      status: 'ok',
+    },
+    hookLog: `${new Date(now.getTime() - 3_600_000).toISOString()} session-start info ok\n`,
+  });
+
+  const settingsPath = join(antigravityDir, 'hooks.json');
+  await applyUserHooks({ action: 'install', target: 'antigravity', settingsPath, bin: binScript, env: process.env, home });
+  if (withRtk) {
+    const parsed = JSON.parse(await readFile(settingsPath, 'utf8'));
+    parsed['aw-rtk'] = {
+      PreToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: `"${rtkBin}" hook antigravity`, timeout: 5 }] }],
+    };
+    await writeFile(settingsPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+  }
+
+  await writeFile(join(antigravityDir, 'AGENTS.md'), '# Global Gemini rules\nSee ~/.agents/references/guide.md.\n', 'utf8');
+  for (const name of ['advisor.md', 'implementer.md', 'runner.md', 'scout.md']) {
+    await writeFile(join(agentsDir, name), `# ${name}\n`, 'utf8');
+  }
+  await writeFile(join(sharedRules, 'aw-core.md'), '# AW rule\n', 'utf8');
+  await symlink(join(sharedRules, 'aw-core.md'), join(rulesDir, 'aw-core.md'));
+  await symlink(sharedRefs, join(antigravityDir, 'references'));
+  await writeFile(join(antigravityDir, 'skills.json'), `${JSON.stringify({ entries: [{ path: sharedSkills }] }, null, 2)}\n`, 'utf8');
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    GEMINI_CONFIG_DIR: antigravityDir,
+    MNEMA_DISCOVERY: 'off',
+    PATH: withRtk ? `${rtkBinDir}:${process.env.PATH ?? ''}` : '/usr/bin:/bin',
+    ...(storeDir === '.aw/memory' ? { MNEMA_STORE_DIR: '.aw/memory' } : {}),
+    ...(cliName !== 'mnema' ? { MNEMA_CLI_NAME: cliName } : {}),
+  };
+
+  const scheduleStatusFn = async () => ({
+    ok: true,
+    installed: true,
+    bin: binScript,
+    bin_exists: true,
+    schedulers: [{ scheduler: 'launchd', installed: true, loaded: true }],
+    projects: [{ root: projectRoot, registered_at: new Date(now.getTime() - 48 * 3_600_000).toISOString() }],
+  });
+
+  return { home, antigravityDir, settingsPath, projectRoot, binScript, rtkBin, env, now, scheduleStatusFn };
+}
+
+test('runCodexDoctor and runAntigravityDoctor pass on healthy standalone and aw-memory fixtures (with and without rtk)', async (t) => {
+  for (const cfg of [
+    { storeDir: '.mnema', cliName: 'mnema', withRtk: false },
+    { storeDir: '.aw/memory', cliName: 'aw-memory', withRtk: true },
+  ]) {
+    const base = await tempDir('mnema-doctor-codex-ok-');
+    t.after(() => rm(base, { recursive: true, force: true }));
+    const cx = await createCodexFixture(base, cfg);
+    const codexReport = await runHarnessDoctor({
+      harness: 'codex',
+      root: cx.projectRoot,
+      env: cx.env,
+      home: cx.home,
+      now: cx.now,
+      scheduleStatusFn: cx.scheduleStatusFn,
+    });
+    assert.equal(codexReport.harness, 'codex');
+    assert.equal(codexReport.healthy, true, JSON.stringify(codexReport.issues));
+    assert.deepEqual(Object.keys(codexReport.checks), ['hooks', 'rtk', 'scheduler', 'global_files', 'hook_errors']);
+    assert.equal(codexReport.summary.total, 5);
+    assert.equal(codexReport.summary.passed, 5);
+    assert.equal(codexReport.checks.rtk.rtk_available, cfg.withRtk);
+    const codexText = renderHarnessDoctorText(codexReport);
+    assert.match(codexText, /Harness doctor \(codex\): healthy \(5\/5 checks passed\)/);
+    assert.match(codexText, /\[pass\] rtk:/);
+
+    const base2 = await tempDir('mnema-doctor-agy-ok-');
+    t.after(() => rm(base2, { recursive: true, force: true }));
+    const agy = await createAntigravityFixture(base2, cfg);
+    const agyReport = await runHarnessDoctor({
+      harness: 'antigravity',
+      root: agy.projectRoot,
+      env: agy.env,
+      home: agy.home,
+      now: agy.now,
+      scheduleStatusFn: agy.scheduleStatusFn,
+    });
+    assert.equal(agyReport.harness, 'antigravity');
+    assert.equal(agyReport.healthy, true, JSON.stringify(agyReport.issues));
+    assert.deepEqual(Object.keys(agyReport.checks), ['hooks', 'rtk', 'scheduler', 'global_files', 'hook_errors']);
+    assert.equal(agyReport.summary.total, 5);
+    assert.equal(agyReport.summary.passed, 5);
+    assert.equal(agyReport.checks.rtk.rtk_available, cfg.withRtk);
+    const agyText = renderHarnessDoctorText(agyReport);
+    assert.match(agyText, /Harness doctor \(antigravity\): healthy \(5\/5 checks passed\)/);
+    assert.match(agyText, /\[pass\] rtk:/);
+  }
+});
+
+test('runCodexDoctor detects missing/broken hooks, missing RTK hook, Cellar Node path, broken/leaked global files, off-limits symlinks, and hook.log errors', async (t) => {
+  const base = await tempDir('mnema-doctor-codex-fail-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const cx = await createCodexFixture(base, { storeDir: '.aw/memory', cliName: 'aw-memory', withRtk: true });
+
+  // Break hooks: remove Stop, add broken script, and inject Cellar node path in PreToolUse
+  const settings = JSON.parse(await readFile(cx.settingsPath, 'utf8'));
+  delete settings.hooks.Stop;
+  // Remove RTK hook even though rtk is on PATH
+  settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter((g) => !JSON.stringify(g).includes('rtk'));
+  settings.hooks.PreToolUse.push({
+    hooks: [{ type: 'command', command: `'/opt/homebrew/Cellar/node/26.15.0/bin/node' '${join(base, 'missing-codex-hook.mjs')}'` }],
+  });
+  await writeFile(cx.settingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+
+  // Break global files: project path leak in advisor.toml, missing scout.toml, off-limits symlink in AGENTS.md, broken ~/.agents/skills symlink
+  await writeFile(join(cx.codexDir, 'agents', 'advisor.toml'), 'prompt = "Read /Users/devuser/Desktop/secret/file.md"\n', 'utf8');
+  await rm(join(cx.codexDir, 'agents', 'scout.toml'));
+  const offLimits = join(base, 'tor_vm', 'shared');
+  await mkdir(offLimits, { recursive: true });
+  await writeFile(join(offLimits, 'AGENTS.md'), '/Users/devuser/Desktop/OFFLIMITS_CODEX_SECRET\n', 'utf8');
+  await rm(join(cx.codexDir, 'AGENTS.md'));
+  await symlink(join(offLimits, 'AGENTS.md'), join(cx.codexDir, 'AGENTS.md'));
+  await rm(join(cx.home, '.agents', 'skills'), { recursive: true, force: true });
+  await symlink(join(base, 'missing-skills-target'), join(cx.home, '.agents', 'skills'));
+
+  // Add hook.log error
+  await writeFile(
+    join(cx.projectRoot, '.aw', 'memory', 'cache', 'hook.log'),
+    `${new Date(cx.now.getTime() - 1000).toISOString()} pre-tool-use error codex hook failed\n`,
+    'utf8',
+  );
+
+  const report = await runCodexDoctor({
+    root: cx.projectRoot,
+    env: cx.env,
+    home: cx.home,
+    now: cx.now,
+    scheduleStatusFn: cx.scheduleStatusFn,
+  });
+
+  assert.equal(report.healthy, false);
+  assert.equal(report.checks.hooks.ok, false);
+  assert.ok(report.checks.hooks.missing.includes('Stop'));
+  assert.ok(report.checks.hooks.broken_targets.some((item) => item.path.endsWith('missing-codex-hook.mjs')));
+  assert.ok(report.checks.hooks.cellar_node_paths.some((item) => item.path.includes('/Cellar/node/26.15.0/')));
+  assert.ok(report.checks.hooks.problems.some((msg) => /stableNodePath|installer|hooks install/i.test(msg)));
+
+  assert.equal(report.checks.rtk.ok, false);
+  assert.equal(report.checks.rtk.rtk_available, true);
+  assert.equal(report.checks.rtk.hook_configured, false);
+
+  assert.equal(report.checks.global_files.ok, false);
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'project_path_leak' && f.file === 'agents/advisor.toml'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'missing_global_file' && f.file === 'agents/scout.toml'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'symlink_off_limits' && f.file === 'AGENTS.md'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'broken_symlink' && f.file === '.agents/skills'));
+  assert.doesNotMatch(JSON.stringify(report), /OFFLIMITS_CODEX_SECRET/);
+
+  assert.equal(report.checks.hook_errors.ok, false);
+  assert.equal(report.checks.hook_errors.hook_log_errors.length, 1);
+  assert.match(report.checks.hook_errors.hook_log_errors[0].message, /codex hook failed/);
+});
+
+test('runAntigravityDoctor detects Cellar Node paths in sibling bundles, missing/broken RTK, and invalid agents/rules/references/skills.json', async (t) => {
+  const base = await tempDir('mnema-doctor-agy-fail-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const agy = await createAntigravityFixture(base, { storeDir: '.aw/memory', cliName: 'aw-memory', withRtk: false });
+
+  // Inject Cellar Node path in aw-skill-nudge and missing RTK hook target when rtk is NOT on PATH
+  const settings = JSON.parse(await readFile(agy.settingsPath, 'utf8'));
+  const skillScript = join(base, 'aw-skill-nudge.mjs');
+  await writeFile(skillScript, 'console.log("{}");\n', 'utf8');
+  settings['aw-skill-nudge'] = {
+    PostInvocation: [{ type: 'command', command: `'/opt/homebrew/Cellar/node/26.15.0/bin/node' '${skillScript}'`, timeout: 5 }],
+  };
+  settings['aw-rtk'] = {
+    PreToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: `"${join(base, 'missing-rtk')}" hook antigravity`, timeout: 5 }] }],
+  };
+  await writeFile(agy.settingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+
+  // Corrupt agents, rules, references, and skills.json
+  await writeFile(join(agy.antigravityDir, 'agents', 'custom.md'), '# Non-AW agent\n', 'utf8');
+  await rm(join(agy.antigravityDir, 'agents', 'runner.md'));
+  await writeFile(join(agy.antigravityDir, 'rules', 'custom-rule.md'), '# Non-AW rule\n', 'utf8');
+  await rm(join(agy.antigravityDir, 'references'));
+  await symlink(join(base, 'outside-refs'), join(agy.antigravityDir, 'references'));
+  await writeFile(join(agy.antigravityDir, 'skills.json'), JSON.stringify({
+    entries: [{ path: join(base, 'nonexistent-skills-dir') }],
+  }));
+
+  const report = await runAntigravityDoctor({
+    root: agy.projectRoot,
+    env: agy.env,
+    home: agy.home,
+    now: agy.now,
+    scheduleStatusFn: agy.scheduleStatusFn,
+  });
+
+  assert.equal(report.healthy, false);
+  assert.equal(report.checks.hooks.ok, false);
+  assert.ok(report.checks.hooks.cellar_node_paths.some((item) => item.event === 'aw-skill-nudge.PostInvocation' && item.path.includes('/Cellar/node/26.15.0/')));
+
+  assert.equal(report.checks.rtk.ok, false);
+  assert.equal(report.checks.rtk.rtk_available, false);
+  assert.ok(report.checks.rtk.broken_targets.some((item) => item.path.endsWith('missing-rtk')));
+
+  assert.equal(report.checks.global_files.ok, false);
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'non_aw_agent' && f.file === 'agents/custom.md'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'missing_global_file' && f.file === 'agents/runner.md'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'non_aw_rule' && f.file === 'rules/custom-rule.md'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'symlink_outside_agents' && f.file === 'references'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'broken_symlink' && f.file === 'references'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'missing_skills_entry' && f.file === 'skills.json'));
+});
+
+test('CLI: mnema doctor --harness codex and --harness antigravity (--json and text)', async (t) => {
+  const base = await tempDir('mnema-doctor-cli-multi-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const emptyCwd = join(base, 'no-store-cwd');
+  await mkdir(emptyCwd, { recursive: true });
+
+  const cx = await createCodexFixture(join(base, 'cx'));
+  const cxEnv = { ...cx.env, MNEMA_HOME: join(base, 'mnema-home-cx') };
+  const cxJson = await runCli(['doctor', '--harness', 'codex', '--json'], { cwd: emptyCwd, env: cxEnv });
+  assert.equal(cxJson.code, 0, cxJson.stderr);
+  const cxParsed = JSON.parse(cxJson.stdout);
+  assert.equal(cxParsed.harness, 'codex');
+  assert.equal(cxParsed.summary.total, 5);
+  assert.equal(cxParsed.checks.hooks.ok, true);
+  assert.equal(cxParsed.checks.global_files.ok, true);
+
+  const cxText = await runCli(['doctor', '--harness', 'codex'], { cwd: emptyCwd, env: cxEnv });
+  assert.equal(cxText.code, 0, cxText.stderr);
+  assert.match(cxText.stdout, /Harness doctor \(codex\)/);
+
+  const agy = await createAntigravityFixture(join(base, 'agy'));
+  const agyEnv = { ...agy.env, MNEMA_HOME: join(base, 'mnema-home-agy') };
+  const agyJson = await runCli(['doctor', '--harness', 'antigravity', '--json'], { cwd: emptyCwd, env: agyEnv });
+  assert.equal(agyJson.code, 0, agyJson.stderr);
+  const agyParsed = JSON.parse(agyJson.stdout);
+  assert.equal(agyParsed.harness, 'antigravity');
+  assert.equal(agyParsed.summary.total, 5);
+  assert.equal(agyParsed.checks.hooks.ok, true);
+  assert.equal(agyParsed.checks.global_files.ok, true);
+
+  const agyText = await runCli(['doctor', '--harness', 'antigravity'], { cwd: emptyCwd, env: agyEnv });
+  assert.equal(agyText.code, 0, agyText.stderr);
+  assert.match(agyText.stdout, /Harness doctor \(antigravity\)/);
+
+  const helpRes = await runCli(['doctor', '--help'], { cwd: emptyCwd, env: cxEnv });
+  assert.equal(helpRes.code, 0);
+  assert.match(helpRes.stdout, /--harness claude\|codex\|antigravity/);
+});
+
+test('runCodexDoctor and runAntigravityDoctor resolve default ~/.codex/hooks.json and ~/.gemini/config/hooks.json when CODEX_HOME and GEMINI_CONFIG_DIR are unset', async (t) => {
+  const base = await tempDir('mnema-doctor-defaults-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const emptyCwd = join(base, 'empty-cwd');
+  await mkdir(emptyCwd, { recursive: true });
+
+  const cx = await createCodexFixture(join(base, 'cx'));
+  const cxEnv = { ...cx.env };
+  delete cxEnv.CODEX_HOME;
+  const cxReport = await runCodexDoctor({
+    root: cx.projectRoot,
+    env: cxEnv,
+    now: cx.now,
+    scheduleStatusFn: cx.scheduleStatusFn,
+  });
+  assert.equal(cxReport.healthy, true, JSON.stringify(cxReport.issues));
+  assert.equal(cxReport.checks.hooks.path, join(cx.home, '.codex', 'hooks.json'));
+
+  const cxCli = await runCli(['doctor', '--harness', 'codex', '--json'], {
+    cwd: emptyCwd,
+    env: { ...cxEnv, MNEMA_HOME: join(base, 'mnema-home-cx') },
+  });
+  assert.equal(cxCli.code, 0, cxCli.stderr);
+  const cxCliJson = JSON.parse(cxCli.stdout);
+  assert.equal(cxCliJson.checks.hooks.ok, true);
+  assert.equal(cxCliJson.checks.hooks.path, join(cx.home, '.codex', 'hooks.json'));
+
+  const agy = await createAntigravityFixture(join(base, 'agy'));
+  const agyEnv = { ...agy.env };
+  delete agyEnv.GEMINI_CONFIG_DIR;
+  const agyReport = await runAntigravityDoctor({
+    root: agy.projectRoot,
+    env: agyEnv,
+    now: agy.now,
+    scheduleStatusFn: agy.scheduleStatusFn,
+  });
+  assert.equal(agyReport.healthy, true, JSON.stringify(agyReport.issues));
+  assert.equal(agyReport.checks.hooks.path, join(agy.home, '.gemini', 'config', 'hooks.json'));
+
+  const agyCli = await runCli(['doctor', '--harness', 'antigravity', '--json'], {
+    cwd: emptyCwd,
+    env: { ...agyEnv, MNEMA_HOME: join(base, 'mnema-home-agy') },
+  });
+  assert.equal(agyCli.code, 0, agyCli.stderr);
+  const agyCliJson = JSON.parse(agyCli.stdout);
+  assert.equal(agyCliJson.checks.hooks.ok, true);
+  assert.equal(agyCliJson.checks.hooks.path, join(agy.home, '.gemini', 'config', 'hooks.json'));
+});
+
+test('Codex and Antigravity doctors isolate MNEMA_HOME !== HOME, preserve custom --settings filename, support AW_MEMORY_CLI_NAME, and allow guarded Windows RTK hooks', async (t) => {
+  const base = await tempDir('mnema-doctor-isolation-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const emptyCwd = join(base, 'empty-cwd');
+  await mkdir(emptyCwd, { recursive: true });
+
+  // 1. MNEMA_HOME !== HOME isolation for Codex & Antigravity (including ~/.agents and ~/ skills.json expansion)
+  const altMnemaHome = join(base, 'alt-mnema-home');
+  await mkdir(altMnemaHome, { recursive: true });
+
+  const cx = await createCodexFixture(join(base, 'cx'));
+  const cxEnv = { ...cx.env, MNEMA_HOME: altMnemaHome };
+  delete cxEnv.CODEX_HOME;
+  let cxScheduleCtx = null;
+  let cxHookHome = 'UNSET';
+  const cxReport = await runCodexDoctor({
+    root: cx.projectRoot,
+    env: cxEnv,
+    now: cx.now,
+    hookStatusFn: async (r, opts) => {
+      cxHookHome = opts.home;
+      const { hookStatus } = await import('../lib/memory/hook-install.mjs');
+      return hookStatus(r, opts);
+    },
+    scheduleStatusFn: async (_r, opts) => {
+      cxScheduleCtx = opts.context;
+      return cx.scheduleStatusFn();
+    },
+  });
+  assert.equal(cxReport.healthy, true, JSON.stringify(cxReport.issues));
+  assert.equal(cxScheduleCtx.home, undefined);
+  assert.equal(cxScheduleCtx.env.MNEMA_HOME, altMnemaHome);
+  assert.equal(cxHookHome, undefined);
+  assert.equal(cxReport.checks.global_files.codex_dir, join(cx.home, '.codex'));
+
+  const agy = await createAntigravityFixture(join(base, 'agy'));
+  // Use ~/ in skills.json to verify ~ expands against HOME, not MNEMA_HOME
+  await writeFile(join(agy.antigravityDir, 'skills.json'), `${JSON.stringify({ entries: [{ path: '~/.agents/skills' }] })}\n`, 'utf8');
+  const agyEnv = { ...agy.env, MNEMA_HOME: altMnemaHome };
+  delete agyEnv.GEMINI_CONFIG_DIR;
+  let agyHookHome = 'UNSET';
+  const agyReport = await runAntigravityDoctor({
+    root: agy.projectRoot,
+    env: agyEnv,
+    now: agy.now,
+    hookStatusFn: async (r, opts) => {
+      agyHookHome = opts.home;
+      const { hookStatus } = await import('../lib/memory/hook-install.mjs');
+      return hookStatus(r, opts);
+    },
+    scheduleStatusFn: agy.scheduleStatusFn,
+  });
+  assert.equal(agyReport.healthy, true, JSON.stringify(agyReport.issues));
+  assert.equal(agyHookHome, undefined);
+  assert.equal(agyReport.checks.global_files.antigravity_dir, join(agy.home, '.gemini', 'config'));
+
+  // 2. Custom --settings /path/to/custom.json filename preservation + guarded Windows RTK hooks when rtk absent
+  const customCodexSettings = join(cx.codexDir, 'custom-codex.json');
+  await applyUserHooks({ action: 'install', target: 'codex', settingsPath: customCodexSettings, bin: cx.binScript, env: process.env, home: cx.home });
+  const customCxDoc = JSON.parse(await readFile(customCodexSettings, 'utf8'));
+  customCxDoc.hooks.PreToolUse.push({
+    matcher: 'Bash',
+    hooks: [{ type: 'command', command: 'if (Get-Command rtk -ErrorAction SilentlyContinue) { rtk hook codex }' }],
+  });
+  await writeFile(customCodexSettings, `${JSON.stringify(customCxDoc, null, 2)}\n`, 'utf8');
+
+  const customCxCli = await runCli(['doctor', '--harness', 'codex', '--settings', customCodexSettings, '--json'], {
+    cwd: emptyCwd,
+    env: { ...cxEnv, AW_MEMORY_CLI_NAME: 'aw-memory' },
+  });
+  assert.equal(customCxCli.code, 0, customCxCli.stderr);
+  const customCxParsed = JSON.parse(customCxCli.stdout);
+  assert.equal(customCxParsed.checks.hooks.ok, true, JSON.stringify(customCxParsed.issues));
+  assert.equal(customCxParsed.checks.hooks.path, customCodexSettings);
+  assert.equal(customCxParsed.checks.rtk.ok, true, JSON.stringify(customCxParsed.issues));
+
+  const customAgySettings = join(agy.antigravityDir, 'custom-agy.json');
+  await applyUserHooks({ action: 'install', target: 'antigravity', settingsPath: customAgySettings, bin: agy.binScript, env: process.env, home: agy.home });
+  const customAgyDoc = JSON.parse(await readFile(customAgySettings, 'utf8'));
+  customAgyDoc['aw-rtk'] = {
+    PreToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: 'where rtk >nul 2>nul && rtk.exe hook antigravity' }] }],
+  };
+  await writeFile(customAgySettings, `${JSON.stringify(customAgyDoc, null, 2)}\n`, 'utf8');
+
+  const customAgyCli = await runCli(['doctor', '--harness', 'antigravity', '--settings', customAgySettings, '--json'], {
+    cwd: emptyCwd,
+    env: { ...agyEnv, AW_MEMORY_CLI_NAME: 'aw-memory' },
+  });
+  assert.equal(customAgyCli.code, 0, customAgyCli.stderr);
+  const customAgyParsed = JSON.parse(customAgyCli.stdout);
+  assert.equal(customAgyParsed.checks.hooks.ok, true, JSON.stringify(customAgyParsed.issues));
+  assert.equal(customAgyParsed.checks.hooks.path, customAgySettings);
+  assert.equal(customAgyParsed.checks.rtk.ok, true, JSON.stringify(customAgyParsed.issues));
+
+  // 3. AW_MEMORY_CLI_NAME triggers aw-memory remediation when scheduler fails
+  const awNameReport = await runCodexDoctor({
+    root: cx.projectRoot,
+    env: { ...cx.env, AW_MEMORY_CLI_NAME: 'aw-memory' },
+    home: cx.home,
+    now: cx.now,
+    scheduleStatusFn: async () => ({ ok: true, installed: false, schedulers: [], projects: [] }),
+  });
+  assert.ok(awNameReport.issues.some((item) => item.message.includes('aw-memory schedule install')));
 });

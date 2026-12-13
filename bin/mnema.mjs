@@ -241,7 +241,7 @@ function usageBody() {
     '                  [--command <text>]... [--no-learning <reason>] [--commits <n>] [--strict] [--dry-run]',
     '                  [--created-by agent|human] [--root <dir>] [--json]',
     '                  exit 0 closed, 2 strict check failed, 1 error',
-    '  mnema doctor [--harness claude] [--root <dir>] [--json]',
+    '  mnema doctor [--harness claude|codex|antigravity] [--root <dir>] [--json]',
     '  mnema project docs [--root <dir>] [--include-candidates] [--check]',
     '  mnema project docs --sync-blocks <doc...> [--check] [--root <dir>] [--json]',
     '                 --check writes nothing; exit 0 current, 2 out of date, 1 error',

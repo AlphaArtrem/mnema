@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
-import { applyHooks, applyUserHooks } from '../lib/memory/hook-install.mjs';
+import { applyHooks, applyUserHooks, stableNodePath } from '../lib/memory/hook-install.mjs';
 import { writeAttempt } from '../lib/memory/attempts.mjs';
 import { triggerAutoReview } from '../lib/memory/auto-review.mjs';
-import { runHook, SESSION_START_DELTA_LINE } from '../lib/memory/hooks.mjs';
+import { PROMPT_CONTEXT_BUDGET, runHook, SESSION_START_DELTA_LINE } from '../lib/memory/hooks.mjs';
 import { loadValidatedCorpus } from '../lib/memory/operations.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { MEMORY_DATA_NOTICE } from '../lib/memory/projections.mjs';
@@ -78,7 +78,7 @@ test('Codex CLI-targeted user installation is byte-stable and touches only its o
   assert.equal(hooks.PreCompact[0].matcher, 'manual|auto');
   for (const group of Object.values(hooks)) {
     const mnemaEntry = group.at(-1).hooks[0];
-    assert.ok(mnemaEntry.command.includes(process.execPath));
+    assert.ok(mnemaEntry.command.includes(stableNodePath()));
     assert.doesNotMatch(mnemaEntry.command, /\$\{MNEMA_BIN|\$\{CLAUDE_PROJECT_DIR/);
     assert.match(mnemaEntry.commandWindows, /-LiteralPath/);
     assert.match(mnemaEntry.commandWindows, /--codex-user.*# MNEMA_CODEX_USER_HOOK$/);
@@ -649,4 +649,89 @@ test('Codex UserPromptSubmit context watchdog warns at 150K, prompts handoff at 
   assert.match(completeMsg, /handoff complete; \/clear is safe/);
   assert.ok(completeMsg.length <= 250, `complete length ${completeMsg.length}`);
   assert.deepEqual(await prompt(root), { exitCode: 0, stdout: '', stderr: '' });
+});
+
+test('stableNodePath and user hook entries prefer stable PATH symlink over Cellar path', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = await fixture(t);
+  const cellarBin = join(dir, 'Cellar', 'node', '26.15.0', 'bin');
+  const stableBin = join(dir, 'homebrew', 'bin');
+  await mkdir(cellarBin, { recursive: true });
+  await mkdir(stableBin, { recursive: true });
+  const cellarNode = join(cellarBin, 'node');
+  const stableNode = join(stableBin, 'node');
+  await symlink(process.execPath, cellarNode);
+  await symlink(cellarNode, stableNode);
+
+  const env = { PATH: `${stableBin}:${process.env.PATH ?? ''}` };
+  const resolved = stableNodePath({ env, platform: 'darwin', execPath: cellarNode });
+  assert.equal(resolved, stableNode);
+  assert.doesNotMatch(resolved, /Cellar/);
+
+  for (const target of ['codex', 'antigravity', 'cursor']) {
+    const settingsPath = join(dir, `${target}-hooks.json`);
+    await applyUserHooks({ action: 'install', target, settingsPath, bin: cli, env, platform: 'darwin' });
+    const raw = await readFile(settingsPath, 'utf8');
+    assert.ok(raw.includes(stableNode), `expected ${target} user hooks to use ${stableNode}`);
+    assert.doesNotMatch(raw, /\/Cellar\/node\//, `expected ${target} user hooks to avoid Cellar path`);
+  }
+});
+
+test('Codex unchanged resume <= 120 chars, UserPromptSubmit enforces <= 3000 budget, and non-git directive <= 450 chars', async (t) => {
+  const dir = await fixture(t);
+  const root = join(dir, 'memory');
+  await mkdir(root);
+  await initMemoryProject(root);
+  await writeStageOrHandoff(root, 'state', 'codex budget stage');
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({
+    ...defaultPolicy(),
+    context: { docs_access: 'warn', human_docs: ['docs/**'] },
+  }));
+  await mkdir(join(root, 'docs'));
+  await writeFile(join(root, 'docs', 'guide.md'), '# Guide\n');
+
+  const opts = { codexUser: true, env: cleanEnv(), cwd: root, spawnImpl: noopSpawn };
+  const startupCtx = hookContext(await runHook('session-start', JSON.stringify({
+    hook_event_name: 'SessionStart',
+    source: 'startup',
+    session_id: 'codex-resume-budget',
+    cwd: root,
+  }), opts), 'SessionStart');
+  assert.ok(startupCtx.length <= 4000, `startup context exceeded 4000: ${startupCtx.length}`);
+
+  const resumeCtx = hookContext(await runHook('session-start', JSON.stringify({
+    hook_event_name: 'SessionStart',
+    source: 'resume',
+    session_id: 'codex-resume-budget',
+    cwd: root,
+  }), opts), 'SessionStart');
+  assert.equal(resumeCtx, SESSION_START_DELTA_LINE);
+  assert.ok(resumeCtx.length <= 120, `resume delta exceeded 120: ${resumeCtx.length}`);
+
+  const rollout = join(dir, 'rollout-budget.jsonl');
+  await writeFile(rollout, `${JSON.stringify({
+    type: 'event_msg',
+    payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 160_000 }, model_context_window: 258_000 } },
+  })}\n`, 'utf8');
+  const promptCtx = hookContext(await runHook('user-prompt-submit', JSON.stringify({
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 'codex-resume-budget',
+    transcript_path: rollout,
+    cwd: root,
+    prompt: 'Please read docs/guide.md and check status',
+  }), opts), 'UserPromptSubmit');
+  assert.match(promptCtx, /160K/);
+  assert.match(promptCtx, /asked for the project docs/);
+  assert.ok(promptCtx.length <= PROMPT_CONTEXT_BUDGET, `prompt context exceeded ${PROMPT_CONTEXT_BUDGET}: ${promptCtx.length}`);
+
+  const nonGitDir = join(dir, 'non-git-folder');
+  await mkdir(nonGitDir);
+  const nonGitEnv = { ...cleanEnv(), MNEMA_AUTO_INIT_ALLOW_TMP: '1', MNEMA_HOME: join(dir, 'mnema-home') };
+  const nonGitCtx = hookContext(await runHook('session-start', JSON.stringify({
+    hook_event_name: 'SessionStart',
+    source: 'startup',
+    session_id: 'codex-nongit-1',
+    cwd: nonGitDir,
+  }), { codexUser: true, env: nonGitEnv, cwd: nonGitDir, spawnImpl: noopSpawn }), 'SessionStart');
+  assert.match(nonGitCtx, /not a git repo/);
+  assert.ok(nonGitCtx.length <= 450, `non-git directive exceeded 450: ${nonGitCtx.length}`);
 });
