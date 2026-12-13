@@ -1504,3 +1504,13 @@ test('ai status shows the auto choice with nothing skipped, and with every provi
   assert.deepEqual(exhausted.reviewer.skipped.map((item) => item.provider), ['claude-cli', 'codex-cli']);
   assert.match(exhausted.text, /auto → claude-cli \(every provider is unavailable: claude-cli until \S+ \(quota\), codex-cli until \S+ \(quota\)\)/);
 });
+
+test('ai status describes missing auto_review section as using defaults rather than disabled', async () => {
+  const root = await tempDir('ai-defaults');
+  const home = await tempDir('ai-defaults-home');
+  await initMemoryProject(root);
+  const status = await aiStatus(root, { context: machineContext({ home, env: { HOME: home, MNEMA_DISCOVERY: 'off' }, systemDirs: [] }) });
+  assert.equal(status.reviewer.configured, false);
+  assert.match(status.text, /Policy: auto_review\.ai\.provider auto \(using defaults; no auto_review section\)\./);
+  assert.doesNotMatch(status.text, /hooks do not trigger auto-review/);
+});

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { APP_IDS, detectEnvironment } from '../lib/memory/setup-detect.mjs';
+import { applyUserHooks } from '../lib/memory/hook-install.mjs';
 import { applyMcp } from '../lib/memory/mcp-install.mjs';
 
 async function sandbox(t) {
@@ -187,4 +188,26 @@ test('OLLAMA_HOST goes through the shared parser (wildcard host, missing port)',
   const { localModels } = await detectEnvironment({ root: s.root, env: { HOME: s.home, PATH: s.bin, OLLAMA_HOST: '0.0.0.0' }, platform: 'linux', home: s.home, fetchImpl, systemDirs: [], systemAppDirs: [] });
   assert.equal(localModels.ollama.base_url, 'http://127.0.0.1:11434');
   assert.ok(seen.includes('http://127.0.0.1:11434/api/tags'));
+});
+
+test('existing detects user-level hooks with and without root while keeping installed project-scoped', async (t) => {
+  const s = await sandbox(t);
+  const env = { HOME: s.home, PATH: s.bin };
+  await applyUserHooks({ target: 'claude', env, home: s.home });
+  await applyUserHooks({ target: 'codex', env, home: s.home });
+
+  const withRoot = await detectEnvironment(base(s, { env }));
+  const claudeWithRoot = withRoot.existing.hooks.targets.find((item) => item.target === 'claude');
+  const codexWithRoot = withRoot.existing.hooks.targets.find((item) => item.target === 'codex');
+  assert.equal(claudeWithRoot.installed, false);
+  assert.equal(claudeWithRoot.user_installed, true);
+  assert.equal(claudeWithRoot.scope, 'user');
+  assert.equal(codexWithRoot.installed, false);
+  assert.equal(codexWithRoot.user_installed, true);
+  assert.equal(codexWithRoot.scope, 'user');
+
+  const withoutRoot = await detectEnvironment({ home: s.home, env, platform: 'darwin', probeNetwork: false, systemDirs: [], systemAppDirs: [s.apps] });
+  assert.ok(withoutRoot.existing.hooks, 'hooks are probed even when root is omitted');
+  assert.equal(withoutRoot.existing.hooks.targets.find((item) => item.target === 'claude').user_installed, true);
+  assert.equal(withoutRoot.existing.hooks.targets.find((item) => item.target === 'claude').installed, false);
 });

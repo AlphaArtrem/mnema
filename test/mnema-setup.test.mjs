@@ -17,9 +17,11 @@ async function fixture(t) {
 }
 
 async function runCli(args, cwd, env = {}) {
+  const clean = { ...process.env, MNEMA_DISCOVERY: 'off' };
+  for (const key of ['MNEMA_USER_SETTINGS', 'CURSOR_HOOKS_PATH', 'GEMINI_CONFIG_DIR', 'MNEMA_HOME']) delete clean[key];
   return execFile(process.execPath, [cli, ...args], {
     cwd,
-    env: { ...process.env, MNEMA_DISCOVERY: 'off', ...env },
+    env: { ...clean, ...env },
   });
 }
 

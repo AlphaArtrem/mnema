@@ -211,7 +211,7 @@ test('removing one hook target keeps the shared shim until no hook target is lef
   const root = await fixture(t);
   await execFile('git', ['init', '-q'], { cwd: root });
   await initMemoryProject(root);
-  await applyHooks(root, { action: 'install', targets: ['claude', 'cursor'] });
+  await applyHooks(root, { action: 'install', targets: ['claude', 'cursor'], userSettings: join(root, 'none.json') });
   const afterCursor = await applyHooks(root, { action: 'uninstall', targets: ['cursor'] });
   assert.equal(afterCursor.shim, undefined, 'the shim stays while Claude hooks use it');
   await readFile(join(root, '.mnema', 'bin', 'mnema'), 'utf8');

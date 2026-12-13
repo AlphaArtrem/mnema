@@ -7,8 +7,10 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { APP_IDS } from '../lib/memory/setup-detect.mjs';
+import { applyActions, readCurrentState } from '../lib/memory/setup-apply.mjs';
+import { applyUserHooks } from '../lib/memory/hook-install.mjs';
 import {
-  appConnected, defaultChoices, normalizeSetupFlags, parseSetupFlag, planSetup, runSetup, wantsPrompts, wantsWizard,
+  appConnected, defaultChoices, normalizeSetupFlags, parseSetupFlag, planSetup, renderStatus, runSetup, wantsPrompts, wantsWizard,
 } from '../lib/memory/setup-wizard.mjs';
 import { fromRepoRoot } from './helpers/paths.mjs';
 
@@ -608,4 +610,60 @@ test('a re-run keeps an existing MCP entry where it is, and --mcp with --no-mcp 
   assert.ok((await readJson(join(sb.root, '.mcp.json'))).mcpServers.mnema);
   assert.throws(() => normalizeSetupFlags({ mcp: true, noMcp: true }, {}), /--mcp and --no-mcp/);
   assert.throws(() => normalizeSetupFlags({ mcpScope: 'both' }, {}), /--mcp-scope/);
+});
+
+test('user-level hooks report connected (user-level) in status and askApps without affecting project uninstall planning', async (t) => {
+  const sb = await sandbox(t);
+  await applyUserHooks({ target: 'claude', env: sb.env, home: sb.home });
+  await applyUserHooks({ target: 'cursor', env: sb.env, home: sb.home });
+
+  const statusRun = await run(sb, { raw: { status: true } });
+  assert.equal(statusRun.result.apps['claude-code'].connected, true);
+  assert.equal(statusRun.result.apps.cursor.connected, true);
+  assert.equal(statusRun.result.current.hooks.claude, false);
+  assert.equal(statusRun.result.current.userHooks.claude, true);
+  assert.match(statusRun.text, /Claude Code: connected \(user-level\)/);
+  assert.match(statusRun.text, /Cursor: connected \(user-level\)/);
+
+  // If project MCP is present alongside user-level hooks, status shows plain "connected".
+  const withProjectMcp = emptyCurrent({
+    hooks: { claude: false },
+    userHooks: { claude: true },
+    mcp: { 'claude-code': { project: true, user: false } },
+  });
+  assert.equal(appConnected('claude-code', withProjectMcp), true);
+  const statusLines = renderStatus({ detected: fakeDetected(['claude-code']), current: withProjectMcp, root: sb.root }).join('\n');
+  assert.match(statusLines, /claude-code: connected \(/);
+  assert.doesNotMatch(statusLines, /claude-code: connected \(user-level\)/);
+
+  // User-file MCP clients (Antigravity) + user-level hooks still report connected (user-level).
+  const agyUserOnly = emptyCurrent({
+    hooks: { antigravity: false },
+    userHooks: { antigravity: true },
+    mcp: { antigravity: { project: true, user: true } },
+  });
+  assert.equal(appConnected('antigravity', agyUserOnly), true);
+  const agyStatusLines = renderStatus({ detected: fakeDetected(['antigravity']), current: agyUserOnly, root: sb.root }).join('\n');
+  assert.match(agyStatusLines, /antigravity: connected \(user-level\) \(/);
+
+  // Interactive askApps shows connected (user-level), and unchecking does not plan hook removal.
+  const wizardRun = await run(sb, {}, { answers: ['none', 'n', 'n', '', '', 'n'] });
+  assert.match(wizardRun.text, /Claude Code - .*connected \(user-level\)/);
+  assert.match(wizardRun.text, /Cursor - .*connected \(user-level\)/);
+  const removals = planSetup({
+    detected: fakeDetected(['claude-code']),
+    current: emptyCurrent({ hooks: { claude: false }, userHooks: { claude: true } }),
+    choices: { ...FIRST_RUN, apps: [], git: false },
+    allowRemove: true,
+    root: sb.root,
+  });
+  assert.equal(removals.some((action) => action.kind === 'hooks' && action.op === 'remove'), false);
+
+  // readCurrentState keeps hooks project-scoped and populates userHooks.
+  const detected = fakeDetected(['claude-code'], {
+    hooks: { targets: [{ target: 'claude', installed: false, user_installed: true, scope: 'user' }] },
+  });
+  const current = await readCurrentState(sb.root, detected, { env: sb.env, home: sb.home, platform: 'linux', scheduleContext: SCHEDULE_CONTEXT });
+  assert.equal(current.hooks.claude, false);
+  assert.equal(current.userHooks.claude, true);
 });
