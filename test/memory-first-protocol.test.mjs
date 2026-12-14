@@ -598,6 +598,8 @@ test('boot context leads with current state, the operator boundary, traps, hando
 
 test('boot silences coverage nags when doc_import.upkeep is false or retired_from_loop is true, and reports when enabled', async () => {
   const root = await docsProject();
+  const { markSsotCompactDone } = await import('../lib/memory/ssot-migration.mjs');
+  await markSsotCompactDone(root);
   // Default doc_import.upkeep is false: changed/incomplete nags are silenced.
   await writeFile(join(root, 'docs', 'traps.md'), `${DOCS['docs/traps.md']}- Another trap.\n`, 'utf8');
   await writeFile(join(root, '.mnema', 'inbox.jsonl'), toJsonl([record('mem_import_doc_pending0001', { status: 'candidate', tags: ['doc-fact'], review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null } })]), 'utf8');

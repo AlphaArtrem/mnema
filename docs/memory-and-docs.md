@@ -124,6 +124,8 @@ A passage is replaced whole: a later sentence in it that restates where context 
 
 `apply` refuses to touch anything if a file changed after the proposal was made; run `propose` again and review the new diff. Backups go to `.mnema/proposals/backups/`. The scaffold writes the same proposal for existing instruction files and never applies it by itself.
 
+On the next visit to an existing project (`SessionStart`, `mnema_boot`, `mnema_status`, or `upkeep --all`), Mnema also runs a one-time idempotent self-healing pass (stamped in `.mnema/cache/ssot-migration.json`): it sets `doc_sync_mode: "explicit-only"`, turns off legacy `doc_import.upkeep`, upgrades `context.docs_access` to `"block"` (preserving `"off"`), merges detected `product_docs`, freezes `doc-coverage.json` (`retired_from_loop: true`), backs up and patches legacy instruction passages into `.mnema/cache/instructions-pre-ssot-<ts>/`, refreshes stale managed `post-commit` hooks and pins, and runs `compact --apply --purge-doc-facts` in the background when the ledger or projections need cleanup. Direct writes (`record`, `close-session`) and `dedupStatement: true` inbox appends also deduplicate exact normalized statements (`type` + `scope` + normalized `statement`).
+
 ## Docs Access In The Hooks
 
 `context.docs_access` in `.mnema/policy.yaml` sets what happens when an agent reads or edits an internal human doc the user did not ask for:

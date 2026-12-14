@@ -508,3 +508,470 @@ test('readMemoryCorpus waits for a journal to clear and then reads once', async 
   assert.deepEqual(corpus.diagnostics, []);
   assert.deepEqual(corpus.records.map((item) => item.id), ['mem_test_0001']);
 });
+
+// ---------------------------------------------------------------------------
+// 7. Phase 3 Slice 1: cold-archive index, compact --apply, exact-statement dedup, doc_sync_mode
+
+test('cold archive index caches byte offsets, rebuilds on size mismatch, and findArchived seeks directly', async () => {
+  const { readColdArchiveIndex, coldArchiveIndexPath, COLD_ARCHIVE_INDEX_SCHEMA } = await import('../lib/memory/archive-index.mjs');
+  const { readColdArchiveRecords } = await import('../lib/memory/store.mjs');
+  const root = await project();
+  const paths = memoryPaths(root);
+
+  const rec1 = record({ id: 'mem_arch_utf8_1', statement: 'First archived → multi-byte UTF-8 — entry ✓.' });
+  const rec2 = record({ id: 'mem_arch_utf8_2', type: 'trap', scope: 'file', subject: 'utf8 seek', statement: 'Second archived entry 🚀 after multi-byte bytes.' });
+  await writeFile(paths.archive, jsonl([rec1, rec2]), 'utf8');
+
+  const ids = await readArchivedIds(root);
+  assert.deepEqual([...ids].sort(), ['mem_arch_utf8_1', 'mem_arch_utf8_2']);
+
+  const idx = await readColdArchiveIndex(root);
+  assert.equal(idx.schema, COLD_ARCHIVE_INDEX_SCHEMA);
+  assert.equal(idx.count, 2);
+  assert.equal(idx.archive_size, (await stat(paths.archive)).size);
+  assert.equal(idx.entries.mem_arch_utf8_1.offset, 0);
+  assert.ok(idx.entries.mem_arch_utf8_2.offset > 0);
+  assert.equal(idx.entries.mem_arch_utf8_2.type, 'trap');
+  assert.equal(idx.entries.mem_arch_utf8_2.scope, 'file');
+  assert.equal(idx.entries.mem_arch_utf8_2.subject, 'utf8 seek');
+
+  // Verify findArchived returns exact records using the byte index.
+  assert.deepEqual(await findArchived(root, 'mem_arch_utf8_1'), rec1);
+  assert.deepEqual(await findArchived(root, 'mem_arch_utf8_2'), rec2);
+  assert.equal(await findArchived(root, 'mem_missing_999'), null);
+  assert.deepEqual(await readColdArchiveRecords(root), [rec1, rec2]);
+
+  // Append a 3rd record -> archive_size mismatches -> readArchivedIds rebuilds cache.
+  const rec3 = record({ id: 'mem_arch_utf8_3', statement: 'Third appended archived record.' });
+  await writeFile(paths.archive, jsonl([rec1, rec2, rec3]), 'utf8');
+  const idsAfter = await readArchivedIds(root);
+  assert.deepEqual([...idsAfter].sort(), ['mem_arch_utf8_1', 'mem_arch_utf8_2', 'mem_arch_utf8_3']);
+  const idxAfter = JSON.parse(await readFile(coldArchiveIndexPath(root), 'utf8'));
+  assert.equal(idxAfter.count, 3);
+  assert.deepEqual(await findArchived(root, 'mem_arch_utf8_3'), rec3);
+});
+
+test('compact --apply --purge-doc-facts compacts a 10,000-record ledger with lineage, index, projections, and historical search', async () => {
+  const { compactApply, needsSsotCompaction } = await import('../lib/memory/retention.mjs');
+  const { validateMemoryRecord, validateMemoryRecords } = await import('../lib/memory/validate.mjs');
+  const { sqliteAvailable } = await import('../lib/memory/indexer.mjs');
+
+  const oldIso = '2026-01-05T00:00:00Z';
+  const recentIso = '2026-05-25T00:00:00Z';
+  const records = [];
+  const freshness = [];
+
+  // 1. 6,000 pure importer doc_facts (unreferenced -> purged)
+  for (let i = 0; i < 6000; i += 1) {
+    const id = `mem_import_doc_${String(i).padStart(5, '0')}`;
+    records.push(record({
+      id,
+      type: 'decision',
+      subject: `doc fact ${i}`,
+      statement: `Imported doc fact number ${i} about legacy layout.`,
+      created_by: 'importer',
+      tags: ['doc-fact'],
+    }));
+  }
+
+  // 2. 10 importer doc_facts referenced by surviving agent/human records or inbox candidates (must stay hot)
+  for (let i = 0; i < 10; i += 1) {
+    records.push(record({
+      id: `mem_import_doc_ref_${i}`,
+      subject: `referenced doc fact ${i}`,
+      statement: `Referenced doc fact ${i} stays hot.`,
+      created_by: 'importer',
+      tags: ['doc-fact'],
+    }));
+  }
+
+  // 3. 2,000 old superseded records:
+  //    - 1,900 standalone old superseded records
+  //    - 100 old superseded records superseded by surviving current agent records (migrates to archived_supersedes)
+  for (let i = 0; i < 1900; i += 1) {
+    records.push(record({
+      id: `mem_old_sup_${String(i).padStart(4, '0')}`,
+      status: 'superseded',
+      valid_until: oldIso,
+      superseded_by: [],
+    }));
+    freshness.push(buildFreshnessEvent({
+      recordId: `mem_old_sup_${String(i).padStart(4, '0')}`,
+      event: 'baseline',
+      at: oldIso,
+      head: null,
+      reason: 'b',
+      evidence: [],
+    }));
+  }
+  for (let i = 0; i < 100; i += 1) {
+    const oldId = `mem_chain_old_${i}`;
+    const curId = `mem_chain_cur_${i}`;
+    records.push(record({
+      id: oldId,
+      subject: `chain subject ${i}`,
+      statement: `Old superseded chain statement ${i} alpha-needle.`,
+      status: 'superseded',
+      valid_until: oldIso,
+      superseded_by: [curId],
+    }));
+    records.push(record({
+      id: curId,
+      subject: `chain subject ${i}`,
+      statement: `Current replacement chain statement ${i}.`,
+      valid_from: recentIso,
+      supersedes: [oldId],
+    }));
+  }
+
+  // 4. 1,000 rejected records (including one matching search needle to prove rejected stays excluded)
+  for (let i = 0; i < 1000; i += 1) {
+    records.push(rejected(`mem_rej_${String(i).padStart(4, '0')}`, i === 0 ? recentIso : oldIso));
+  }
+  records[records.length - 1000].statement = 'Rejected alpha-needle statement must never show in historical search.';
+
+  // 5. 500 old retired records & 300 old expired records
+  for (let i = 0; i < 500; i += 1) {
+    records.push(record({
+      id: `mem_old_ret_${String(i).padStart(4, '0')}`,
+      type: 'script',
+      scope: 'command',
+      subject: `retired script ${i}`,
+      statement: `Old retired script ${i}.`,
+      status: 'retired',
+      valid_until: oldIso,
+    }));
+  }
+  for (let i = 0; i < 300; i += 1) {
+    records.push(record({
+      id: `mem_old_exp_${String(i).padStart(4, '0')}`,
+      subject: `expired fact ${i}`,
+      statement: `Old expired statement ${i} alpha-needle.`,
+      status: 'accepted',
+      valid_until: oldIso,
+    }));
+  }
+
+  // 6. Surviving hot agent/human records referencing doc_facts + link consistency case
+  //    (a recent superseded record <30d whose superseded_by points to a pure doc_fact keeps that doc_fact hot)
+  records.push(record({
+    id: 'mem_keep_doc_link',
+    subject: 'link consistency',
+    statement: 'Surviving agent record referencing doc_fact.',
+    created_by: 'agent',
+    review: {
+      state: 'reviewed',
+      reviewed_by: 'auto',
+      reviewed_at: recentIso,
+      auto_review: {
+        decision: 'accept',
+        tier: 'low',
+        reason: 'ok',
+        stages: [],
+        model: null,
+        ai: null,
+        input_hash: FP(1),
+        merged_into: 'mem_import_doc_ref_0',
+      },
+    },
+  }));
+  records.push(record({
+    id: 'mem_recent_sup',
+    subject: 'recent sup',
+    statement: 'Recently superseded (<30d), superseded_by points to doc_fact ref 1.',
+    status: 'superseded',
+    valid_until: recentIso,
+    superseded_by: ['mem_import_doc_ref_1'],
+  }));
+  records.push(record({
+    id: 'mem_import_doc_ref_1_dup',
+    subject: 'recent sup',
+    statement: 'Wait, update mem_import_doc_ref_1 supersedes.',
+    status: 'rejected',
+    review: { state: 'rejected', reviewed_by: 'agent', reviewed_at: oldIso },
+  }));
+  // Make mem_import_doc_ref_1 supersede mem_recent_sup cleanly
+  const ref1 = records.find((r) => r.id === 'mem_import_doc_ref_1');
+  ref1.supersedes = ['mem_recent_sup'];
+
+  // Remaining current records up to ~10,000 total
+  for (let i = 0; i < 87; i += 1) {
+    records.push(record({
+      id: `mem_hot_keep_${String(i).padStart(3, '0')}`,
+      subject: `hot subject ${i}`,
+      statement: `Current hot accepted statement ${i}.`,
+      valid_from: recentIso,
+    }));
+  }
+
+  // Also add an inbox candidate referencing mem_import_doc_ref_2
+  const root = await project(records, freshness);
+  const paths = memoryPaths(root);
+  await writeFile(paths.inbox, jsonl([
+    record({
+      id: 'mem_inbox_cand_1',
+      status: 'candidate',
+      review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null },
+      supersedes: ['mem_import_doc_ref_2'],
+    }),
+  ]));
+  // And an orphan freshness event
+  await writeFile(paths.freshness, jsonl([
+    ...freshness,
+    buildFreshnessEvent({ recordId: 'mem_orphan_gone', event: 'baseline', at: oldIso, head: null, reason: 'b', evidence: [] }),
+    buildFreshnessEvent({ recordId: 'mem_hot_keep_000', event: 'baseline', at: recentIso, head: null, reason: 'b', evidence: [] }),
+  ]));
+
+  assert.deepEqual(await needsSsotCompaction(root, { now: NOW }), { needed: true });
+
+  const res = await cli(['compact', '--apply', '--purge-doc-facts', '--root', root, '--as-of', NOW.toISOString().replace(/\.\d{3}Z$/, 'Z'), '--json']);
+  assert.equal(res.code, 0, res.stderr);
+  const payload = JSON.parse(res.stdout);
+  assert.equal(payload.applied, true);
+  assert.ok(payload.archived_count > 9700, `expected >9700 archived, got ${payload.archived_count}`);
+  assert.ok(payload.hot_count < 300, `expected <300 hot, got ${payload.hot_count}`);
+
+  // Validate hot ledger succeeds
+  const val = await cli(['validate', '--root', root]);
+  assert.equal(val.code, 0, val.stdout + val.stderr);
+
+  // Verify surviving chain head migrated oldId to archived_supersedes
+  const hotRecords = (await rawLines(paths.events)).map((line) => JSON.parse(line));
+  const hotById = new Map(hotRecords.map((r) => [r.id, r]));
+  assert.equal(hotById.has('mem_chain_old_0'), false);
+  assert.deepEqual(hotById.get('mem_chain_cur_0').supersedes, []);
+  assert.deepEqual(hotById.get('mem_chain_cur_0').archived_supersedes, ['mem_chain_old_0']);
+  assert.equal(hotById.has('mem_import_doc_ref_0'), true, 'agent-referenced doc_fact stays hot');
+  assert.equal(hotById.has('mem_import_doc_ref_1'), true, 'superseded_by target doc_fact stays hot');
+  assert.equal(hotById.has('mem_import_doc_ref_2'), true, 'inbox-referenced doc_fact stays hot');
+  assert.equal(hotById.has('mem_import_doc_00000'), false, 'unreferenced doc_fact purged');
+  assert.equal(hotById.has('mem_old_ret_0000'), false, 'old retired record archived');
+  assert.equal(hotById.has('mem_old_exp_0000'), false, 'old expired record archived');
+
+  // validateMemoryRecord & validateMemoryRecords checks for archived_supersedes
+  assert.deepEqual(validateMemoryRecord({ ...hotById.get('mem_chain_cur_0'), archived_supersedes: ['mem_chain_cur_0'] }).map((d) => d.code), []);
+  const selfLinkErrors = validateMemoryRecords([{ ...hotById.get('mem_chain_cur_0'), archived_supersedes: ['mem_chain_cur_0'] }], { archivedIds: new Set() });
+  assert.ok(selfLinkErrors.some((d) => d.code === 'ledger.supersession_self'));
+  const missingArchErrors = validateMemoryRecords([{ ...hotById.get('mem_chain_cur_0'), archived_supersedes: ['mem_not_in_archive'] }], { archivedIds: new Set(['mem_chain_old_0']) });
+  assert.ok(missingArchErrors.some((d) => d.code === 'ledger.supersession_missing'));
+
+  // Freshness orphaned rows dropped
+  const freshKept = (await rawLines(paths.freshness)).map((line) => JSON.parse(line));
+  assert.deepEqual(freshKept.map((e) => e.record_id), ['mem_hot_keep_000']);
+
+  // Show archived record works
+  const shown = await cli(['show', 'mem_chain_old_0', '--root', root]);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.equal(JSON.parse(shown.stdout).id, 'mem_chain_old_0');
+
+  // search --historical returns non-rejected cold-archived records, never rejected ones
+  const searchRes = await cli(['search', 'alpha-needle', '--historical', '--limit', '20', '--root', root, '--json', '--no-index']);
+  assert.equal(searchRes.code, 0, searchRes.stderr);
+  const foundIds = new Set(JSON.parse(searchRes.stdout).map((r) => r.id));
+  assert.ok(foundIds.has('mem_chain_old_0') || foundIds.has('mem_old_exp_0000'), 'cold-archived non-rejected record searchable via --historical');
+  assert.equal(foundIds.has('mem_rej_0000'), false, 'rejected record stays excluded from search --historical');
+
+  // SQLite index rebuilt with hot corpus
+  if (await sqliteAvailable()) {
+    const { stdout: countOut } = await execFile('sqlite3', [paths.index, 'SELECT count(*) FROM records;']);
+    assert.equal(Number(countOut.trim()), hotRecords.length + 1); // +1 inbox candidate
+  }
+
+  // Bounded projections regenerated and under 64 KiB
+  for (const name of ['current-state.md', 'retired-superseded.md', 'traps.md', 'session-checklist.md']) {
+    const text = await readFile(join(paths.projections, name), 'utf8');
+    assert.ok(Buffer.byteLength(text, 'utf8') <= 64 * 1024, `${name} exceeds 64 KiB`);
+  }
+  const compactedMd = await readFile(join(paths.projections, 'compacted-history.md'), 'utf8');
+  assert.match(compactedMd, /Archived inactive records were moved to events\.archive\.jsonl/);
+
+  // needsSsotCompaction is now false
+  assert.deepEqual(await needsSsotCompaction(root, { now: NOW }), { needed: false });
+
+  // compact --apply --background runs silently (empty stdout)
+  const bg = await cli(['compact', '--apply', '--background', '--root', root, '--as-of', NOW.toISOString().replace(/\.\d{3}Z$/, 'Z')]);
+  assert.equal(bg.code, 0, bg.stderr);
+  assert.equal(bg.stdout, '');
+
+  // Second compactApply dryRun does not write
+  const dry = await compactApply(root, { purgeDocFacts: true, dryRun: true, now: NOW });
+  assert.equal(dry.ok, true);
+  assert.equal(dry.archived_count, 0);
+});
+
+test('exact-statement deduplication across record, commitDirectAccepted, appendInboxRecords, and appendMemoryRecords', async () => {
+  const { normalizeStatement, statementSignature } = await import('../lib/memory/store.mjs');
+  const { recordMemoryCandidate } = await import('../lib/memory/operations.mjs');
+
+  assert.equal(normalizeStatement('  Use   WAL\nmode  '), 'use wal mode');
+  const sigA = statementSignature({ type: 'decision', scope: 'project', statement: '  Use WAL mode. ' });
+  const sigB = statementSignature({ type: 'decision', scope: 'project', statement: 'use   wal\tmode.' });
+  const sigC = statementSignature({ type: 'trap', scope: 'project', statement: 'use wal mode.' });
+  assert.equal(sigA, sigB);
+  assert.notEqual(sigA, sigC);
+
+  const root = await project();
+  await writeFile(join(root, 'notes.md'), 'WAL mode is required.\n', 'utf8');
+
+  // Record accepted entry
+  const first = await recordMemoryCandidate(root, {
+    type: 'decision',
+    scope: 'project',
+    subject: 'sqlite journal',
+    statement: 'WAL mode is required.',
+    evidence: [{ kind: 'file', ref: 'notes.md:1', quote: 'WAL mode is required.' }],
+  }, { now: NOW });
+  assert.equal(first.ok, true);
+
+  // Duplicate statement (different subject/whitespace/case, no supersedes) -> record.duplicate
+  const dup = await recordMemoryCandidate(root, {
+    type: 'decision',
+    scope: 'project',
+    subject: 'different subject',
+    statement: '  wal   mode is required. ',
+    evidence: [{ kind: 'file', ref: 'notes.md:1', quote: 'WAL mode is required.' }],
+  }, { now: NOW });
+  assert.equal(dup.ok, false);
+  assert.equal(dup.diagnostics[0].code, 'record.duplicate');
+
+  // With explicit supersedes targeting the active record -> allowed!
+  const explicitSup = await recordMemoryCandidate(root, {
+    type: 'decision',
+    scope: 'project',
+    subject: 'sqlite journal v2',
+    statement: 'wal mode is required.',
+    evidence: [{ kind: 'file', ref: 'notes.md:1', quote: 'WAL mode is required.' }],
+    supersedes: [first.record.id],
+  }, { now: NOW });
+  assert.equal(explicitSup.ok, true);
+
+  // appendInboxRecords with skipExisting: true and dedupStatement: false preserves distinct-id / re-stamped candidates
+  const restampRes = await appendInboxRecords(root, [
+    record({
+      id: 'mem_in_restamp_1',
+      subject: 's1',
+      statement: 'WAL mode is required.',
+      status: 'candidate',
+      trusted: { doc: 'docs/a.md', heading: 'State', stamp: '2026-05-01', verified_at: '2026-05-01' },
+      review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null },
+    }),
+  ], { skipExisting: true });
+  assert.equal(restampRes.appended, 1);
+
+  // Direct verified write ignores unreviewed inbox candidates for statement dedup
+  await writeFile(join(root, 'notes2.md'), 'Unreviewed inbox only statement.\n', 'utf8');
+  const inboxOnly = await recordMemoryCandidate(root, {
+    type: 'decision',
+    scope: 'project',
+    subject: 'inbox only',
+    statement: 'Unreviewed inbox only statement.',
+    evidence: [{ kind: 'file', ref: 'notes2.md:1', quote: 'Unreviewed inbox only statement.' }],
+    candidate: true,
+  }, { now: NOW });
+  assert.equal(inboxOnly.ok, true);
+  // Duplicate candidate returns record.duplicate
+  const dupCandidate = await recordMemoryCandidate(root, {
+    type: 'decision',
+    scope: 'project',
+    subject: 'inbox only dup',
+    statement: '  unreviewed   inbox only statement. ',
+    evidence: [{ kind: 'file', ref: 'notes2.md:1', quote: 'Unreviewed inbox only statement.' }],
+    candidate: true,
+  }, { now: NOW });
+  assert.equal(dupCandidate.ok, false);
+  assert.equal(dupCandidate.diagnostics[0].code, 'record.duplicate');
+  // Direct verified write succeeds despite matching unreviewed inbox candidate
+  const directPastInbox = await recordMemoryCandidate(root, {
+    type: 'decision',
+    scope: 'project',
+    subject: 'inbox only direct',
+    statement: 'Unreviewed inbox only statement.',
+    evidence: [{ kind: 'file', ref: 'notes2.md:1', quote: 'Unreviewed inbox only statement.' }],
+  }, { now: NOW });
+  assert.equal(directPastInbox.ok, true);
+
+  // appendInboxRecords with skipExisting: true + dedupStatement: true skips active match + intra-batch duplicate
+  const inboxRes = await appendInboxRecords(root, [
+    record({ id: 'mem_in_dup_active', subject: 's1', statement: '  WAL MODE IS REQUIRED. ', status: 'candidate', review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null } }),
+    record({ id: 'mem_in_new_1', subject: 's2', statement: 'Brand new statement.', status: 'candidate', review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null } }),
+    record({ id: 'mem_in_new_2', subject: 's3', statement: 'brand   new statement.', status: 'candidate', review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null } }),
+  ], { skipExisting: true, dedupStatement: true });
+  assert.equal(inboxRes.appended, 1);
+  assert.equal(inboxRes.skipped, 2);
+
+  // appendMemoryRecords default allows duplicate statements; dedupStatement: true deduplicates
+  const memDefault = await appendMemoryRecords(root, [
+    record({ id: 'mem_raw_dup_1', subject: 's4', statement: 'WAL mode is required.' }),
+  ]);
+  assert.equal(memDefault.appended, 1);
+  const memDedup = await appendMemoryRecords(root, [
+    record({ id: 'mem_raw_dup_2', subject: 's5', statement: '  wal mode is required. ' }),
+    record({ id: 'mem_raw_uniq_1', subject: 's6', statement: 'Unique direct ledger entry.' }),
+  ], { dedupStatement: true });
+  assert.equal(memDedup.appended, 1);
+  assert.equal(memDedup.skipped, 1);
+});
+
+test('policy validates and preserves optional doc_sync_mode', async () => {
+  const { DOC_SYNC_MODES, normalizePolicy, validatePolicy } = await import('../lib/memory/policy.mjs');
+  assert.deepEqual(DOC_SYNC_MODES, ['explicit-only', 'auto']);
+  assert.deepEqual(validatePolicy({ version: 1, doc_sync_mode: 'explicit-only' }), []);
+  assert.deepEqual(validatePolicy({ version: 1, doc_sync_mode: 'auto' }), []);
+  const bad = validatePolicy({ version: 1, doc_sync_mode: 'always' });
+  assert.equal(bad[0].code, 'policy.enum');
+  assert.equal(normalizePolicy({ version: 1, doc_sync_mode: 'explicit-only' }).doc_sync_mode, 'explicit-only');
+  assert.equal(Object.hasOwn(normalizePolicy({ version: 1 }), 'doc_sync_mode'), false);
+});
+
+test('stage, handoff, and review continue cleanly after compaction with archived_supersedes, and ledger-merge unions it', async () => {
+  const { compactApply } = await import('../lib/memory/retention.mjs');
+  const { runReviewAction } = await import('../lib/memory/operations.mjs');
+  const { mergeJsonlThreeWay } = await import('../lib/memory/ledger-merge.mjs');
+
+  const root = await project();
+  await writeStageOrHandoff(root, 'state', 'stage one', { now: new Date('2026-01-01T00:00:00Z') });
+  await writeStageOrHandoff(root, 'state', 'stage two', { now: new Date('2026-02-01T00:00:00Z') });
+  const compacted = await compactApply(root, { supersededAfterDays: 30, now: NOW });
+  assert.equal(compacted.ok, true);
+  assert.equal(compacted.archived_count, 1);
+  assert.equal(compacted.migrated_count, 1);
+
+  // Subsequent stage, handoff, and review accept on a ledger containing archived_supersedes all pass!
+  const s3 = await writeStageOrHandoff(root, 'state', 'stage three', { now: NOW });
+  assert.equal(s3.ok, true, JSON.stringify(s3.diagnostics));
+  const h1 = await writeStageOrHandoff(root, 'handoff', 'handoff one', { now: NOW });
+  assert.equal(h1.ok, true, JSON.stringify(h1.diagnostics));
+
+  const cand = record({ id: 'mem_rev_after_comp', status: 'candidate', review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null } });
+  await appendInboxRecords(root, [cand]);
+  const accepted = await runReviewAction(root, { action: 'accept', id: cand.id, reviewer: 'human', now: NOW });
+  assert.equal(accepted.ok, true, JSON.stringify(accepted.diagnostics));
+  assert.equal((await cli(['validate', '--root', root])).code, 0);
+
+  // ledger-merge unions archived_supersedes
+  const baseRec = record({ id: 'mem_merge_1', archived_supersedes: ['mem_arch_0'] });
+  const oursRec = record({ id: 'mem_merge_1', statement: 'ours statement', archived_supersedes: ['mem_arch_0', 'mem_arch_1'] });
+  const theirsRec = record({ id: 'mem_merge_1', statement: 'theirs statement', archived_supersedes: ['mem_arch_0', 'mem_arch_2'] });
+  const merged = mergeJsonlThreeWay(jsonl([baseRec]), jsonl([oursRec]), jsonl([theirsRec]));
+  const mergedRec = JSON.parse(merged.text.trim());
+  assert.deepEqual([...mergedRec.archived_supersedes].sort(), ['mem_arch_0', 'mem_arch_1', 'mem_arch_2']);
+});
+
+test('archiveInactive and compactApply refuse symlinked events.archive.jsonl', async (t) => {
+  const { compactApply } = await import('../lib/memory/retention.mjs');
+  const outside = await mkdtemp(join(tmpdir(), 'mnema-arch-out-'));
+  t.after(async () => { await rm(outside, { recursive: true, force: true }).catch(() => {}); });
+  await writeFile(join(outside, 'target.jsonl'), '', 'utf8');
+
+  const root = await project([rejected('mem_rej_sym_1', '2026-01-05T00:00:00Z'), record({ id: 'mem_keep_sym' })]);
+  const paths = memoryPaths(root);
+  await symlink(join(outside, 'target.jsonl'), paths.archive);
+
+  const archRes = await archiveInactive(root, { olderThanDays: 30, now: NOW });
+  assert.equal(archRes.ok, false);
+  assert.equal(archRes.diagnostics[0].code, 'store.unsafe_archive');
+
+  const compRes = await compactApply(root, { now: NOW });
+  assert.equal(compRes.ok, false);
+  assert.equal(compRes.diagnostics[0].code, 'store.unsafe_archive');
+});
