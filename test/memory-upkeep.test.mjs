@@ -26,6 +26,8 @@ import {
   GLOBAL_UNIT,
   GLOBAL_WINDOWS_TASK,
   installSchedule,
+  pruneScheduleProjects,
+  renderUpkeepScript,
   runScheduledUpkeepAll,
   scheduleId,
   scheduleStatus,
@@ -1046,4 +1048,306 @@ test('session-start boot adds the review note when the last upkeep left escalati
   // After a real upkeep run the note reflects its digest.
   await upkeepJson(root);
   assert.match(await context(), /1 need you \(review-digest\.md\)/);
+});
+
+test('renderUpkeepScript omits AW_HOME/MNEMA_HOME when equal to context.home & HOME and emits when AW_HOME !== HOME', async (t) => {
+  const user = await fakeUser();
+  t.after(() => rm(join(user.home, '..'), { recursive: true, force: true }));
+  const root = await fixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const equalEnv = { ...user.env, HOME: user.home, AW_HOME: user.home, MNEMA_HOME: user.home };
+  const equalCtx = { ...user.context('darwin'), env: equalEnv, home: user.home };
+  const equalScript = renderUpkeepScript(equalCtx);
+  assert.doesNotMatch(equalScript, /AW_HOME=/);
+  assert.doesNotMatch(equalScript, /MNEMA_HOME=/);
+
+  await installSchedule(root, { context: equalCtx });
+  // Plain scheduleStatus without AW_HOME / MNEMA_HOME still matches upkeep.sh
+  const plainStatus = await scheduleStatus(null, { context: { ...user.context('darwin'), env: { ...cleanEnv({ HOME: user.home }) }, home: user.home } });
+  assert.equal(plainStatus.script.current, true);
+
+  const otherHome = join(user.home, '..', 'isolated-aw');
+  await mkdir(otherHome, { recursive: true });
+  const diffScript = renderUpkeepScript({ ...user.context('darwin'), env: { ...cleanEnv({ HOME: user.home, AW_HOME: otherHome }) }, home: otherHome });
+  assert.match(diffScript, new RegExp(`AW_HOME='${otherHome.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'`));
+  assert.match(diffScript, /export AW_HOME/);
+});
+
+test('scheduleStatus --global and non-project status read upkeep.log and registered project upkeep-last.json', async (t) => {
+  const user = await fakeUser();
+  t.after(() => rm(join(user.home, '..'), { recursive: true, force: true }));
+  const projA = await fixture();
+  const projB = await fixture();
+  t.after(async () => {
+    await rm(projA, { recursive: true, force: true });
+    await rm(projB, { recursive: true, force: true });
+  });
+  const regCtx = machineContext({ env: user.env, home: user.home });
+  await registerProject(projA, regCtx);
+  await registerProject(projB, regCtx);
+  await writeRunRecord(projA, { finishedAt: '2026-12-14T03:15:05Z', needsReview: 2 });
+  await writeRunRecord(projB, { finishedAt: '2026-12-14T03:15:12Z', needsReview: 3 });
+
+  const schedDir = join(user.home, '.mnema', 'schedule');
+  await mkdir(schedDir, { recursive: true });
+  await writeFile(join(schedDir, 'upkeep.log'), [
+    '2026-12-14T03:15:00Z upkeep start (/opt/homebrew/bin/node)',
+    '2026-12-14T03:15:12Z upkeep exit 0',
+    '',
+  ].join('\n'), 'utf8');
+
+  const status = await scheduleStatus(null, { context: user.context('darwin') });
+  assert.equal(status.last_run.status, 'ok');
+  assert.equal(status.last_run.finished_at, '2026-12-14T03:15:12Z');
+  assert.equal(status.last_run.duration_ms, 12000);
+  assert.equal(status.last_run.needs_review, 5);
+  assert.deepEqual(status.last_run.errors, []);
+  assert.equal(status.last_run.projects_recorded, 2);
+
+  // CLI --global and non-project root both surface global last_run
+  const emptyCwd = await mkdtemp(join(tmpdir(), 'mnema-sched-empty-'));
+  t.after(() => rm(emptyCwd, { recursive: true, force: true }));
+  const cliGlobal = await runCli(['schedule', 'status', '--global', '--json'], { env: user.env });
+  assert.equal(cliGlobal.code, 0, cliGlobal.stderr);
+  assert.equal(JSON.parse(cliGlobal.stdout).last_run.duration_ms, 12000);
+
+  const cliOutside = await runCli(['schedule', 'status', '--root', emptyCwd, '--json'], { env: user.env });
+  assert.equal(cliOutside.code, 0, cliOutside.stderr);
+  assert.equal(JSON.parse(cliOutside.stdout).last_run.needs_review, 5);
+
+  // Non-zero exit code is reported as error
+  await writeFile(join(schedDir, 'upkeep.log'), [
+    '2026-12-14T04:00:00Z upkeep start (/opt/homebrew/bin/node)',
+    '2026-12-14T04:00:03Z upkeep exit 2',
+    '',
+  ].join('\n'), 'utf8');
+  const errStatus = await scheduleStatus(null, { context: user.context('darwin') });
+  assert.equal(errStatus.last_run.status, 'error');
+  assert.equal(errStatus.last_run.duration_ms, 3000);
+  assert.match(errStatus.last_run.errors[0], /exited with status 2/);
+});
+
+test('registerProject excludes temp paths from non-temp home and schedule prune removes deleted, broken worktree, and temp entries', async (t) => {
+  const realHomeLike = join(fromRepoRoot(), '.tmp-test-home-' + process.pid + '-' + Date.now());
+  await mkdir(realHomeLike, { recursive: true });
+  t.after(() => rm(realHomeLike, { recursive: true, force: true }));
+
+  const tmpProj = await mkdtemp(join(tmpdir(), 'mnema-tmp-proj-'));
+  const goneProj = await mkdtemp(join(tmpdir(), 'mnema-gone-proj-'));
+  const brokenWt = await mkdtemp(join(tmpdir(), 'mnema-broken-wt-'));
+  await writeFile(join(brokenWt, '.git'), 'gitdir: /nonexistent/git/worktrees/dead\n', 'utf8');
+  t.after(async () => {
+    await rm(tmpProj, { recursive: true, force: true });
+    await rm(goneProj, { recursive: true, force: true });
+    await rm(brokenWt, { recursive: true, force: true });
+  });
+
+  const env = cleanEnv({ HOME: realHomeLike, MNEMA_HOME: realHomeLike });
+  const ctx = machineContext({ env, home: realHomeLike });
+
+  // registerProject skips tmpdir when home is outside temp
+  const skippedTmp = await registerProject(tmpProj, ctx);
+  assert.equal(skippedTmp.ok, true);
+  assert.equal(skippedTmp.changed, false);
+  assert.match(skippedTmp.skipped, /temporary directory excluded/);
+
+  // /tmp path is also skipped when home is inside /var/folders (unless ALLOW_TMP=1)
+  if (tmpdir() !== '/tmp') {
+    const varFoldersHome = await mkdtemp(join(tmpdir(), 'mnema-vf-home-'));
+    t.after(() => rm(varFoldersHome, { recursive: true, force: true }));
+    const dotTmpDir = await mkdtemp(join('/tmp', 'mnema-slash-tmp-'));
+    t.after(() => rm(dotTmpDir, { recursive: true, force: true }));
+    const vfCtx = machineContext({ env: cleanEnv({ HOME: varFoldersHome, MNEMA_HOME: varFoldersHome }), home: varFoldersHome });
+    const skipSlashTmp = await registerProject(dotTmpDir, vfCtx);
+    assert.equal(skipSlashTmp.changed, false);
+    assert.match(skipSlashTmp.skipped, /temporary directory excluded/);
+  }
+
+  // ALLOW_TMP=1 or allowTemp: true permits registration
+  const allowEnv = cleanEnv({ HOME: realHomeLike, MNEMA_HOME: realHomeLike, MNEMA_AUTO_INIT_ALLOW_TMP: '1' });
+  const allowed = await registerProject(tmpProj, machineContext({ env: allowEnv, home: realHomeLike }));
+  assert.equal(allowed.changed, true);
+
+  // Seed registry with broken worktree, deleted dir, and temp entry, then prune via CLI & helper
+  await rm(goneProj, { recursive: true, force: true });
+  await mkdir(join(realHomeLike, '.mnema'), { recursive: true });
+  await writeFile(projectsRegistryPath(ctx), JSON.stringify({
+    version: 1,
+    projects: [
+      { root: tmpProj, registered_at: T0, last_seen_at: T0 },
+      { root: goneProj, registered_at: T0, last_seen_at: T0 },
+      { root: brokenWt, registered_at: T0, last_seen_at: T0 },
+    ],
+  }), 'utf8');
+
+  const cliPrune = await runCli(['schedule', 'prune', '--json'], { env });
+  assert.equal(cliPrune.code, 0, cliPrune.stderr);
+  const parsed = JSON.parse(cliPrune.stdout);
+  assert.equal(parsed.action, 'prune');
+  assert.equal(parsed.changed, true);
+  assert.equal(parsed.projects.length, 0);
+  assert.equal(parsed.pruned.length, 3);
+
+  const secondPrune = await pruneScheduleProjects({ env, home: realHomeLike });
+  assert.equal(secondPrune.changed, false);
+  assert.equal(secondPrune.pruned.length, 0);
+});
+
+test('installSchedule under aw-memory cleans up cross-brand mnema legacy plists, scripts, and systemd units', async (t) => {
+  // darwin: com.mnema.upkeep.<id>.plist + ~/.mnema/schedule/<id>.sh
+  const userDarwin = await fakeUser();
+  t.after(() => rm(join(userDarwin.home, '..'), { recursive: true, force: true }));
+  const root = await fixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const legacyId = 'a1b2c3d4e5f6';
+  const legacyPlistDir = join(userDarwin.home, 'Library', 'LaunchAgents');
+  const legacyPlist = join(legacyPlistDir, `com.mnema.upkeep.${legacyId}.plist`);
+  const legacySchedDir = join(userDarwin.home, '.mnema', 'schedule');
+  const legacyScript = join(legacySchedDir, `${legacyId}.sh`);
+  await mkdir(legacyPlistDir, { recursive: true });
+  await mkdir(legacySchedDir, { recursive: true });
+  await writeFile(legacyPlist, '<plist></plist>', 'utf8');
+  await writeFile(legacyScript, `#!/bin/sh\ncd '${root}'\nmnema upkeep\n`, 'utf8');
+
+  const awEnvDarwin = { ...userDarwin.env, MNEMA_CLI_NAME: 'aw-memory' };
+  const darwinRes = await installSchedule(root, {
+    context: { ...userDarwin.context('darwin'), env: awEnvDarwin },
+  });
+  assert.equal(darwinRes.ok, true);
+  assert.ok(darwinRes.changes.some((c) => c.path === legacyPlist && c.result === 'removed'), 'removed com.mnema.upkeep.<id>.plist');
+  assert.ok(darwinRes.changes.some((c) => c.path === legacyScript && c.result === 'removed'), 'removed .mnema/schedule/<id>.sh');
+  await assert.rejects(() => stat(legacyPlist));
+  await assert.rejects(() => stat(legacyScript));
+  const regAfter = await readProjectsRegistry(machineContext({ env: awEnvDarwin, home: userDarwin.home }));
+  assert.ok(regAfter.projects.some((p) => p.root === root), 'registered root from legacy .mnema script before removing');
+
+  // linux: mnema-upkeep-<id>.{timer,service}
+  const userLinux = await fakeUser({ systemd: true });
+  t.after(() => rm(join(userLinux.home, '..'), { recursive: true, force: true }));
+  const legacyUnitDir = join(userLinux.home, '.config', 'systemd', 'user');
+  const legacyTimer = join(legacyUnitDir, `mnema-upkeep-${legacyId}.timer`);
+  const legacyService = join(legacyUnitDir, `mnema-upkeep-${legacyId}.service`);
+  await mkdir(legacyUnitDir, { recursive: true });
+  await writeFile(legacyTimer, '[Timer]\n', 'utf8');
+  await writeFile(legacyService, '[Service]\n', 'utf8');
+
+  const awEnvLinux = { ...userLinux.env, MNEMA_CLI_NAME: 'aw-memory' };
+  const linuxRes = await installSchedule(null, {
+    context: { ...userLinux.context('linux'), env: awEnvLinux },
+  });
+  assert.equal(linuxRes.ok, true);
+  assert.ok(linuxRes.changes.some((c) => c.path === legacyTimer && c.result === 'removed'), 'removed mnema-upkeep-<id>.timer');
+  assert.ok(linuxRes.changes.some((c) => c.path === legacyService && c.result === 'removed'), 'removed mnema-upkeep-<id>.service');
+  await assert.rejects(() => stat(legacyTimer));
+  await assert.rejects(() => stat(legacyService));
+  const callsLog = (await userLinux.calls()).join('\n');
+  assert.match(callsLog, /systemctl --user disable --now mnema-upkeep-a1b2c3d4e5f6\.timer/);
+});
+
+test('detectProjectStore finds .mnema repo even when MNEMA_STORE_DIR=.aw/memory', async (t) => {
+  const user = await fakeUser();
+  t.after(() => rm(join(user.home, '..'), { recursive: true, force: true }));
+  const root = await fixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeRunRecord(root, { finishedAt: '2026-12-14T02:00:00Z', needsReview: 4 });
+
+  const awEnv = { ...user.env, MNEMA_CLI_NAME: 'aw-memory', MNEMA_STORE_DIR: '.aw/memory' };
+  const ctx = machineContext({ env: awEnv, home: user.home });
+  await registerProject(root, ctx, { allowTemp: true });
+
+  // scheduleStatus(null) still reads .mnema/upkeep-last.json
+  const status = await scheduleStatus(null, { context: { ...user.context('darwin'), env: awEnv } });
+  assert.ok(status.last_run);
+  assert.equal(status.last_run.projects_recorded, 1);
+  assert.equal(status.last_run.needs_review, 4);
+
+  // runScheduledUpkeepAll repairs and runs .mnema repo even with MNEMA_STORE_DIR=.aw/memory
+  let ranStoreDir = null;
+  let repairedStoreDir = null;
+  const upkeepAll = await runScheduledUpkeepAll({
+    context: { ...user.context('darwin'), env: awEnv },
+    repair: async (_r, opts) => { repairedStoreDir = opts.storeDir; },
+    runProject: async (_r, opts) => {
+      ranStoreDir = opts.env.MNEMA_STORE_DIR;
+      return { ok: true, skipped: false, steps: [], summary: { errors: [], needs_review: 1 } };
+    },
+  });
+  assert.equal(upkeepAll.total, 1);
+  assert.equal(upkeepAll.ran, 1);
+  assert.equal(repairedStoreDir, '.mnema');
+  assert.equal(ranStoreDir, '.mnema');
+});
+
+test('parseUpkeepLog returns running when a newer start follows an older exit and parses Windows cmd logs', async (t) => {
+  const user = await fakeUser();
+  t.after(() => rm(join(user.home, '..'), { recursive: true, force: true }));
+  const schedDir = join(user.home, '.mnema', 'schedule');
+  await mkdir(schedDir, { recursive: true });
+
+  // Newer active/crashed run must not be masked by an earlier exit 0
+  await writeFile(join(schedDir, 'upkeep.log'), [
+    '2026-12-14T03:15:00Z upkeep start (/opt/homebrew/bin/node)',
+    '2026-12-14T03:15:05Z upkeep exit 0',
+    '2026-12-14T04:00:00Z upkeep start (/opt/homebrew/bin/node)',
+    '',
+  ].join('\n'), 'utf8');
+  const runningStatus = await scheduleStatus(null, { context: user.context('darwin') });
+  assert.equal(runningStatus.last_run.status, 'running');
+  assert.equal(runningStatus.last_run.finished_at, '2026-12-14T04:00:00Z');
+  assert.equal(runningStatus.last_run.duration_ms, 0);
+
+  // Windows cmd.exe log format without ISO timestamps (CRLF)
+  await writeFile(join(schedDir, 'upkeep.log'), [
+    'upkeep start (C:\\Program Files\\nodejs\\node.exe)',
+    'upkeep exit 0',
+    '',
+  ].join('\r\n'), 'utf8');
+  const winStatus = await scheduleStatus(null, { context: user.context('win32') });
+  assert.equal(winStatus.last_run.status, 'ok');
+  assert.equal(winStatus.last_run.finished_at, 'unknown');
+  assert.equal(winStatus.last_run.duration_ms, 0);
+});
+
+test('readProjectsRegistry keeps ALLOW_TMP=1 entries while excluding non-ALLOW_TMP temp entries, and schedule prune --dry-run preserves disk state', async (t) => {
+  const realHomeLike = join(fromRepoRoot(), '.tmp-test-allowtmp-' + process.pid + '-' + Date.now());
+  await mkdir(realHomeLike, { recursive: true });
+  t.after(() => rm(realHomeLike, { recursive: true, force: true }));
+
+  const tmpProj = await mkdtemp(join(tmpdir(), 'mnema-keep-tmp-'));
+  const goneProj = await mkdtemp(join(tmpdir(), 'mnema-prune-gone-'));
+  t.after(async () => {
+    await rm(tmpProj, { recursive: true, force: true });
+    await rm(goneProj, { recursive: true, force: true });
+  });
+  await rm(goneProj, { recursive: true, force: true });
+
+  await mkdir(join(realHomeLike, '.mnema'), { recursive: true });
+  const baseEnv = cleanEnv({ HOME: realHomeLike, MNEMA_HOME: realHomeLike });
+  const allowEnv = cleanEnv({ HOME: realHomeLike, MNEMA_HOME: realHomeLike, AW_MEMORY_AUTO_INIT_ALLOW_TMP: '1' });
+
+  await writeFile(projectsRegistryPath(machineContext({ env: baseEnv, home: realHomeLike })), JSON.stringify({
+    version: 1,
+    projects: [
+      { root: tmpProj, registered_at: T0, last_seen_at: T0 },
+      { root: goneProj, registered_at: T0, last_seen_at: T0 },
+    ],
+  }), 'utf8');
+
+  // With ALLOW_TMP=1, tmpProj is preserved while goneProj is excluded
+  const loadedAllow = await readProjectsRegistry(machineContext({ env: allowEnv, home: realHomeLike }));
+  assert.deepEqual(loadedAllow.projects.map((p) => p.root), [tmpProj]);
+
+  // Dry-run CLI prune reports planned removal of both without modifying projects.json
+  const regPath = projectsRegistryPath(machineContext({ env: baseEnv, home: realHomeLike }));
+  const beforeDisk = await readFile(regPath, 'utf8');
+  const dryCli = await runCli(['schedule', 'prune', '--dry-run', '--json'], { env: baseEnv });
+  assert.equal(dryCli.code, 0, dryCli.stderr);
+  const dryParsed = JSON.parse(dryCli.stdout);
+  assert.equal(dryParsed.dry_run, true);
+  assert.equal(dryParsed.changed, false);
+  assert.equal(dryParsed.would_change, true);
+  assert.equal(dryParsed.pruned.length, 2);
+  assert.equal(await readFile(regPath, 'utf8'), beforeDisk, 'schedule prune --dry-run did not modify projects.json');
 });

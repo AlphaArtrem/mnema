@@ -23,10 +23,13 @@ import { evaluateGuard } from '../lib/memory/guard.mjs';
 import { writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { renderSearchMatchesCompact } from '../lib/memory/projections.mjs';
 import {
+  applyHooks,
   CHAINED_SUFFIX,
   DEFAULT_MEMORY_BIN,
   hookCommand,
   hookCommandBin,
+  hookStatus,
+  renderGitHook,
 } from '../lib/memory/hook-install.mjs';
 
 // Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
@@ -1454,4 +1457,90 @@ test('sessionCaptureHook logs missing transcript ENOENT at level info', async ()
   const res = await sessionCaptureHook(root, { transcript_path: join(root, 'missing.jsonl') }, 'stop');
   assert.equal(res.log, 'capture skipped: transcript not found');
   assert.equal(res.level, 'info');
+});
+
+test('renderGitHook uses gitDirLookup + resolveChain and runs in main repo and linked worktree even when baked fallback is gone', async (t) => {
+  const base = await mkdtemp(join(tmpdir(), 'mnema-portable-githook-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const repo = join(base, 'repo');
+  const wt = join(base, 'repo-wt');
+  const fakeBinDir = join(base, 'fake-bin');
+  await mkdir(repo, { recursive: true });
+  await mkdir(fakeBinDir, { recursive: true });
+
+  await git(repo, ['init', '-q']);
+  await git(repo, ['config', 'user.email', 'test@example.com']);
+  await git(repo, ['config', 'user.name', 'Test']);
+  assert.equal((await runCli(['init', '--root', repo])).code, 0);
+  await writeFile(join(repo, '.mnema', 'policy.yaml'), '{}\n', 'utf8');
+  await writeFile(join(repo, 'README.md'), '# Repo\n', 'utf8');
+  await git(repo, ['add', '.']);
+  await git(repo, ['commit', '-q', '-m', 'Initial commit']);
+  await git(repo, ['worktree', 'add', '-q', wt, '-b', 'wt-branch']);
+
+  const script = renderGitHook('post-commit', '/nonexistent/deleted-worktree/bin/mnema.mjs');
+  assert.match(script, /rev-parse --path-format=absolute --git-common-dir/);
+  assert.match(script, /command -v mnema/);
+  assert.match(script, /"\$HOME\/\.agents\/bin\/mnema"/);
+  assert.match(script, /elif b="\/nonexistent\/deleted-worktree\/bin\/mnema\.mjs"/);
+
+  // Install a hook with a nonexistent baked path; put a `mnema` wrapper on PATH and clear the pin so PATH resolution is exercised.
+  const hooksDir = join(repo, '.git', 'hooks');
+  await mkdir(hooksDir, { recursive: true });
+  await writeFile(join(hooksDir, 'post-commit'), script, { mode: 0o755 });
+  await rm(join(repo, '.git', 'mnema-bin'), { force: true });
+  await writeFile(join(fakeBinDir, 'mnema'), `#!/bin/sh\nexec "${process.execPath}" "${cliPath}" "$@"\n`, { mode: 0o755 });
+
+  // Commit in main repo via PATH
+  await writeFile(join(repo, 'main.js'), 'export const a = 1;\n', 'utf8');
+  await git(repo, ['add', 'main.js']);
+  await execFile('git', ['commit', '-q', '-m', 'Main repo portable hook commit'], {
+    cwd: repo,
+    env: cleanEnv({ PATH: `${fakeBinDir}:${process.env.PATH}` }),
+  });
+
+  // Commit in linked worktree via MNEMA_BIN (with fake PATH empty of mnema)
+  await writeFile(join(wt, 'wt.js'), 'export const b = 2;\n', 'utf8');
+  await execFile('git', ['add', 'wt.js'], { cwd: wt });
+  await execFile('git', ['commit', '-q', '-m', 'Worktree portable hook commit'], {
+    cwd: wt,
+    env: cleanEnv({ MNEMA_BIN: cliPath }),
+  });
+
+  const inbox = await readInbox(repo);
+  assert.ok(inbox.some((item) => /Main repo portable hook commit/.test(item.statement)), 'main repo post-commit ran via PATH');
+  assert.ok(inbox.some((item) => /Worktree portable hook commit/.test(item.statement)), 'worktree post-commit ran via MNEMA_BIN');
+});
+
+test('applyHooks under aw-memory replaces an existing # mnema managed hook in place without creating .aw-chained', async (t) => {
+  const repo = await project();
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  await git(repo, ['init', '-q']);
+
+  // Install standalone mnema git hook first
+  const first = await applyHooks(repo, { action: 'install', targets: ['git'] });
+  assert.equal(first.ok, true);
+  const postCommitPath = join(repo, '.git', 'hooks', 'post-commit');
+  const mnemaHook = await readFile(postCommitPath, 'utf8');
+  assert.match(mnemaHook, /# mnema managed hook/);
+
+  // Reinstall under aw-memory: should update in place, no .aw-chained or .mnema-chained
+  const awEnv = cleanEnv({ MNEMA_CLI_NAME: 'aw-memory' });
+  const replaced = await applyHooks(repo, { action: 'install', targets: ['git'], env: awEnv });
+  assert.equal(replaced.ok, true);
+  assert.equal(replaced.changes.find((c) => c.target === 'git').result, 'updated');
+  const awHook = await readFile(postCommitPath, 'utf8');
+  assert.match(awHook, /# aw-memory managed hook/);
+  await assert.rejects(() => readFile(join(repo, '.git', 'hooks', 'post-commit.aw-chained'), 'utf8'));
+  await assert.rejects(() => readFile(join(repo, '.git', 'hooks', 'post-commit.mnema-chained'), 'utf8'));
+
+  // Status under both brands sees installed, and uninstall removes cleanly
+  const statusAw = await hookStatus(repo, { env: awEnv });
+  const gitTarget = statusAw.targets.find((target) => target.target === 'git');
+  assert.equal(gitTarget.installed, true);
+  assert.equal(gitTarget.chained, false);
+
+  const removed = await applyHooks(repo, { action: 'uninstall', targets: ['git'], env: awEnv });
+  assert.equal(removed.changes.find((c) => c.target === 'git').result, 'removed');
+  await assert.rejects(() => readFile(postCommitPath, 'utf8'));
 });

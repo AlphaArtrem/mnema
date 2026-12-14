@@ -17,7 +17,7 @@ import {
   runOpenCodeDoctor,
   runHarnessDoctor,
 } from '../lib/memory/harness-doctor.mjs';
-import { applyUserHooks, hookCommand } from '../lib/memory/hook-install.mjs';
+import { applyHooks, applyUserHooks, hookCommand } from '../lib/memory/hook-install.mjs';
 import { encodeClaudeProjectSlug, isOffLimitsSlug } from '../lib/memory/importers/claude-auto.mjs';
 
 process.env.MNEMA_DISCOVERY = 'off';
@@ -2283,4 +2283,55 @@ test('CLI: mnema doctor --harness all (--json, text, rejects single-harness flag
   const helpRes = await runCli(['doctor', '--help'], { cwd: emptyCwd, env: fx.env });
   assert.equal(helpRes.code, 0);
   assert.match(helpRes.stdout, /--harness claude\|codex\|cursor\|copilot\|antigravity\|opencode\|all/);
+});
+
+test('harness-doctor flags stale/legacy git hooks (aw-stable, missing baked path, non-chain) and passes after reinstall', async (t) => {
+  const base = await tempDir('mnema-doctor-githook-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const fx = await createHealthyFixture(base);
+  await execFile('git', ['init', '-q'], { cwd: fx.projectRoot });
+  const hooksDir = join(fx.projectRoot, '.git', 'hooks');
+  await mkdir(hooksDir, { recursive: true });
+  const postCommit = join(hooksDir, 'post-commit');
+
+  // 1. Legacy non-chain hook referencing aw-stable and a missing path
+  await writeFile(postCommit, [
+    '#!/bin/sh',
+    '# mnema managed hook (post-commit).',
+    'f="${MNEMA_BIN:-/Users/example/.cache/aw-worktrees/aw-stable/bin/mnema.mjs}"',
+    'if [ -f "$f" ] && command -v node >/dev/null 2>&1; then',
+    '  node "$f" hook post-commit </dev/null >/dev/null 2>&1 || true',
+    'fi',
+    '',
+  ].join('\n'), { mode: 0o755 });
+
+  const staleReport = await runClaudeDoctor({
+    root: fx.projectRoot,
+    env: fx.env,
+    claudeDir: fx.claudeDir,
+    settingsPath: fx.settingsPath,
+    now: fx.now,
+    hookStatusFn: fx.hookStatusFn,
+    scheduleStatusFn: fx.scheduleStatusFn,
+    importClaudeAutoFn: fx.importClaudeAutoFn,
+  });
+  assert.equal(staleReport.checks.hooks.ok, false);
+  assert.equal(staleReport.checks.hooks.git_hooks.checked, true);
+  assert.equal(staleReport.checks.hooks.git_hooks.stale.length, 1);
+  assert.ok(staleReport.checks.hooks.problems.some((p) => /Stale git hook\(s\).*hooks install --hooks git/.test(p)));
+
+  // 2. Reinstall with portable renderGitHook using existing binScript -> passes cleanly
+  await applyHooks(fx.projectRoot, { action: 'install', targets: ['git'], bin: fx.binScript, env: fx.env });
+  const cleanReport = await runClaudeDoctor({
+    root: fx.projectRoot,
+    env: fx.env,
+    claudeDir: fx.claudeDir,
+    settingsPath: fx.settingsPath,
+    now: fx.now,
+    hookStatusFn: fx.hookStatusFn,
+    scheduleStatusFn: fx.scheduleStatusFn,
+    importClaudeAutoFn: fx.importClaudeAutoFn,
+  });
+  assert.equal(cleanReport.checks.hooks.ok, true, JSON.stringify(cleanReport.issues));
+  assert.equal(cleanReport.checks.hooks.git_hooks.stale.length, 0);
 });

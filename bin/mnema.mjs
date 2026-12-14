@@ -52,7 +52,9 @@ import { readUpkeepRecord, runBackgroundUpkeep, runUpkeep, upkeepPayload } from 
 import {
   installCiWorkflow,
   installSchedule,
+  pruneScheduleProjects,
   renderScheduleChanges,
+  renderSchedulePrune,
   renderScheduleStatus,
   runScheduledUpkeepAll,
   scheduleContext,
@@ -279,11 +281,11 @@ function usageBody() {
     '  mnema ai set-key <ENV_NAME>',
     '                 stores an API key in the macOS login Keychain (service mnema, account <ENV_NAME>);',
     '                 the key is read from stdin, never from an argument',
-    '  mnema schedule install|uninstall|status [--scheduler <launchd|systemd|cron|schtasks>] [--global] [--dry-run] [--root <dir>] [--json]',
+    '  mnema schedule install|uninstall|status|prune [--scheduler <launchd|systemd|cron|schtasks>] [--global] [--dry-run] [--root <dir>] [--json]',
     '  mnema schedule install --ci github [--dry-run] [--root <dir>]',
     '                 installs a single global nightly upkeep job in the user scheduler (launchd on macOS, a systemd',
     '                 user timer or crontab line on Linux, schtasks on Windows), or writes a GitHub Actions workflow',
-    '                 only if absent; --global skips per-project root checks',
+    '                 only if absent; --global skips per-project root checks; prune removes missing, broken-worktree, and temp entries',
     '  mnema policy upgrade [--root <dir>] [--dry-run] [--json]',
     '                 adds missing top-level policy sections (context, upkeep, freshness) with current defaults',
     '                 without overwriting existing sections or values; safe to repeat',
@@ -2242,19 +2244,29 @@ async function commandEmbeddings(options) {
 // with --ci writes a CI workflow into the project.
 async function commandSchedule(options) {
   const [action, ...extra] = options.positional;
-  if (extra.length > 0 || !['install', 'uninstall', 'status'].includes(action)) {
-    throw new Error('schedule requires install, uninstall, or status');
+  if (extra.length > 0 || !['install', 'uninstall', 'status', 'prune'].includes(action)) {
+    throw new Error('schedule requires install, uninstall, status, or prune');
   }
   if (options.ci !== undefined && action !== 'install') throw new Error('--ci is only used with schedule install');
   if (options.ci !== undefined && options.global) throw new Error('--ci cannot be combined with --global');
-  const targetRoot = options.global ? null : options.root;
+  if (action === 'prune') {
+    const result = await pruneScheduleProjects({}, { dryRun: Boolean(options.dryRun) });
+    if (options.json) writeStructured(result);
+    else process.stdout.write(renderSchedulePrune(result));
+    return;
+  }
   if (action === 'status') {
-    const lastRun = targetRoot ? await readUpkeepRecord(targetRoot) : null;
+    let targetRoot = options.global ? null : options.root;
+    let lastRun = targetRoot ? await readUpkeepRecord(targetRoot) : null;
+    if (targetRoot !== null && lastRun === null && !(await isStore(targetRoot))) {
+      targetRoot = null;
+    }
     const status = await scheduleStatus(targetRoot, { lastRun });
     if (options.json) writeStructured(status);
     else process.stdout.write(renderScheduleStatus(status));
     return;
   }
+  const targetRoot = options.global ? null : options.root;
   let result;
   if (options.ci !== undefined) result = unwrap(await installCiWorkflow(options.root, { provider: options.ci, dryRun: Boolean(options.dryRun) }));
   else if (action === 'install') result = unwrap(await installSchedule(targetRoot, { dryRun: Boolean(options.dryRun), scheduler: options.scheduler ?? 'auto' }));
