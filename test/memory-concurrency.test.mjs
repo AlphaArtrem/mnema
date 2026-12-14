@@ -337,7 +337,7 @@ test('a killed lock holder is detected and its lock recovered', { timeout: 60_00
   assert.equal(owner.host, hostname());
 
   const started = Date.now();
-  const recorded = await runCli(['record', 'result', '--root', root, '--subject', 'after a crash', '--statement', 'Recorded after the holder died.', '--evidence', 'file:README.md']);
+  const recorded = await runCli(['record', 'result', '--root', root, '--subject', 'after a crash', '--statement', 'Recorded after the holder died.', '--evidence', 'file:README.md', '--candidate']);
   assert.equal(recorded.code, 0, recorded.stderr);
   assert.ok(Date.now() - started < 10_000, 'a dead holder is not waited on');
   const { inbox } = await assertHealthy(root);

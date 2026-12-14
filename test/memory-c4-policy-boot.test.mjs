@@ -25,7 +25,7 @@ import { appendMemoryRecords, initMemoryProject } from '../lib/memory/store.mjs'
 process.env.MNEMA_DISCOVERY = 'off';
 
 test('C4 promoted policy defaults round-trip through normalizePolicy and validatePolicy', () => {
-  assert.equal(defaultContextConfig().docs_access, 'warn');
+  assert.equal(defaultContextConfig().docs_access, 'block');
   assert.equal(defaultUpkeepConfig().catch_up_hours, 36);
   assert.equal(defaultFreshnessConfig().enabled, true);
 

@@ -139,7 +139,7 @@ test('they never enter the inbox, and close-session does not propose them', asyn
   const root = await project();
   await run(['stage', 'a stage', '--root', root]);
   await run(['handoff', 'a handoff', '--root', root]);
-  const closed = await run(['close-session', '--decision', 'We chose option B for the cache layer.', '--root', root, '--json']);
+  const closed = await run(['close-session', '--decision', 'We chose option B for the cache layer.', '--candidate', '--root', root, '--json']);
   assert.equal(closed.code, 0);
   const inbox = (await readFile(join(root, '.mnema', 'inbox.jsonl'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line));
   assert.ok(inbox.length > 0);

@@ -134,7 +134,7 @@ async function recordAccepted(root, type, subject) {
   const recorded = JSON.parse((await runMnema(root, ['record', type, '--subject', subject, '--statement', `${subject} statement.`, '--evidence', 'file:notes.md', '--json'])).stdout);
   const id = recorded.id ?? recorded.record?.id ?? recorded.records?.[0]?.id;
   assert.match(String(id), /^mem_/, JSON.stringify(recorded));
-  await runMnema(root, ['review', 'accept', id, '--reviewer', 'agent']);
+  assert.equal(recorded.status, 'accepted');
   return id;
 }
 

@@ -1361,7 +1361,7 @@ test('hooks and helpers honor MNEMA_CLI_NAME across session-start, prompts, guar
     assert.equal(pc.exitCode, 2);
     assert.match(pc.stderr, /aw-memory guard stopped this commit/);
 
-    // planDocUpdate & inSessionReviewReason
+    // planDocUpdate (retired) & inSessionReviewReason
     const docPlan = planDocUpdate({
       input: {},
       sessionEntry: {},
@@ -1372,8 +1372,8 @@ test('hooks and helpers honor MNEMA_CLI_NAME across session-start, prompts, guar
       docs: { globs: ['docs/*.md'], covered: new Set(['docs/app.md']) },
       cli: '/path/to/aw-memory',
     });
-    assert.equal(docPlan.ask, true);
-    assert.match(docPlan.reason, /^aw-memory: this session changed files/);
+    assert.equal(docPlan.ask, false);
+    assert.match(docPlan.why, /retired/i);
     assert.match(inSessionReviewReason([{ id: 'mem_1', type: 'decision', subject: 'test' }], 1), /^aw-memory: 1 low-risk memory candidate/);
     assert.match(inSessionReviewReason([{ id: 'mem_1', type: 'decision', subject: 'test' }], 1), /`aw-memory review list`/);
   } finally {
@@ -1573,4 +1573,115 @@ test('applyCursorExtras user-level install/uninstall creates a one-time backup o
     assert.equal(uninstalled.find((c) => c.target === 'cursor-mcp').result, 'removed');
     assert.equal(await readFile(backupPath, 'utf8'), original);
   }
+});
+
+test('Phase 2 Slice 2: default docs_access block covers reads+edits, shell mutations, apply_patch, product_docs exemption, no self-auth, and retired Stop doc-update', async (t) => {
+  const root = await project({
+    events: [memoryRecord('mem_doc_cov', { statement: 'src/app.js starts the worker.' })],
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'docs'), { recursive: true });
+  await mkdir(join(root, 'website', 'docs'), { recursive: true });
+  await mkdir(join(root, 'src'), { recursive: true });
+  await writeFile(join(root, 'docs', 'internal.md'), '# Internal\n', 'utf8');
+  await writeFile(join(root, 'website', 'docusaurus.config.js'), 'module.exports = {};\n', 'utf8');
+  await writeFile(join(root, 'website', 'docs', 'intro.md'), '# Product Docs\n', 'utf8');
+  await writeFile(join(root, 'src', 'app.js'), 'export const x = 1;\n', 'utf8');
+
+  // Remove policy.yaml so defaults apply (default docs_access must be 'block')
+  await rm(join(root, '.mnema', 'policy.yaml'), { force: true });
+
+  // 1. Default docs_access: 'block' denies Read, Grep, Glob, Edit, Write, apply_patch, and shell mutations on internal docs
+  const blockedCalls = [
+    ['Read', { file_path: join(root, 'docs', 'internal.md') }],
+    ['Grep', { path: join(root, 'docs'), pattern: 'Internal' }],
+    ['Glob', { path: join(root, 'docs'), pattern: '*.md' }],
+    ['Glob', { path: root, pattern: 'docs/**/*.md' }],
+    ['Edit', { file_path: join(root, 'docs', 'internal.md'), old_string: 'a', new_string: 'b' }],
+    ['Write', { file_path: join(root, 'docs', 'internal.md'), content: '# New' }],
+    ['apply_patch', { patch: '*** Begin Patch\n*** Update File: docs/internal.md\n@@\n-# Internal\n+# Changed\n*** End Patch' }],
+    ['Bash', { command: 'cat docs/internal.md' }],
+    ['Bash', { command: "sed '1q' docs/internal.md" }],
+    ['Bash', { command: 'echo x > docs/internal.md' }],
+    ['Bash', { command: 'echo x >> docs/internal.md' }],
+    ['Bash', { command: 'echo x 1> docs/internal.md' }],
+    ['Bash', { command: 'echo x 2> docs/internal.md' }],
+    ['Bash', { command: 'echo x &> docs/internal.md' }],
+    ['Bash', { command: 'echo x | tee docs/internal.md' }],
+    ['Bash', { command: 'cp README.md docs/internal.md' }],
+    ['Bash', { command: 'mv docs/internal.md docs/old.md' }],
+    ['Bash', { command: 'rm docs/internal.md' }],
+    ['Bash', { command: "sed -i 's/a/b/' docs/internal.md" }],
+    ['Bash', { command: 'truncate -s 0 docs/internal.md' }],
+    ['Bash', { command: 'dd if=/dev/zero of=docs/internal.md' }],
+  ];
+  for (const [toolName, toolArgs] of blockedCalls) {
+    const res = await runHookDirect('pre-tool-use', JSON.stringify({ ...toolInput(root, toolName, toolArgs), session_id: 'p2-s1' }), { root });
+    assert.equal(res.exitCode, 2, `expected exitCode 2 for ${toolName} ${JSON.stringify(toolArgs)}`);
+    assert.doesNotMatch(res.stderr, /docs intent/);
+    assert.match(res.stderr, /only when the user explicitly asks/i);
+  }
+
+  // 2. Edit-intent self-authorization and `mnema docs intent` are retired
+  const intentCmd = await runHookDirect('pre-tool-use', JSON.stringify({ ...toolInput(root, 'Bash', { command: 'mnema docs intent docs/internal.md' }), session_id: 'p2-s1' }), { root });
+  assert.equal(intentCmd.exitCode, 0);
+  await runHookDirect('post-tool-use', JSON.stringify({ ...toolInput(root, 'Edit', { file_path: join(root, 'docs', 'internal.md') }), session_id: 'p2-s1' }), { root });
+  const stillBlocked = await runHookDirect('pre-tool-use', JSON.stringify({ ...toolInput(root, 'Read', { file_path: join(root, 'docs', 'internal.md') }), session_id: 'p2-s1' }), { root });
+  assert.equal(stillBlocked.exitCode, 2);
+
+  // 3. Built doc surface (Docusaurus website/docs/**) is exempted even when matching human_docs
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify(withAiOff({
+    ...defaultPolicy(),
+    context: { docs_access: 'block', human_docs: ['docs/**', 'website/docs/**'] },
+  }), null, 2), 'utf8');
+  for (const [toolName, toolArgs] of [
+    ['Read', { file_path: join(root, 'website', 'docs', 'intro.md') }],
+    ['Edit', { file_path: join(root, 'website', 'docs', 'intro.md'), new_string: 'x' }],
+    ['Grep', { path: join(root, 'website', 'docs'), pattern: 'Product' }],
+  ]) {
+    const allowedProd = await runHookDirect('pre-tool-use', JSON.stringify({ ...toolInput(root, toolName, toolArgs), session_id: 'p2-s1' }), { root });
+    assert.equal(allowedProd.exitCode, 0, `expected product doc ${toolName} allowed`);
+  }
+
+  // 3b. Naming an exempted product_docs file in prompt must NOT unlock internal human_docs
+  const prodPromptRes = await runHookDirect('user-prompt-submit', JSON.stringify({
+    session_id: 'p2-prod-only',
+    cwd: root,
+    prompt: 'Please read website/docs/intro.md and update intro.md.',
+  }), { root });
+  assert.equal(prodPromptRes.exitCode, 0);
+  assert.equal(prodPromptRes.stdout, '');
+  const internalStillBlocked = await runHookDirect('pre-tool-use', JSON.stringify({
+    ...toolInput(root, 'Read', { file_path: join(root, 'docs', 'internal.md') }),
+    session_id: 'p2-prod-only',
+  }), { root });
+  assert.equal(internalStillBlocked.exitCode, 2);
+
+  // 4. Explicit user prompt unlocks both reads and edits for the session
+  const promptRes = await runHookDirect('user-prompt-submit', JSON.stringify({ session_id: 'p2-s1', cwd: root, prompt: 'Please read docs/internal.md and update it.' }), { root });
+  assert.equal(promptRes.exitCode, 0);
+  const unlockedEdit = await runHookDirect('pre-tool-use', JSON.stringify({ ...toolInput(root, 'Edit', { file_path: join(root, 'docs', 'internal.md'), new_string: 'ok' }), session_id: 'p2-s1' }), { root });
+  assert.equal(unlockedEdit.exitCode, 0);
+
+  // 5. Stop hook never emits decision:block for doc updates and auto-capture writes candidates only
+  await writeFile(join(root, '.mnema', 'doc-coverage.json'), JSON.stringify({ docs: { 'docs/internal.md': { fact_ids: ['mem_doc_cov'], complete: true } } }), 'utf8');
+  const txPath = join(root, 'stop-tx.jsonl');
+  await writeFile(txPath, [
+    claudeLine('user', 'Update app and add deploy script.'),
+    claudeLine('assistant', [
+      { type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: join(root, 'src', 'app.js') } },
+      { type: 'tool_use', id: 't2', name: 'Write', input: { file_path: join(root, 'scripts', 'deploy.sh'), content: '#!/bin/sh\n' } },
+    ]),
+    toolResult('t1', 'ok'),
+    toolResult('t2', 'File created successfully', false, { toolUseResult: { type: 'create' } }),
+  ].join('\n') + '\n', 'utf8');
+  const stopRes = await runHookDirect('stop', JSON.stringify({ session_id: 'p2-stop-1', cwd: root, transcript_path: txPath }), {
+    root,
+    env: cleanEnv(),
+    spawnImpl: () => ({ on() {}, unref() {} }),
+  });
+  assert.equal(stopRes.exitCode, 0);
+  assert.equal(stopRes.stdout, '');
+  const inbox = await readInbox(root);
+  assert.ok(inbox.length > 0 && inbox.every((rec) => rec.status === 'candidate'));
 });

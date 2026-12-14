@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { createMcpHandler } from '../lib/memory/mcp-protocol.mjs';
 import { PLANNED_TOOLS } from '../lib/memory/mcp-tools.mjs';
+import { closeSession } from '../lib/memory/operations.mjs';
 import { findAnsweredOpenQuestions, isCodeChange, planSessionClose } from '../lib/memory/session-close.mjs';
 
 // Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
@@ -99,11 +100,11 @@ function memoryFile(root, name) {
   return join(root, '.mnema', name);
 }
 
-test('close-session records one typed candidate per structured field and never touches the ledger or docs', async () => {
+test('close-session accepts one typed record per structured field directly into events.jsonl and never touches docs', async () => {
   const root = await initProject([memoryRecord()]);
   await mkdir(join(root, 'docs'), { recursive: true });
   await writeFile(join(root, 'docs', 'handoff.md'), '# Handoff\n\nHand-written.\n', 'utf8');
-  const eventsBefore = await readFile(memoryFile(root, 'events.jsonl'), 'utf8');
+  const eventsBefore = await readJsonl(memoryFile(root, 'events.jsonl'));
 
   const args = [
     'close-session', '--root', root,
@@ -120,12 +121,16 @@ test('close-session records one typed candidate per structured field and never t
   ];
   const first = await cliJson(args);
   assert.equal(first.code, 0, first.stderr);
+  assert.equal(first.json.events, '.mnema/events.jsonl');
+  assert.deepEqual(first.json.candidates, []);
 
-  const byType = new Map(first.json.candidates.map((record) => [record.type, record]));
+  const byType = new Map(first.json.accepted.map((record) => [record.type, record]));
   assert.deepEqual([...byType.keys()], ['decision', 'result', 'trap', 'failure', 'invariant', 'script', 'artifact', 'open_question']);
-  for (const record of first.json.candidates) {
-    assert.equal(record.status, 'candidate');
-    assert.deepEqual(record.review, { state: 'unreviewed', reviewed_by: null, reviewed_at: null });
+  for (const record of first.json.accepted) {
+    assert.equal(record.status, 'accepted');
+    assert.equal(record.accepted_by, 'agent-direct');
+    assert.equal(record.review.state, 'reviewed');
+    assert.equal(record.review.reviewed_by, 'agent');
     assert.equal(record.created_by, 'agent');
     assert.match(record.id, /^mem_session_[0-9a-f]{12}$/);
     assert.equal(record.evidence[0].kind, 'conversation');
@@ -150,17 +155,25 @@ test('close-session records one typed candidate per structured field and never t
     'traps.md',
   ]);
 
-  const inbox = await readJsonl(memoryFile(root, 'inbox.jsonl'));
-  assert.deepEqual(inbox.map((record) => record.id), first.json.candidates.map((record) => record.id));
-  assert.equal(await readFile(memoryFile(root, 'events.jsonl'), 'utf8'), eventsBefore, 'events.jsonl is never written');
+  const ledger = await readJsonl(memoryFile(root, 'events.jsonl'));
+  assert.deepEqual(ledger.slice(eventsBefore.length).map((record) => record.id), first.json.accepted.map((record) => record.id));
+  assert.deepEqual(await readJsonl(memoryFile(root, 'inbox.jsonl')), [], 'inbox.jsonl stays empty');
   assert.equal(await readFile(join(root, 'docs', 'handoff.md'), 'utf8'), '# Handoff\n\nHand-written.\n', 'requested docs are not written');
   assert.deepEqual(await readdir(memoryFile(root, 'projections')), [], 'projections are reported, not written');
 
   const again = await cliJson(args);
   assert.equal(again.code, 0, again.stderr);
   assert.deepEqual(again.json.candidates, []);
-  assert.deepEqual(again.json.already_recorded, first.json.candidates.map((record) => record.id));
-  assert.equal((await readJsonl(memoryFile(root, 'inbox.jsonl'))).length, inbox.length, 're-running does not duplicate candidates');
+  assert.deepEqual(again.json.accepted, []);
+  assert.deepEqual(again.json.already_recorded, first.json.accepted.map((record) => record.id));
+  assert.equal((await readJsonl(memoryFile(root, 'events.jsonl'))).length, ledger.length, 're-running does not duplicate records');
+
+  // candidateOnly: true queues candidates to inbox.jsonl without touching events.jsonl.
+  const queued = await closeSession(root, { learned: ['Queued candidate only.'] }, { candidateOnly: true, semantic: false });
+  assert.equal(queued.ok, true);
+  assert.equal(queued.candidates.length, 1);
+  assert.equal((await readJsonl(memoryFile(root, 'inbox.jsonl'))).length, 1);
+  assert.equal((await readJsonl(memoryFile(root, 'events.jsonl'))).length, ledger.length);
 });
 
 test('close-session parses a session summary and cites the summary file, lines, and named commands', async () => {
@@ -191,7 +204,7 @@ test('close-session parses a session summary and cites the summary file, lines, 
 
   const result = await cliJson(['close-session', '--root', root, '--summary', join(root, 'notes', 'session.md')]);
   assert.equal(result.code, 0, result.stderr);
-  assert.deepEqual(result.json.candidates.map((record) => [record.type, record.evidence[0].ref]), [
+  assert.deepEqual(result.json.accepted.map((record) => [record.type, record.evidence[0].ref]), [
     ['result', 'notes/session.md:7'],
     ['failure', 'notes/session.md:10'],
     ['open_question', 'notes/session.md:13'],
@@ -199,16 +212,17 @@ test('close-session parses a session summary and cites the summary file, lines, 
   assert.deepEqual(result.json.changed, ['Moved the export into scripts/export.mjs']);
   assert.deepEqual(result.json.regenerate.requested, ['scripts.md']);
   assert.deepEqual(result.json.commands, ['node scripts/export.mjs --dry-run'], 'trivial commands are dropped');
-  const learned = result.json.candidates[0];
+  const learned = result.json.accepted[0];
   assert.ok(learned.evidence.some((entry) => entry.kind === 'command' && entry.ref === 'node scripts/export.mjs --dry-run'),
     'a learning that names the script cites the session command');
-  assert.ok(!result.json.candidates[1].evidence.some((entry) => entry.kind === 'command'), 'unrelated items do not cite it');
+  assert.ok(!result.json.accepted[1].evidence.some((entry) => entry.kind === 'command'), 'unrelated items do not cite it');
 
   const piped = await cliJson(['close-session', '--root', root, '--summary', '-', '--dry-run'], {
     input: '## Decisions\n- Nightly export stays opt-in\n',
   });
   assert.equal(piped.code, 0, piped.stderr);
-  assert.equal(piped.json.candidates[0].evidence[0].ref, 'stdin:2');
+  assert.equal(piped.json.direct, true);
+  assert.equal(piped.json.accepted[0].evidence[0].ref, 'stdin:2');
 });
 
 test('close-session runs offline without git and does not depend on network modules', async () => {
@@ -221,7 +235,7 @@ test('close-session runs offline without git and does not depend on network modu
   });
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.json.git.available, false);
-  assert.equal(result.json.candidates.length, 1);
+  assert.equal(result.json.accepted.length, 1);
 });
 
 test('close-session suggests open questions a newer result or decision may answer, without closing them', async () => {
@@ -244,13 +258,12 @@ test('close-session suggests open questions a newer result or decision may answe
   const newerAnswer = memoryRecord({ id: 'mem_close_new_result', type: 'result', subject: 'export retention window', statement: 'Thirty days.', created_at: iso('12') });
   const referencing = memoryRecord({ id: 'mem_close_ref_decision', subject: 'storage budget', statement: 'Answers mem_close_q_retention with a size cap.', created_at: iso('13') });
   const root = await initProject([question, unrelated, olderAnswer, newerAnswer, referencing]);
-  const eventsBefore = await readFile(memoryFile(root, 'events.jsonl'), 'utf8');
 
   const result = await cliJson(['close-session', '--root', root,
     '--learned', 'Files under data/exports/ older than thirty days are never read again.']);
   assert.equal(result.code, 0, result.stderr);
 
-  const sessionId = result.json.candidates[0].id;
+  const sessionId = result.json.accepted[0].id;
   assert.deepEqual(result.json.stale_questions.map((item) => [item.question_id, item.answer_id, item.basis]), [
     ['mem_close_q_retention', 'mem_close_new_result', 'accepted'],
     ['mem_close_q_retention', 'mem_close_ref_decision', 'accepted'],
@@ -262,7 +275,8 @@ test('close-session suggests open questions a newer result or decision may answe
   assert.ok(reasons.get(sessionId).includes('path:data/exports'));
   const text = await runCli(['close-session', '--root', root, '--dry-run']);
   assert.match(text.stdout, /`mem_close_q_retention` \(export retention window\) may be answered by `mem_close_new_result` \[result, accepted\]: subject/);
-  assert.equal(await readFile(memoryFile(root, 'events.jsonl'), 'utf8'), eventsBefore, 'questions are not closed automatically');
+  const questionAfter = (await readJsonl(memoryFile(root, 'events.jsonl'))).find((r) => r.id === 'mem_close_q_retention');
+  assert.equal(questionAfter.status, 'accepted', 'questions are not closed automatically');
 
   // Superseded questions and candidate answers from the ledger are ignored.
   const superseded = { ...question, status: 'superseded', superseded_by: ['mem_x'], valid_until: iso('20') };
@@ -312,7 +326,7 @@ test('strict close fails on code changes with no candidates or acknowledgement',
   assert.equal(window.json.git.commits[0].subject, 'bump value');
 
   const cited = await cliJson(['close-session', '--root', root, '--commits', '1', '--dry-run', '--decision', 'Keep the value in app.mjs.']);
-  assert.deepEqual(cited.json.candidates[0].evidence.slice(1).map((entry) => entry.kind), ['file', 'commit']);
+  assert.deepEqual(cited.json.accepted[0].evidence.slice(1).map((entry) => entry.kind), ['file', 'commit']);
 
   const noGit = await initProject();
   const unavailable = await cliJson(['close-session', '--root', noGit, '--strict']);
@@ -363,7 +377,7 @@ test('close-session skips or withholds secret-looking input and never echoes it'
     '--no-learning', 'secret=abcdefgh12345678',
   ]);
   assert.equal(result.code, 0, result.stderr);
-  assert.deepEqual(result.json.candidates.map((record) => record.statement), ['Exports need the snapshot first']);
+  assert.deepEqual(result.json.accepted.map((record) => record.statement), ['Exports need the snapshot first']);
   assert.deepEqual(result.json.skipped.map((item) => [item.source, item.codes[0]]), [
     ['session-close:decisions[0]', 'redaction.assignment_secret'],
     ['notes/secret.md:2', 'redaction.assignment_secret'],
@@ -380,11 +394,11 @@ test('close-session skips or withholds secret-looking input and never echoes it'
       assert.ok(!output.includes(secret), `output must not echo ${secret}`);
     }
   }
-  const inbox = await readFile(memoryFile(root, 'inbox.jsonl'), 'utf8');
-  assert.ok(!/hunter2|abcdef0123456789|pa55word/.test(inbox));
+  const events = await readFile(memoryFile(root, 'events.jsonl'), 'utf8');
+  assert.ok(!/hunter2|abcdef0123456789|pa55word/.test(events));
 });
 
-test('mnema_session_close matches the CLI and writes only the inbox', async () => {
+test('mnema_session_close matches the CLI, accepts directly by default, and queues when candidate: true', async () => {
   const records = [memoryRecord({
     id: 'mem_close_q_nightly',
     type: 'open_question',
@@ -418,26 +432,39 @@ test('mnema_session_close matches the CLI and writes only the inbox', async () =
   assert.deepEqual(PLANNED_TOOLS, {}, 'no planned tools remain');
 
   const call = async (args) => (await handle({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'mnema_session_close', arguments: args } })).result;
-  const eventsBefore = await readFile(memoryFile(mcpRoot, 'events.jsonl'), 'utf8');
   const mcp = await call(input);
   assert.equal(mcp.isError, undefined, mcp.content[0].text);
 
   const stripTimes = (report) => ({
     ...report,
+    accepted: (report.accepted ?? []).map(({ valid_from: _from, created_at: _created, review: _review, evidence, ...rest }) => ({
+      ...rest,
+      evidence: evidence.map(({ observed_at: _observed, ref, ...entry }) => ({ ...entry, ref: ref.replace(/^(?:stdin|session-close:summary):/, 'summary:') })),
+    })),
     candidates: report.candidates.map(({ valid_from: _from, created_at: _created, evidence, ...rest }) => ({
       ...rest,
       evidence: evidence.map(({ observed_at: _observed, ref, ...entry }) => ({ ...entry, ref: ref.replace(/^(?:stdin|session-close:summary):/, 'summary:') })),
     })),
   });
   assert.deepEqual(stripTimes(mcp.structuredContent), stripTimes(cli.json), 'MCP structuredContent equals CLI --json');
-  assert.equal(mcp.structuredContent.candidates.find((record) => record.type === 'trap').evidence[0].ref, 'session-close:summary:2');
+  assert.equal(mcp.structuredContent.accepted.find((record) => record.type === 'trap').evidence[0].ref, 'session-close:summary:2');
   assert.ok(mcp.structuredContent.stale_questions.some((item) => item.question_id === 'mem_close_q_nightly'));
 
   const mcpDry = await call({ ...input, dry_run: true });
+  assert.match(mcpDry.content[0].text, /would be accepted directly into \.mnema\/events\.jsonl/);
   assert.equal(mcpDry.content[0].text.replace(/session-close:summary:/g, 'stdin:'), cliText.stdout, 'MCP text equals CLI text');
 
-  assert.equal(await readFile(memoryFile(mcpRoot, 'events.jsonl'), 'utf8'), eventsBefore);
-  assert.deepEqual((await readJsonl(memoryFile(mcpRoot, 'inbox.jsonl'))).map((record) => record.id), mcp.structuredContent.candidates.map((record) => record.id));
+  assert.deepEqual(await readJsonl(memoryFile(mcpRoot, 'inbox.jsonl')), []);
+  const ledgerIds = (await readJsonl(memoryFile(mcpRoot, 'events.jsonl'))).slice(1).map((record) => record.id);
+  assert.deepEqual(ledgerIds, mcp.structuredContent.accepted.map((record) => record.id));
+
+  // candidate: true queues to inbox.jsonl and leaves events.jsonl unchanged.
+  const eventsBeforeCandidate = await readFile(memoryFile(mcpRoot, 'events.jsonl'), 'utf8');
+  const candidateClose = await call({ learned: ['Candidate close queues to inbox.'], candidate: true });
+  assert.equal(candidateClose.isError, undefined);
+  assert.equal(candidateClose.structuredContent.candidates.length, 1);
+  assert.equal(await readFile(memoryFile(mcpRoot, 'events.jsonl'), 'utf8'), eventsBeforeCandidate);
+  assert.equal((await readJsonl(memoryFile(mcpRoot, 'inbox.jsonl'))).length, 1);
 
   for (const [args, code] of [
     [{ root: '/' }, 'input.unknown_field'],
@@ -474,4 +501,55 @@ test('caller-built items keep their own subject and an id that ignores the state
   assert.equal(first.candidates[0].id, later.candidates[0].id);
   assert.equal(first.candidates[0].evidence[0].ref, 'transcript:abc');
   assert.ok(first.candidates[0].evidence.some((entry) => entry.kind === 'command' && entry.ref === 'node scripts/build.mjs'));
+});
+
+test('closeSession dry_run previews events.jsonl and fails closed on unverified file evidence, while candidate dry_run previews inbox.jsonl', async () => {
+  const root = await gitProject();
+  const eventsBefore = await readFile(memoryFile(root, 'events.jsonl'), 'utf8');
+  const inboxBefore = await readFile(memoryFile(root, 'inbox.jsonl'), 'utf8');
+
+  // Verified file evidence in dry_run previews direct acceptance into events.jsonl without writing.
+  await writeFile(join(root, 'app.mjs'), 'export const value = 99;\n', 'utf8');
+  const verifiedDry = await closeSession(root, {
+    decisions: ['app.mjs exports value 99.'],
+    dry_run: true,
+  }, { semantic: false });
+  assert.equal(verifiedDry.ok, true, JSON.stringify(verifiedDry.diagnostics));
+  assert.equal(verifiedDry.direct, true);
+  assert.equal(verifiedDry.events, '.mnema/events.jsonl');
+  assert.deepEqual(verifiedDry.candidates, []);
+  assert.equal(verifiedDry.accepted.length, 1);
+  assert.match(verifiedDry.text, /would be accepted directly into \.mnema\/events\.jsonl\. Nothing was written\./);
+  assert.equal(await readFile(memoryFile(root, 'events.jsonl'), 'utf8'), eventsBefore);
+  assert.equal(await readFile(memoryFile(root, 'inbox.jsonl'), 'utf8'), inboxBefore);
+
+  // Deleted/unverified cited file in dry_run fails closed with evidence.unverified.
+  await git(root, ['add', 'app.mjs']);
+  await git(root, ['commit', '-q', '-m', 'update app']);
+  const { rm } = await import('node:fs/promises');
+  await rm(join(root, 'app.mjs'));
+
+  const unverifiedDry = await closeSession(root, {
+    decisions: ['Removed app.mjs after commit.'],
+    commits: 1,
+    dry_run: true,
+  }, { semantic: false });
+  assert.equal(unverifiedDry.ok, false);
+  assert.equal(unverifiedDry.diagnostics[0].code, 'evidence.unverified');
+  assert.equal(await readFile(memoryFile(root, 'events.jsonl'), 'utf8'), eventsBefore);
+  assert.equal(await readFile(memoryFile(root, 'inbox.jsonl'), 'utf8'), inboxBefore);
+
+  // With candidate: true and dry_run: true, unverified file evidence succeeds and previews inbox.jsonl.
+  const candidateDry = await closeSession(root, {
+    decisions: ['Removed app.mjs after commit.'],
+    commits: 1,
+    candidate: true,
+    dry_run: true,
+  }, { semantic: false });
+  assert.equal(candidateDry.ok, true, JSON.stringify(candidateDry.diagnostics));
+  assert.equal(candidateDry.direct, undefined);
+  assert.equal(candidateDry.candidates.length, 1);
+  assert.match(candidateDry.text, /would be added to \.mnema\/inbox\.jsonl\. Nothing was written\./);
+  assert.equal(await readFile(memoryFile(root, 'events.jsonl'), 'utf8'), eventsBefore);
+  assert.equal(await readFile(memoryFile(root, 'inbox.jsonl'), 'utf8'), inboxBefore);
 });

@@ -78,7 +78,7 @@ test('Cursor hooks install/uninstall is byte-stable and preserves existing hooks
   assert.equal(parsed.hooks.beforeShellExecution.length, 1);
   assert.equal(parsed.hooks.beforeShellExecution[0].command, './scripts/other-guard.sh');
   assert.equal(parsed.hooks.preToolUse.length, 1);
-  assert.equal(parsed.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|Read|Grep');
+  assert.equal(parsed.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|StrReplace|MultiEdit|EditNotebook|Read|Grep|Glob|Delete|ApplyPatch|apply_patch');
   assert.match(parsed.hooks.preToolUse[0].command, /hook pre-tool-use --cursor/);
   assert.equal(parsed.hooks.beforeSubmitPrompt.length, 1);
   assert.equal(parsed.hooks.beforeSubmitPrompt[0].matcher, undefined);
@@ -235,7 +235,7 @@ test('Cursor Windows user hooks emit cmd /c fail-open entries and MCP rewrites e
   assert.equal(installed.changes[0].result, 'created');
   const parsed = JSON.parse(await readFile(settingsPath, 'utf8'));
   assert.match(parsed.hooks.sessionStart[0].command, /^if exist ".*".*& rem MNEMA_CURSOR_USER_HOOK$/);
-  assert.equal(parsed.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|Read|Grep');
+  assert.equal(parsed.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|StrReplace|MultiEdit|EditNotebook|Read|Grep|Glob|Delete|ApplyPatch|apply_patch');
   assert.match(parsed.hooks.preToolUse[0].command, /\{"permission":"allow"\}/);
 
   const removed = await applyUserHooks({ action: 'uninstall', target: 'cursor', settingsPath, bin: 'C:\\mnema\\bin\\mnema.mjs', platform: 'win32' });
@@ -618,7 +618,7 @@ test('Cursor user hook upgrade migrates legacy beforeShellExecution hooks while 
   assert.equal(upgraded1.changes[0].result, 'updated');
   const parsed1 = JSON.parse(await readFile(settingsPath, 'utf8'));
   assert.equal(parsed1.hooks.beforeShellExecution, undefined);
-  assert.equal(parsed1.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|Read|Grep');
+  assert.equal(parsed1.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|StrReplace|MultiEdit|EditNotebook|Read|Grep|Glob|Delete|ApplyPatch|apply_patch');
   assert.ok(parsed1.hooks.beforeSubmitPrompt);
 
   // 2. Mixed third-party + legacy AW beforeShellExecution -> third-party preserved, legacy removed
@@ -710,4 +710,56 @@ test('Real Cursor payloads with session_id alongside conversation_id/workspace_r
   const installRes = await applyUserHooks({ action: 'install', target: 'cursor', settingsPath, bin: cli });
   const rendered = renderHookChanges(installRes, { cursorUser: true });
   assert.match(rendered, new RegExp(`Cursor user hooks use the installed Node runtime and \`${cli.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`\\.`));
+});
+
+test('Cursor preToolUse enforces default block on Glob, Delete, ApplyPatch/apply_patch, and exempts built product_docs', async (t) => {
+  const root = await fixture(t);
+  await initMemoryProject(root);
+  await mkdir(join(root, 'docs'), { recursive: true });
+  await mkdir(join(root, 'website', 'docs'), { recursive: true });
+  await writeFile(join(root, 'docs', 'internal.md'), '# Internal\n', 'utf8');
+  await writeFile(join(root, 'website', 'docusaurus.config.js'), 'module.exports = {};\n', 'utf8');
+  await writeFile(join(root, 'website', 'docs', 'intro.md'), '# Intro\n', 'utf8');
+  await writeFile(memoryPaths(root).policy, JSON.stringify(withAiOff({
+    ...defaultPolicy(),
+    mode: 'block-capable',
+    domains: [{ name: 'config', outcome: 'needs_human', reason: 'config paths need review', paths: ['config/**'] }],
+  })), 'utf8');
+
+  const call = (toolName, toolInput, convId = 'cursor-p2-1') => runHook('pre-tool-use', JSON.stringify({
+    hook_event_name: 'preToolUse',
+    conversation_id: convId,
+    workspace_roots: [root],
+    tool_name: toolName,
+    tool_input: toolInput,
+  }), { cursor: true });
+
+  for (const [toolName, toolInput] of [
+    ['Glob', { path: join(root, 'docs'), pattern: '*.md' }],
+    ['Delete', { path: join(root, 'docs', 'internal.md') }],
+    ['StrReplace', { path: join(root, 'docs', 'internal.md'), old_string: 'a', new_string: 'b' }],
+    ['MultiEdit', { path: join(root, 'docs', 'internal.md'), edits: [] }],
+    ['EditNotebook', { target_notebook: join(root, 'docs', 'internal.md') }],
+    ['ApplyPatch', { patch: '*** Begin Patch\n*** Update File: docs/internal.md\n@@\n-# Internal\n+# X\n*** End Patch' }],
+    ['apply_patch', { patch: '*** Begin Patch\n*** Update File: docs/internal.md\n@@\n-# Internal\n+# X\n*** End Patch' }],
+    ['Write', { path: join(root, 'docs', 'internal.md'), content: 'x' }],
+    ['Read', { path: join(root, 'docs', 'internal.md') }],
+  ]) {
+    const out = JSON.parse((await call(toolName, toolInput)).stdout);
+    assert.equal(out.permission, 'deny', `expected deny for Cursor ${toolName}`);
+  }
+
+  for (const [toolName, toolInput] of [
+    ['Delete', { path: join(root, 'config', 'live.json') }],
+    ['StrReplace', { path: join(root, 'config', 'live.json') }],
+    ['MultiEdit', { path: join(root, 'config', 'live.json') }],
+    ['EditNotebook', { target_notebook: join(root, 'config', 'live.json') }],
+  ]) {
+    const guarded = JSON.parse((await call(toolName, toolInput)).stdout);
+    assert.equal(guarded.permission, 'ask', `expected guard ask for Cursor ${toolName}`);
+    assert.match(guarded.agent_message, /config\//);
+  }
+
+  const prodPatch = JSON.parse((await call('ApplyPatch', { patch: '*** Begin Patch\n*** Update File: website/docs/intro.md\n@@\n-# Intro\n+# Public\n*** End Patch' })).stdout);
+  assert.deepEqual(prodPatch, { permission: 'allow' });
 });

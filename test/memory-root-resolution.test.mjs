@@ -232,9 +232,9 @@ test('a linked worktree allows close-session and instructions on the main checko
   const closeRes = await run(['close-session', '--learned', 'worktree routing works', '--json'], { cwd: wt });
   assert.equal(closeRes.code, 0, closeRes.stderr);
   const parsed = JSON.parse(closeRes.stdout);
-  assert.equal(parsed.candidates.length, 1);
-  assert.equal(parsed.candidates[0].origin_branch, 'b-wt');
-  assert.equal(parsed.candidates[0].origin_worktree, wt);
+  assert.equal(parsed.accepted.length, 1);
+  assert.equal(parsed.accepted[0].origin_branch, 'b-wt');
+  assert.equal(parsed.accepted[0].origin_worktree, wt);
   const instrRes = await run(['instructions', 'status'], { cwd: wt });
   assert.equal(instrRes.code, 0, instrRes.stderr);
   assert.equal(existsSync(join(wt, '.mnema')), false);
@@ -243,6 +243,7 @@ test('a linked worktree allows close-session and instructions on the main checko
     const result = await run(args, { cwd: wt });
     assert.doesNotMatch(result.stderr, /captures this checkout/, args.join(' '));
   }
+  await writeFile(join(wt, 'a'), 'worktree evidence\n', 'utf8');
   const recorded = await run(['record', 'result', '--subject', 'wt-fact', '--statement', 'recorded from a worktree', '--evidence', 'file:a', '--json'], { cwd: wt });
   assert.equal(recorded.code, 0, recorded.stderr);
   const rec = JSON.parse(recorded.stdout);

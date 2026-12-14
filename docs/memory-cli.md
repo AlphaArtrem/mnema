@@ -138,7 +138,7 @@ mnema export <bundle-dir> [--root <dir>]
 ```text
 mnema record <type> --subject <text> --statement <text> --evidence <kind:ref> [--quote <text>]
                 [--evidence <kind:ref> [--quote <text>]]... [--scope <scope>] [--confidence <level>]
-                [--tags <tag[,tag]>] [--created-by agent|human] [--root <dir>] [--json]
+                [--tags <tag[,tag]>] [--supersedes <id[,id]>] [--candidate] [--created-by agent|human] [--root <dir>] [--json]
 ```
 
 ## mnema review
@@ -234,7 +234,7 @@ mnema attempt [--thread <name>] [--all] [--root <dir>] [--json]
 mnema close-session [--summary <file|->] [--decision <text>]... [--learned <text>]...
                 [--trap <text>]... [--failed <text>]... [--invariant <text>]... [--script <text>]...
                 [--artifact <text>]... [--next <text>]... [--changed <text>]... [--regenerate <text>]...
-                [--command <text>]... [--no-learning <reason>] [--commits <n>] [--strict] [--dry-run]
+                [--command <text>]... [--no-learning <reason>] [--commits <n>] [--strict] [--dry-run] [--candidate]
                 [--created-by agent|human] [--root <dir>] [--json]
                 exit 0 closed, 2 strict check failed, 1 error
 ```
@@ -269,8 +269,8 @@ mnema project docs --sync-blocks <doc...> [--check] [--root <dir>] [--json]
 mnema docs drift [doc paths...] [--root <dir>] [--json]
                default docs: README.md, AGENTS.md, CLAUDE.md, docs/; exit 0 no drift, 2 drift, 1 error
 mnema docs intent <doc paths...>
-               declares that this session reads those human docs to update them for humans; the
-               pre-tool-use hook records it (context.docs_access), so later reads are allowed
+               deprecated: internal docs are no longer unlocked by edit intent; read or write them only when
+               the user explicitly asks in the current turn (built product_docs frameworks are allowed)
 ```
 
 ## mnema instructions
@@ -313,7 +313,7 @@ mnema upkeep [--all] [--dry-run] [--time-budget <seconds>] [--root <dir>] [--jso
 
 ```text
 mnema policy upgrade [--dry-run] [--root <dir>] [--json]
-               adds missing C4 default sections (context.docs_access: "warn", upkeep.catch_up_hours: 36,
+               adds missing C4 default sections (context.docs_access: "block", upkeep.catch_up_hours: 36,
                freshness.enabled: true) to .mnema/policy.yaml without overwriting existing settings
 ```
 
@@ -405,7 +405,7 @@ mnema share export <draft-dir> [--store <dir>] [--root <dir>] [--json]
 ```text
 mnema scaffold adopt-existing --plan [--root <dir>] [--json]
                the same cost report for adopting this project; writes nothing (not even .mnema/)
-mnema scaffold adopt-existing|create-new [--dry-run] [--import <docs,scripts,git|none>]
+mnema scaffold adopt-existing|create-new [--dry-run] [--with-docs] [--import <docs,scripts,git|none>]
                [--guard-mode warn-only|block-capable] [--human-only <command>]... [--root <dir>] [--json]
                [--hooks <claude,codex,git,pre-commit|none>] [--schedule <local|none>]
                inspects the repo, initializes memory, imports candidates only, writes projections,

@@ -122,7 +122,7 @@ Check a policy with `mnema validate` (or `mnema doctor`). Diagnostics name the J
     "catch_up_hours": 36
   },
   "context": {
-    "docs_access": "warn",
+    "docs_access": "block",
     "human_docs": [
       "docs/**"
     ]
@@ -130,7 +130,7 @@ Check a policy with `mnema validate` (or `mnema doctor`). Diagnostics name the J
 }
 ```
 
-So a scaffolded project gets semantic search with the best embeddings provider available, auto-review from hooks with the machine's AI reviewer, freshness checks after each commit, upkeep catch-up at session start, and a note when an agent reads a doc the user did not ask for (`context.human_docs` also lists any root handoff, tracker, or traps file the scaffold found). A project set up with `init` alone already gets `freshness.enabled: true`, `upkeep.catch_up_hours: 36`, and `context.docs_access: "warn"`, while `auto_review`, embeddings, and `post-commit` triggers stay off until configured or scaffolded.
+So a scaffolded project gets semantic search with the best embeddings provider available, auto-review from hooks with the machine's AI reviewer, freshness checks after each commit, upkeep catch-up at session start, and a block when an agent reads or writes an internal doc the user did not ask for (`context.human_docs` also lists any root handoff, tracker, or traps file the scaffold found; detected built documentation surfaces `product_docs` remain allowed). A project set up with `init` alone already gets `freshness.enabled: true`, `upkeep.catch_up_hours: 36`, and `context.docs_access: "block"`, while `auto_review`, embeddings, and `post-commit` triggers stay off until configured or scaffolded.
 
 ## Top-level keys
 
@@ -408,6 +408,7 @@ How `mnema import docs`, the scaffold, and upkeep turn docs into facts.
 | `classes.archive` | string[] | `[]` | Up to 100 path globs of 1 to 200 characters (same syntax as `context.human_docs`; a leading `**/` also matches the project root). A matching doc is selected, even outside `human_docs` or under a directory such as `archive` or `outputs`, and indexed as dated, searchable chunks instead of candidates (`archive (indexed, not reviewed)`). `classes` takes only the keys `archive` and `transient`. Empty by default: every doc is imported as before. |
 | `classes.transient` | string[] | `[]` | Up to 100 path globs, same syntax. A matching doc (a session handoff, scratch notes) is skipped and reported as `skipped: transient`. A doc matching both classes is transient. |
 | `trusted_sections` | object[] | `[]` | Up to 50 `{"doc", "heading"?, "stamp"?}`. `doc` is a path glob (1 to 200 characters, same syntax as `classes`). `heading` is a regular expression (1 to 200 characters, case-insensitive) the section heading must match; without it any heading of the doc that carries a stamp counts. `stamp` is a regular expression (1 to 400 characters, case-insensitive) with the named groups `at` (an ISO date, optionally with a time) and `id`; the default reads `verified 2026-01-10T08:00Z against cfg a1b2c3d`. An invalid regular expression, or a stamp without both groups, is reported as `policy.regex` at the entry's path. While a stamped section is current, its `Key: value` lines and table rows are live values that auto-review accepts without an AI call; when its stamp changes, the accepted facts of the old stamp are retired as a group. Empty by default: no section is trusted. See [Trusted live-state sections](./project-memory-adoption.md#trusted-live-state-sections). |
+| `upkeep` | boolean | `false` | When `false` (the default), `upkeep` skips `doc-import` continuation and `boot` / `SessionStart` silence `"changed since import"` and `"extraction unfinished"` nags. Set `true` only if you opt back into incremental doc extraction upkeep. |
 
 ## `reconcile`
 
@@ -430,8 +431,9 @@ What the hooks do when an agent reads a human doc the user did not ask for in th
 
 | Key | Type | Default | Validation and meaning |
 | --- | --- | --- | --- |
-| `docs_access` | string | `warn` | `off`, `warn`, or `block`. `warn` adds a short note once per doc per session; `block` denies the read. A read is always allowed when the user asked for docs in the session or the session is updating that doc. |
-| `human_docs` | string[] | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for the docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. `mnema import docs` with no path argument reads exactly this set plus the root project docs. |
+| `docs_access` | string | `block` | `off`, `warn`, or `block`. `warn` adds a short note once per doc per session; `block` denies unasked reads and edits of internal `human_docs`. Access is allowed when the user asked for docs in the session or the path matches a detected built documentation surface (`product_docs`). |
+| `human_docs` | string[] | `["docs/**"]` | Up to 100 project-relative path globs (`**` any depth, `*` one segment; no leading `/` or `..`) for internal docs that count, on top of every doc memory has imported. Instruction files, READMEs outside `docs/`, and tool directories never count. `mnema import docs` with no path argument reads this set plus the root project docs. |
+| `product_docs` | string[] | `[]` | Up to 100 project-relative path globs for built documentation frameworks, API specs, or component catalogs merged with auto-detected surfaces (`doc-surfaces.mjs`). `product_docs` takes precedence over `human_docs` and stays readable/editable. |
 | `boot` | string | `lite` | `lite` or `full`. What `SessionStart` injects (both modes capped at 4,000 characters total, including the attempts card and any notice). `lite` is a compact card of up to 2,000 characters (stage, handoff, traps, recent decisions, write syntax) plus the attempts card; on `resume` with unchanged memory, only a one-line delta is emitted. `full` is the retrieval-ranked boot text plus attempts within the 4,000-character ceiling. `mnema boot --lite` prints the card. |
 | `watchdog.enabled` | boolean | `true` | Enables the `UserPromptSubmit` (`PreInvocation` turn 0 in Antigravity) context-window watchdog. Runs even when `docs_access` is `off`. |
 | `watchdog.warn` | integer | `150000` | Positive integer token threshold where the watchdog emits a one-line warning (`<= 250` characters) once per session. Must be strictly less than `watchdog.handoff`. |

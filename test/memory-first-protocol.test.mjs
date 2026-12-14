@@ -320,11 +320,12 @@ test('warn mode: a note once per doc per session, never for code, instruction fi
   const root = await docsProject();
   const first = await hook(root, 'pre-tool-use', read('s1', join(root, 'docs', 'traps.md')));
   assert.equal(first.exitCode, 0);
-  assert.match(first.context, /`docs\/traps\.md` is a human doc\. Project context comes from memory: run `(node .*mnema\.mjs|.*\/\.mnema\/bin\/mnema) search "<topic>"`/);
-  assert.match(first.context, /Reading a doc to update it for humans is fine\./);
+  assert.match(first.context, /`docs\/traps\.md` is an internal human doc\./);
+  assert.match(first.context, /Keep project context and updates in memory: run `(node .*mnema\.mjs|.*\/\.mnema\/bin\/mnema) search "<topic>"`/);
+  assert.match(first.context, /Read or write internal docs only when the user explicitly asks in the current turn\./);
   assert.equal((await hook(root, 'pre-tool-use', read('s1', join(root, 'docs', 'traps.md')))).stdout, '', 'at most once per doc');
   const other = await hook(root, 'pre-tool-use', read('s1', join(root, 'docs', 'handoff.md')));
-  assert.match(other.context, /`docs\/handoff\.md` is a human doc/);
+  assert.match(other.context, /`docs\/handoff\.md` is an internal human doc/);
   assert.match(other.context, /not imported into memory yet/, 'an uncovered doc says memory may lack it');
   for (const path of ['src/deploy.mjs', 'AGENTS.md', 'README.md', '.mnema/policy.yaml']) {
     assert.equal((await hook(root, 'pre-tool-use', read('s1', join(root, path)))).stdout, '', path);
@@ -332,10 +333,10 @@ test('warn mode: a note once per doc per session, never for code, instruction fi
   // Another session is noted again.
   assert.match((await hook(root, 'pre-tool-use', read('s2', 'docs/traps.md'))).context, /human doc/);
   // Grep over the docs directory counts as a read of the docs.
-  assert.match((await hook(root, 'pre-tool-use', { session_id: 's3', tool_name: 'Grep', tool_input: { pattern: 'deploy', path: join(root, 'docs') } })).context, /`docs` is a human doc/);
+  assert.match((await hook(root, 'pre-tool-use', { session_id: 's3', tool_name: 'Grep', tool_input: { pattern: 'deploy', path: join(root, 'docs') } })).context, /`docs` is an internal human doc/);
 });
 
-test('shell reads of docs are noted; memory commands and code reads are not', async () => {
+test('shell reads and edits of docs are noted; memory commands and code reads are not', async () => {
   const root = await docsProject();
   const cases = [
     ['cat docs/traps.md', true],
@@ -356,12 +357,15 @@ test('shell reads of docs are noted; memory commands and code reads are not', as
     assert.equal(result.exitCode, 0, command);
     assert.equal(/human doc/.test(result.context), warned, command);
   }
-  // Codex shapes: argv with bash -lc, and apply_patch as an edit intent.
+  // Codex shapes: argv with bash -lc, and apply_patch on internal docs warns in warn mode and does NOT self-authorize reads.
   const codex = await hook(root, 'pre-tool-use', { session_id: 'codex-1', tool_name: 'shell', tool_input: { command: ['bash', '-lc', 'cat docs/traps.md'] } });
   assert.match(codex.context, /human doc/);
   const patch = '*** Begin Patch\n*** Update File: docs/runbook.md\n@@\n-old\n+new\n*** End Patch\n';
-  assert.equal((await hook(root, 'pre-tool-use', { session_id: 'codex-2', tool_name: 'apply_patch', tool_input: { command: patch } })).stdout, '');
-  assert.equal((await hook(root, 'pre-tool-use', bash('codex-2', 'cat docs/runbook.md'))).stdout, '', 'an edited doc may be read');
+  const patchRes = await hook(root, 'pre-tool-use', { session_id: 'codex-2', tool_name: 'apply_patch', tool_input: { command: patch } });
+  assert.match(patchRes.context, /docs\/runbook\.md/);
+  const blockRoot = await docsProject({ mode: 'block' });
+  assert.equal((await hook(blockRoot, 'pre-tool-use', { session_id: 'codex-3', tool_name: 'apply_patch', tool_input: { command: patch } })).exitCode, 2);
+  assert.equal((await hook(blockRoot, 'pre-tool-use', bash('codex-3', 'cat docs/runbook.md'))).exitCode, 2);
 });
 
 test('an explicit docs request allows doc reads for the rest of the session', async () => {
@@ -376,30 +380,28 @@ test('an explicit docs request allows doc reads for the rest of the session', as
   assert.equal((await hook(root, 'pre-tool-use', read('ask-2', 'docs/runbook.md'))).exitCode, 2);
 });
 
-test('block mode denies unasked reads until the session declares or shows an edit intent', async () => {
+test('block mode denies unasked reads AND edits symmetrically and ignores deprecated docs intent', async () => {
   const root = await docsProject({ mode: 'block' });
   const denied = await hook(root, 'pre-tool-use', read('b1', 'docs/traps.md'));
   assert.equal(denied.exitCode, 2);
-  assert.match(denied.stderr, /mnema stopped this Read call: `docs\/traps\.md` is a human doc/);
-  assert.match(denied.stderr, /docs intent <path>` first/);
+  assert.match(denied.stderr, /mnema stopped this Read call: `docs\/traps\.md` is an internal human doc/);
+  assert.doesNotMatch(denied.stderr, /docs intent/);
   assert.equal((await hook(root, 'pre-tool-use', read('b1', 'docs/traps.md'))).exitCode, 2, 'block is not once per doc');
 
-  // Declaring the intent (the hook sees the command) allows that doc only.
+  // Deprecated docs intent does not unlock reads or edits.
   assert.equal((await hook(root, 'pre-tool-use', bash('b1', '.mnema/bin/mnema docs intent docs/traps.md'))).exitCode, 0);
-  assert.equal((await hook(root, 'pre-tool-use', read('b1', 'docs/traps.md'))).exitCode, 0);
-  assert.equal((await hook(root, 'pre-tool-use', read('b1', 'docs/runbook.md'))).exitCode, 2);
-  // An edit of a doc is an intent too, so re-reading it is allowed.
-  assert.equal((await hook(root, 'pre-tool-use', { session_id: 'b1', tool_name: 'Edit', tool_input: { file_path: join(root, 'docs', 'runbook.md') } })).exitCode, 0);
-  assert.equal((await hook(root, 'pre-tool-use', read('b1', 'docs/runbook.md'))).exitCode, 0);
-  assert.equal((await hook(root, 'pre-tool-use', bash('b2', "sed -i '' 's/a/b/' docs/handoff.md"))).exitCode, 0);
-  assert.equal((await hook(root, 'pre-tool-use', read('b2', 'docs/handoff.md'))).exitCode, 0);
+  assert.equal((await hook(root, 'pre-tool-use', read('b1', 'docs/traps.md'))).exitCode, 2);
+  // Edits to internal docs are blocked symmetrically when the user did not ask.
+  assert.equal((await hook(root, 'pre-tool-use', { session_id: 'b1', tool_name: 'Edit', tool_input: { file_path: join(root, 'docs', 'runbook.md') } })).exitCode, 2);
+  assert.equal((await hook(root, 'pre-tool-use', bash('b2', "sed -i '' 's/a/b/' docs/handoff.md"))).exitCode, 2);
+  assert.equal((await hook(root, 'pre-tool-use', bash('b2', 'echo hi > docs/handoff.md'))).exitCode, 2);
 
   const intent = await runCli(['docs', 'intent', 'docs/traps.md']);
   assert.equal(intent.code, 0);
-  assert.match(intent.stdout, /reads `docs\/traps\.md` to update it for humans/);
+  assert.match(intent.stdout, /Deprecated:.*docs intent/);
 });
 
-test('off mode and the edit-intent decision are pure and predictable', async () => {
+test('off mode and symmetric docs-access decision are pure and predictable', async () => {
   const root = await docsProject({ mode: 'off' });
   assert.equal((await hook(root, 'pre-tool-use', read('o1', 'docs/traps.md'))).stdout, '');
   assert.equal((await hook(root, 'user-prompt-submit', { session_id: 'o1', prompt: 'use the docs' })).stdout, '');
@@ -411,7 +413,7 @@ test('off mode and the edit-intent decision are pure and predictable', async () 
   assert.equal(decideDocsAccess({ mode: 'warn', reads, session: empty }).action, 'warn');
   assert.equal(decideDocsAccess({ mode: 'warn', reads, session: { ...empty, warned: ['docs/traps.md'] } }).action, 'allow');
   assert.equal(decideDocsAccess({ mode: 'block', reads, session: { ...empty, warned: ['docs/traps.md'] } }).action, 'block');
-  assert.equal(decideDocsAccess({ mode: 'block', reads, session: { ...empty, intents: ['docs/traps.md'] } }).action, 'allow');
+  assert.equal(decideDocsAccess({ mode: 'block', reads, session: { ...empty, intents: ['docs/traps.md'] } }).action, 'block');
   assert.equal(decideDocsAccess({ mode: 'block', reads, session: { ...empty, asked_at: T0 } }).action, 'allow');
 });
 
@@ -443,23 +445,14 @@ function editTranscript(root, paths) {
   ].join('\n')}\n`;
 }
 
-test('Stop asks once to update the human docs that cover changed files, then allows reading them', async () => {
+test('Stop never asks to update internal human docs (SSOT retired doc-update loop)', async () => {
   const root = await docsProject({ mode: 'block' });
   const transcript = join(root, 'session.jsonl');
   await writeFile(transcript, editTranscript(root, ['src/deploy.mjs']), 'utf8');
   const stop = await runHook('stop', JSON.stringify({ session_id: 'stop-1', transcript_path: transcript }), { root, env: cleanEnv(), now: NOW });
   assert.equal(stop.exitCode, 0);
-  const answer = JSON.parse(stop.stdout);
-  assert.equal(answer.decision, 'block');
-  assert.match(answer.reason, /- `docs\/runbook\.md` covers `src\/deploy\.mjs`/);
-  assert.match(answer.reason, /update it for human readers, clearly and concisely/);
-  assert.match(answer.reason, /capture the learning in memory/);
-  // Once per session, and the named doc may now be read to update it.
-  const again = await runHook('stop', JSON.stringify({ session_id: 'stop-1', transcript_path: transcript }), { root, env: cleanEnv(), now: NOW });
-  assert.equal(again.stdout, '');
-  assert.equal((await hook(root, 'pre-tool-use', read('stop-1', 'docs/runbook.md'))).exitCode, 0);
-  assert.equal((await hook(root, 'pre-tool-use', read('stop-1', 'docs/traps.md'))).exitCode, 2);
-  // Never while stop_hook_active; the docs themselves are never edited.
+  assert.equal(stop.stdout, '');
+  assert.equal((await hook(root, 'pre-tool-use', read('stop-1', 'docs/runbook.md'))).exitCode, 2);
   assert.equal(await readFile(join(root, 'docs', 'runbook.md'), 'utf8'), DOCS['docs/runbook.md']);
 });
 
@@ -539,7 +532,7 @@ test('import docs retires a placeholder once extraction covers its doc', async (
   assert.deepEqual(payload.legacy_placeholders, { accepted: [], candidates: [] });
 });
 
-test('the scaffold proposes the context patch and writes context.docs_access warn', async () => {
+test('the scaffold proposes the context patch and writes context.docs_access block', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mnema-first-scaffold-'));
   await writeFiles(root, {
     'AGENTS.md': await readFile(join(fixtureDir, 'agents-instructions.md'), 'utf8'),
@@ -554,7 +547,7 @@ test('the scaffold proposes the context patch and writes context.docs_access war
   assert.match(proposal, /^-Check the host clock, then read `docs\/handoff\.md`, then$/m);
   assert.ok(proposal.includes('mnema instructions apply --yes'));
   const policy = JSON.parse((await readFile(join(root, '.mnema', 'policy.yaml'), 'utf8')).split('\n').filter((line) => !line.startsWith('#')).join('\n'));
-  assert.deepEqual(policy.context, { docs_access: 'warn', human_docs: ['docs/**', 'HANDOFF.md'] });
+  assert.deepEqual(policy.context, { docs_access: 'block', human_docs: ['docs/**', 'HANDOFF.md'] });
   // The stored proposal applies cleanly.
   assert.equal((await runCli(['instructions', 'apply', '--yes', '--root', root])).code, 0);
   assert.equal(findContextBlocks(await readFile(join(root, 'AGENTS.md'), 'utf8')).length, 0);
@@ -603,21 +596,34 @@ test('boot context leads with current state, the operator boundary, traps, hando
   assert.deepEqual(kept, order.filter((id) => kept.includes(id)));
 });
 
-test('boot carries a one-line memory coverage note', async () => {
+test('boot silences coverage nags when doc_import.upkeep is false or retired_from_loop is true, and reports when enabled', async () => {
   const root = await docsProject();
-  const boot = await bootMemory(root);
-  assert.deepEqual(boot.coverage.missing, ['docs/handoff.md']);
-  assert.equal(boot.coverage.current, 2);
-  assert.match(boot.text, /Memory coverage: 2 of 3 human doc\(s\) imported and current; not imported: `docs\/handoff\.md`\. Memory may be incomplete there/);
-  // A changed doc and pending doc facts are reported too.
+  // Default doc_import.upkeep is false: changed/incomplete nags are silenced.
   await writeFile(join(root, 'docs', 'traps.md'), `${DOCS['docs/traps.md']}- Another trap.\n`, 'utf8');
   await writeFile(join(root, '.mnema', 'inbox.jsonl'), toJsonl([record('mem_import_doc_pending0001', { status: 'candidate', tags: ['doc-fact'], review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null } })]), 'utf8');
+  const silentBoot = await bootMemory(root);
+  assert.doesNotMatch(silentBoot.text, /changed since import|extraction unfinished/);
+  const silentStart = await hook(root, 'session-start', { source: 'startup' });
+  assert.doesNotMatch(silentStart.context, /changed since import|extraction unfinished|\d+ unfinished/);
+
+  // With doc_import.upkeep: true (and not retired), coverage nags appear.
+  const policyPath = join(root, '.mnema', 'policy.yaml');
+  const currentPolicy = JSON.parse(await readFile(policyPath, 'utf8'));
+  await writeFile(policyPath, JSON.stringify({ ...currentPolicy, doc_import: { upkeep: true } }, null, 2), 'utf8');
   const later = await bootMemory(root);
   assert.match(later.text, /changed since import: `docs\/traps\.md`; 1 doc fact\(s\) await review/);
-  // Session start carries the note and the memory-first line.
   const start = await hook(root, 'session-start', { source: 'startup' });
   assert.match(start.context, /Memory: 1\/3 docs current, 1 not imported, 1 changed since import/);
-  assert.match(start.context, /project docs are for humans: read them only when the user asks/);
+  assert.match(start.context, /internal docs are for humans: read or write them only when the user asks/);
+
+  // retired_from_loop: true silences them even when doc_import.upkeep is true.
+  const covPath = join(root, '.mnema', 'doc-coverage.json');
+  const cov = JSON.parse(await readFile(covPath, 'utf8'));
+  await writeFile(covPath, JSON.stringify({ ...cov, retired_from_loop: true }, null, 2), 'utf8');
+  const retiredBoot = await bootMemory(root);
+  assert.doesNotMatch(retiredBoot.text, /changed since import|extraction unfinished/);
+  const retiredStart = await hook(root, 'session-start', { source: 'startup' });
+  assert.doesNotMatch(retiredStart.context, /changed since import|extraction unfinished|\d+ unfinished/);
 });
 
 test('renderAgentProtocolSection, hasAgentProtocol, classifyToolCall, and docsAccessMessage honor MNEMA_CLI_NAME', () => {
@@ -639,12 +645,11 @@ test('renderAgentProtocolSection, hasAgentProtocol, classifyToolCall, and docsAc
     assert.equal(hasAgentProtocol('run `custom-mem boot --task x`'), true);
 
     const call = classifyToolCall({ tool_name: 'Bash', tool_input: { command: 'custom-mem docs intent docs/traps.md' } }, { docs: { globs: ['docs/*.md'], covered: new Set() }, pathRoot: '/work' });
-    assert.deepEqual(call.edits, ['docs/traps.md']);
-    assert.equal(call.intent, true);
+    assert.deepEqual(call.edits, []);
+    assert.equal(call.intent, false);
 
-    const awCall = classifyToolCall({ tool_name: 'Bash', tool_input: { command: 'aw-memory docs intent docs/traps.md' } }, { docs: { globs: ['docs/*.md'], covered: new Set() }, pathRoot: '/work' });
-    assert.deepEqual(awCall.edits, ['docs/traps.md']);
-    assert.equal(awCall.intent, true);
+    const writeCall = classifyToolCall({ tool_name: 'Bash', tool_input: { command: 'echo x >> docs/traps.md' } }, { docs: { globs: ['docs/*.md'], covered: new Set() }, pathRoot: '/work' });
+    assert.deepEqual(writeCall.edits, ['docs/traps.md']);
 
     const blocked = docsAccessMessage({ action: 'block', paths: ['docs/traps.md'] }, { cli: '/bin/custom-mem', tool: 'Read' });
     assert.match(blocked, /^custom-mem stopped this Read call:/);

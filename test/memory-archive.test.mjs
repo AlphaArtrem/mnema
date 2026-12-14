@@ -42,7 +42,7 @@ async function fixtureProject() {
   const events = await readFile(join(fixtureDir, 'research-heavy.events.jsonl'), 'utf8');
   await writeFile(memoryFile(root, 'events.jsonl'), events, 'utf8');
   const recorded = await runCli(['record', 'open_question', '--root', root, '--subject', 'refresh cadence',
-    '--statement', 'Decide how often the snapshot refreshes.', '--evidence', 'file:docs/plan.md']);
+    '--statement', 'Decide how often the snapshot refreshes.', '--evidence', 'file:docs/plan.md', '--candidate']);
   assert.equal(recorded.code, 0, recorded.stderr);
   await writeFile(memoryFile(root, 'policy.yaml'), `${JSON.stringify({ version: 1, mode: 'block-capable', blocked_commands: ['rm -rf data'] }, null, 2)}\n`, 'utf8');
   assert.equal((await runCli(['project', 'docs', '--root', root])).code, 0);

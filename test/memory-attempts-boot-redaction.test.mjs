@@ -242,11 +242,11 @@ async function freshProject() {
   return { root, events: join(root, '.mnema', 'events.jsonl'), inbox: join(root, '.mnema', 'inbox.jsonl') };
 }
 
-const recordArgs = (statement, root) => ['record', 'decision', '--subject', 'wallet note', '--statement', statement, '--evidence', 'conversation:test', '--root', root];
+const recordArgs = (statement, root, extra = []) => ['record', 'decision', '--subject', 'wallet note', '--statement', statement, '--evidence', 'conversation:test', '--root', root, ...extra];
 
 test('record redacts a seed phrase before it reaches the inbox, and the write is not rejected', async () => {
   const { root, inbox, events } = await freshProject();
-  const out = await run(recordArgs(`Hot wallet seed is ${NUMBERED}`, root));
+  const out = await run(recordArgs(`Hot wallet seed is ${NUMBERED}`, root, ['--candidate']));
   assert.equal(out.code, 0, out.stderr);
   assert.ok(!/abandon|accident/.test(out.stdout), 'stdout echoed the phrase');
   const [candidate] = await readJsonl(inbox);
@@ -333,8 +333,8 @@ test('close-session redacts a seed phrase before cutting subject and quote from 
   const words = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
   const closed = await run(['close-session', '--learned', `The hot wallet backup is ${words} and must never be logged`, '--root', root]);
   assert.equal(closed.code, 0, closed.stderr);
-  const inbox = await readFile(join(root, '.mnema', 'inbox.jsonl'), 'utf8');
+  const events = await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8');
   // Not one seed word may survive in the subject, statement or evidence quote.
-  for (const word of words.split(' ')) assert.ok(!new RegExp(`\\b${word}\\b`).test(inbox), `seed word ${word} leaked`);
-  assert.match(inbox, /\[redacted\]/);
+  for (const word of words.split(' ')) assert.ok(!new RegExp(`\\b${word}\\b`).test(events), `seed word ${word} leaked`);
+  assert.match(events, /\[redacted\]/);
 });

@@ -62,7 +62,7 @@ test('mnema setup cursor installs hooks and the alwaysApply rule, and adds MCP o
   assert.ok(hooks.hooks.sessionStart);
   assert.ok(hooks.hooks.beforeSubmitPrompt);
   assert.ok(hooks.hooks.preToolUse);
-  assert.equal(hooks.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|Read|Grep');
+  assert.equal(hooks.hooks.preToolUse[0].matcher, 'Shell|Write|Edit|StrReplace|MultiEdit|EditNotebook|Read|Grep|Glob|Delete|ApplyPatch|apply_patch');
   assert.equal(hooks.hooks.beforeShellExecution, undefined);
   assert.ok(hooks.hooks.preCompact);
   assert.ok(hooks.hooks.stop);

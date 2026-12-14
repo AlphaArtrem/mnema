@@ -984,3 +984,64 @@ test('renderOpenCodePluginIndex checks .aw/memory before .mnema when MNEMA_CLI_N
   const mnemaIdx = renderOpenCodePluginIndex({ bin: cli, user: true, env: cleanEnv() });
   assert.ok(mnemaIdx.indexOf("'.mnema'") < mnemaIdx.indexOf("'.aw', 'memory'"), 'standalone index checks .mnema before .aw/memory');
 });
+
+test('OpenCode pre-tool-use enforces docs_access block across read/write/edit/multiedit/grep/glob/patch and exempts built product_docs', async (t) => {
+  const dir = await fixture(t);
+  const root = join(dir, 'repo');
+  await mkdir(join(root, 'docs'), { recursive: true });
+  await mkdir(join(root, 'website', 'docs'), { recursive: true });
+  await execFile('git', ['init', '-q'], { cwd: root });
+  await initMemoryProject(root);
+  await writeFile(join(root, 'docs', 'internal.md'), '# Internal\n', 'utf8');
+  await writeFile(join(root, 'website', 'docusaurus.config.js'), 'module.exports = {};\n', 'utf8');
+  await writeFile(join(root, 'website', 'docs', 'intro.md'), '# Intro\n', 'utf8');
+
+  for (const [tool, input] of [
+    ['read', { filePath: join(root, 'docs', 'internal.md') }],
+    ['write', { filePath: join(root, 'docs', 'internal.md'), content: 'x' }],
+    ['edit', { filePath: join(root, 'docs', 'internal.md'), new_string: 'x' }],
+    ['multiedit', { filePath: join(root, 'docs', 'internal.md'), edits: [] }],
+    ['grep', { path: join(root, 'docs'), pattern: 'Internal' }],
+    ['glob', { path: join(root, 'docs'), pattern: '*.md' }],
+    ['patch', { patchText: '*** Begin Patch\n*** Update File: docs/internal.md\n@@\n-# Internal\n+# X\n*** End Patch' }],
+  ]) {
+    const res = await runHook('pre-tool-use', JSON.stringify({
+      sessionID: 'ses-oc-p2',
+      cwd: root,
+      tool,
+      input,
+    }), { root, env: cleanEnv({ HOME: dir }), opencode: true, opencodeUser: false, spawnImpl: noopSpawn });
+    assert.equal(res.exitCode, 0);
+    assert.equal(JSON.parse(res.stdout).decision, 'deny', `expected deny for OpenCode ${tool}`);
+  }
+
+  // Built product_docs exempted
+  const prodRes = await runHook('pre-tool-use', JSON.stringify({
+    sessionID: 'ses-oc-p2',
+    cwd: root,
+    tool: 'edit',
+    input: { filePath: join(root, 'website', 'docs', 'intro.md') },
+  }), { root, env: cleanEnv({ HOME: dir }), opencode: true, opencodeUser: false, spawnImpl: noopSpawn });
+  assert.equal(JSON.parse(prodRes.stdout).decision, 'allow');
+
+  // Explicit user prompt unlocks OpenCode reads & edits
+  await runHook('user-prompt-submit', JSON.stringify({
+    sessionID: 'ses-oc-p2',
+    cwd: root,
+    prompt: 'Please update docs/internal.md',
+  }), { root, env: cleanEnv({ HOME: dir }), opencode: true, opencodeUser: false, spawnImpl: noopSpawn });
+  const unlocked = await runHook('pre-tool-use', JSON.stringify({
+    sessionID: 'ses-oc-p2',
+    cwd: root,
+    tool: 'edit',
+    input: { filePath: join(root, 'docs', 'internal.md') },
+  }), { root, env: cleanEnv({ HOME: dir }), opencode: true, opencodeUser: false, spawnImpl: noopSpawn });
+  assert.equal(JSON.parse(unlocked.stdout).decision, 'allow');
+
+  const ocNormalized = normalizeOpenCodeInput({
+    sessionID: 'ses-oc-tilde',
+    tool: 'grep',
+    input: { path: '~/docs', pattern: 'x' },
+  });
+  assert.ok(!ocNormalized.tool_input.path.startsWith('~'), 'OpenCode tool_input.path expands ~');
+});
