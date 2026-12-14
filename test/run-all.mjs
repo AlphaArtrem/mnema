@@ -11,6 +11,7 @@ const QUICK_TESTS = [
   'mnema-setup.test.mjs',
   'memory-cursor-hooks.test.mjs',
   'memory-copilot-hooks.test.mjs',
+  'memory-opencode-hooks.test.mjs',
   'codex-project-parity.test.mjs',
   'codex-user-hooks.test.mjs',
   'memory-antigravity-hooks.test.mjs',

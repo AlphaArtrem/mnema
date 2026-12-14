@@ -1,7 +1,7 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,6 +14,7 @@ import {
   runCodexDoctor,
   runCopilotDoctor,
   runCursorDoctor,
+  runOpenCodeDoctor,
   runHarnessDoctor,
 } from '../lib/memory/harness-doctor.mjs';
 import { applyUserHooks, hookCommand } from '../lib/memory/hook-install.mjs';
@@ -175,8 +176,8 @@ async function createHealthyFixture(base, { now = new Date('2026-12-13T12:00:00Z
   };
 }
 
-test('SUPPORTED_HARNESSES lists claude, codex, cursor, copilot, antigravity and runHarnessDoctor rejects unknown harness', async () => {
-  assert.deepEqual(SUPPORTED_HARNESSES, ['claude', 'codex', 'cursor', 'copilot', 'antigravity']);
+test('SUPPORTED_HARNESSES lists claude, codex, cursor, copilot, antigravity, opencode and runHarnessDoctor rejects unknown harness', async () => {
+  assert.deepEqual(SUPPORTED_HARNESSES, ['claude', 'codex', 'cursor', 'copilot', 'antigravity', 'opencode']);
   await assert.rejects(
     () => runHarnessDoctor({ harness: 'unknown-harness' }),
     /unsupported harness/i,
@@ -1241,7 +1242,7 @@ test('CLI: mnema doctor --harness codex and --harness antigravity (--json and te
 
   const helpRes = await runCli(['doctor', '--help'], { cwd: emptyCwd, env: cxEnv });
   assert.equal(helpRes.code, 0);
-  assert.match(helpRes.stdout, /--harness claude\|codex\|cursor\|copilot\|antigravity/);
+  assert.match(helpRes.stdout, /--harness claude\|codex\|cursor\|copilot\|antigravity\|opencode/);
 });
 
 test('runCodexDoctor and runAntigravityDoctor resolve default ~/.codex/hooks.json and ~/.gemini/config/hooks.json when CODEX_HOME and GEMINI_CONFIG_DIR are unset', async (t) => {
@@ -1449,8 +1450,9 @@ async function createCursorFixture(base, { now = new Date('2026-12-13T12:00:00Z'
   const env = {
     ...process.env,
     HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
     MNEMA_DISCOVERY: 'off',
-    PATH: withRtk ? `${rtkBinDir}:${process.env.PATH ?? ''}` : '/usr/bin:/bin',
+    PATH: withRtk ? `${rtkBinDir}${delimiter}${process.env.PATH ?? ''}` : '/usr/bin:/bin',
     ...(storeDir === '.aw/memory' ? { MNEMA_STORE_DIR: '.aw/memory' } : {}),
     ...(cliName !== 'mnema' ? { MNEMA_CLI_NAME: cliName } : {}),
   };
@@ -1630,8 +1632,9 @@ async function createCopilotFixture(base, {
   const env = {
     ...process.env,
     HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
     MNEMA_DISCOVERY: 'off',
-    PATH: withRtk ? `${rtkBinDir}:${process.env.PATH ?? ''}` : '/usr/bin:/bin',
+    PATH: withRtk ? `${rtkBinDir}${delimiter}${process.env.PATH ?? ''}` : '/usr/bin:/bin',
     ...(storeDir === '.aw/memory' ? { MNEMA_STORE_DIR: '.aw/memory' } : {}),
     ...(cliName !== 'mnema' ? { MNEMA_CLI_NAME: cliName } : {}),
   };
@@ -1739,4 +1742,170 @@ test('CLI: mnema doctor --harness copilot --json', async (t) => {
   assert.equal(parsed.harness, 'copilot');
   assert.equal(parsed.checks.hooks.ok, true);
   assert.equal(parsed.checks.hooks.path, join(cop.home, '.copilot', 'hooks', 'aw-hooks.json'));
+});
+
+async function createOpenCodeFixture(base, {
+  now = new Date('2026-12-13T12:00:00Z'),
+  storeDir = '.mnema',
+  cliName = 'mnema',
+  withRtk = false,
+} = {}) {
+  const home = join(base, 'home');
+  const opencodeDir = join(home, '.config', 'opencode');
+  const pluginDir = join(opencodeDir, 'plugins', 'mnema');
+  const agentsDir = join(opencodeDir, 'agents');
+  const sharedAgents = join(home, '.agents');
+  const sharedSkills = join(sharedAgents, 'skills');
+  const sharedRefs = join(sharedAgents, 'references');
+  const projectRoot = join(base, 'repo');
+  const binScript = join(base, 'bin', 'mnema.mjs');
+  const rtkBinDir = join(base, 'rtk-bin');
+  const rtkBin = join(rtkBinDir, process.platform === 'win32' ? 'rtk.exe' : 'rtk');
+
+  await mkdir(opencodeDir, { recursive: true });
+  await mkdir(agentsDir, { recursive: true });
+  await mkdir(sharedSkills, { recursive: true });
+  await mkdir(sharedRefs, { recursive: true });
+  await mkdir(dirname(binScript), { recursive: true });
+  await writeFile(binScript, '#!/usr/bin/env node\n', 'utf8');
+
+  if (withRtk) {
+    await mkdir(rtkBinDir, { recursive: true });
+    await writeFile(rtkBin, '#!/bin/sh\nexit 0\n', 'utf8');
+    if (process.platform !== 'win32') await chmod(rtkBin, 0o755);
+  }
+
+  await createMemoryStore(projectRoot, {
+    storeDir,
+    upkeepLast: {
+      schema: 'mnema.upkeep-run.v1',
+      finished_at: new Date(now.getTime() - 2 * 3_600_000).toISOString(),
+      status: 'ok',
+    },
+    hookLog: `${new Date(now.getTime() - 3_600_000).toISOString()} session-start info ok\n`,
+  });
+
+  await applyUserHooks({ action: 'install', target: 'opencode', settingsPath: pluginDir, bin: binScript, env: process.env, home });
+  if (withRtk) {
+    await writeFile(join(pluginDir, 'rtk.json'), `${JSON.stringify({ enabled: true }, null, 2)}\n`, 'utf8');
+  }
+
+  await writeFile(join(opencodeDir, 'AGENTS.md'), '# OpenCode Instructions\nUse project memory first.\n', 'utf8');
+  await symlink(sharedSkills, join(opencodeDir, 'skills'));
+  await symlink(sharedRefs, join(opencodeDir, 'references'));
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    await writeFile(join(agentsDir, `${role}.md`), `# ${role}\n`, 'utf8');
+  }
+
+  // Valid JSONC opencode.jsonc without mnema/aw-memory MCP entries
+  await writeFile(join(opencodeDir, 'opencode.jsonc'), '{\n  // OpenCode config\n  "model": "anthropic/claude-sonnet-4-5",\n  "mcp": {\n    "other": { "type": "local", "command": ["node"] },\n  },\n}\n', 'utf8');
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    MNEMA_DISCOVERY: 'off',
+    PATH: withRtk ? `${rtkBinDir}${delimiter}${process.env.PATH ?? ''}` : '/usr/bin:/bin',
+    ...(storeDir === '.aw/memory' ? { MNEMA_STORE_DIR: '.aw/memory' } : {}),
+    ...(cliName !== 'mnema' ? { MNEMA_CLI_NAME: cliName } : {}),
+  };
+
+  const scheduleStatusFn = async () => ({
+    ok: true,
+    installed: true,
+    bin: binScript,
+    bin_exists: true,
+    schedulers: [{ scheduler: 'launchd', installed: true, loaded: true }],
+    projects: [{ root: projectRoot, registered_at: new Date(now.getTime() - 48 * 3_600_000).toISOString() }],
+  });
+
+  return { home, opencodeDir, pluginDir, projectRoot, binScript, rtkBin, env, now, scheduleStatusFn };
+}
+
+test('runOpenCodeDoctor passes on healthy standalone and aw-memory fixtures (with RTK and JSONC opencode.jsonc)', async (t) => {
+  for (const cfg of [
+    { storeDir: '.mnema', cliName: 'mnema', withRtk: false },
+    { storeDir: '.aw/memory', cliName: 'aw-memory', withRtk: true },
+  ]) {
+    const base = await tempDir('mnema-doctor-opencode-ok-');
+    t.after(() => rm(base, { recursive: true, force: true }));
+    const oc = await createOpenCodeFixture(base, cfg);
+    const report = await runHarnessDoctor({
+      harness: 'opencode',
+      root: oc.projectRoot,
+      opencodeDir: oc.opencodeDir,
+      env: oc.env,
+      home: oc.home,
+      now: oc.now,
+      scheduleStatusFn: oc.scheduleStatusFn,
+    });
+    assert.equal(report.harness, 'opencode');
+    assert.equal(report.healthy, true, JSON.stringify(report.issues));
+    assert.deepEqual(Object.keys(report.checks), ['hooks', 'rtk', 'scheduler', 'global_files', 'hook_errors']);
+    assert.equal(report.summary.total, 5);
+    assert.equal(report.summary.passed, 5);
+    assert.equal(report.checks.rtk.rtk_available, cfg.withRtk);
+    assert.equal(report.checks.rtk.hook_configured, cfg.withRtk);
+    assert.equal(report.checks.global_files.opencode_dir, oc.opencodeDir);
+    const text = renderHarnessDoctorText(report);
+    assert.match(text, /Harness doctor \(opencode\): healthy \(5\/5 checks passed\)/);
+  }
+});
+
+test('runOpenCodeDoctor detects Cellar node, missing CLI, missing RTK, missing aw-memory files, invalid JSONC, and stale mnema MCP', async (t) => {
+  const base = await tempDir('mnema-doctor-opencode-fail-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const oc = await createOpenCodeFixture(base, { storeDir: '.aw/memory', cliName: 'aw-memory', withRtk: true });
+
+  // Inject Cellar node path and missing CLI into index.mjs, remove rtk.json
+  const idxPath = join(oc.pluginDir, 'index.mjs');
+  let idxText = await readFile(idxPath, 'utf8');
+  idxText = idxText.replace(/const NODE_BIN = .*;/, `const NODE_BIN = "/opt/homebrew/Cellar/node/26.15.0/bin/node";`);
+  idxText = idxText.replace(/const CLI_BIN = .*;/, `const CLI_BIN = ${JSON.stringify(join(base, 'missing-opencode-cli.mjs'))};`);
+  await writeFile(idxPath, idxText, 'utf8');
+  await rm(join(oc.pluginDir, 'rtk.json'));
+
+  // Remove required aw-memory files & add stale mnema MCP + invalid JSON
+  await rm(join(oc.opencodeDir, 'AGENTS.md'));
+  await rm(join(oc.opencodeDir, 'agents', 'scout.md'));
+  await writeFile(join(oc.opencodeDir, 'opencode.jsonc'), '{\n  "mcp": {\n    "aw-memory": { "type": "local", "command": ["node"] }\n  }\n}\n', 'utf8');
+  await writeFile(join(oc.opencodeDir, 'opencode.json'), '{bad json', 'utf8');
+
+  const report = await runOpenCodeDoctor({
+    root: oc.projectRoot,
+    opencodeDir: oc.opencodeDir,
+    env: oc.env,
+    home: oc.home,
+    now: oc.now,
+    scheduleStatusFn: oc.scheduleStatusFn,
+  });
+
+  assert.equal(report.healthy, false);
+  assert.equal(report.checks.hooks.ok, false);
+  assert.ok(report.checks.hooks.cellar_node_paths.some((item) => item.path.includes('/Cellar/node/26.15.0/')));
+  assert.ok(report.checks.hooks.broken_targets.some((item) => item.path.endsWith('missing-opencode-cli.mjs')));
+  assert.equal(report.checks.rtk.ok, false);
+  assert.equal(report.checks.global_files.ok, false);
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'missing_global_file' && f.file === 'AGENTS.md'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'missing_global_file' && f.file.includes('scout.md')));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'stale_opencode_mcp' && f.file === 'opencode.jsonc'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.file === 'opencode.json'));
+});
+
+test('CLI: mnema doctor --harness opencode --json', async (t) => {
+  const base = await tempDir('mnema-doctor-opencode-cli-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const emptyCwd = join(base, 'empty-cwd');
+  await mkdir(emptyCwd, { recursive: true });
+  const oc = await createOpenCodeFixture(join(base, 'oc'));
+
+  const res = await runCli(['doctor', '--harness', 'opencode', '--json'], {
+    cwd: emptyCwd,
+    env: { ...oc.env, MNEMA_HOME: join(base, 'mnema-home-oc') },
+  });
+  assert.equal(res.code, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.harness, 'opencode');
+  assert.equal(parsed.checks.hooks.ok, true);
+  assert.equal(parsed.checks.hooks.path, join(oc.home, '.config', 'opencode', 'plugins', 'mnema'));
 });
