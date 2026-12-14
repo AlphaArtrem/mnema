@@ -530,9 +530,9 @@ test('Generated OpenCode plugin index.mjs executes all hooks against mock OpenCo
   };
   await writeFile(memoryPaths(root).policy, `${JSON.stringify(withAiOff(policy), null, 2)}\n`, 'utf8');
 
-  // Fake rtk binary that rewrites `git status` -> `rtk git status`
+  // Fake rtk binary matching rtk 0.51.0 rewrite (exit 3 on rewrite, exit 1 otherwise)
   const rtkPath = join(fakeBinDir, 'rtk');
-  await writeFile(rtkPath, '#!/bin/sh\nif [ "$1" = "rewrite" ]; then shift; echo "rtk $*"; exit 0; fi\nexit 1\n', 'utf8');
+  await writeFile(rtkPath, '#!/bin/sh\nif [ "$1" = "rewrite" ]; then shift; printf "rtk %s" "$*"; exit 3; fi\nexit 1\n', 'utf8');
   await chmod(rtkPath, 0o755);
 
   const pluginDir = join(dir, 'plugin');
