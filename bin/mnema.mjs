@@ -76,7 +76,7 @@ import { exportSharedLessons, proposeSharedLesson, reviewSharedLesson } from '..
 import { planAdoption, scaffoldProject } from '../lib/memory/scaffold.mjs';
 import { docImportPlanPayload, planDocImport, renderDocImportPlan } from '../lib/memory/doc-import-plan.mjs';
 import { applyInstructions, instructionsStatus, proposeInstructions } from '../lib/memory/instructions.mjs';
-import { antigravityEmptyStdout, cursorEmptyStdout, runHookCli, writeHookLog } from '../lib/memory/hooks.mjs';
+import { antigravityEmptyStdout, copilotEmptyStdout, cursorEmptyStdout, runHookCli, writeHookLog } from '../lib/memory/hooks.mjs';
 import { renderHarnessDoctorText, runHarnessDoctor } from '../lib/memory/harness-doctor.mjs';
 import { armBackgroundHardStop, backgroundHardStopSeconds, hardStopProcess } from '../lib/memory/background-hard-stop.mjs';
 import { isRedirected, isStore, resolveCliRoot, rootRefusal } from '../lib/memory/memory-root.mjs';
@@ -241,7 +241,7 @@ function usageBody() {
     '                  [--command <text>]... [--no-learning <reason>] [--commits <n>] [--strict] [--dry-run]',
     '                  [--created-by agent|human] [--root <dir>] [--json]',
     '                  exit 0 closed, 2 strict check failed, 1 error',
-    '  mnema doctor [--harness claude|codex|antigravity] [--root <dir>] [--json]',
+    '  mnema doctor [--harness claude|codex|cursor|copilot|antigravity] [--root <dir>] [--json]',
     '  mnema project docs [--root <dir>] [--include-candidates] [--check]',
     '  mnema project docs --sync-blocks <doc...> [--check] [--root <dir>] [--json]',
     '                 --check writes nothing; exit 0 current, 2 out of date, 1 error',
@@ -312,12 +312,12 @@ function usageBody() {
     '                 proposes agent instructions, installs hooks (default claude,git) and the nightly upkeep',
     '                 schedule (default local; user-level, printed with how to remove it); never overwrites',
     '                 an existing file except to merge mnema hooks into harness hook config',
-    '  mnema hooks install|uninstall [--targets <claude,codex,antigravity,git,pre-commit>] [--dry-run] [--root <dir>] [--json]',
-    '  mnema hooks install|uninstall --user [--targets <claude|codex|antigravity>] [--settings <path>]   (gated hooks; default target claude)',
+    '  mnema hooks install|uninstall [--targets <claude,codex,cursor,copilot,antigravity,git,pre-commit>] [--dry-run] [--root <dir>] [--json]',
+    '  mnema hooks install|uninstall --user [--targets <claude|codex|cursor|copilot|antigravity>] [--settings <path>]   (gated hooks; default target claude)',
     '  mnema hooks status [--root <dir>] [--json]',
-    '                 merges hooks into .claude/settings.json, .codex/hooks.json, or .agents/hooks.json, keeping user hooks;',
+    '                 merges hooks into .claude/settings.json, .codex/hooks.json, .cursor/hooks.json, .github/hooks/aw-hooks.json, or .agents/hooks.json, keeping user hooks;',
     '                 git hooks honour core.hooksPath and chain an existing hook',
-    '  mnema hook session-start|user-prompt-submit|pre-tool-use|post-invocation|stop|session-end|pre-compact|subagent-start|pre-commit|post-commit [--root <dir>]',
+    '  mnema hook session-start|user-prompt-submit|pre-tool-use|post-tool-use|post-invocation|stop|session-end|pre-compact|subagent-start|pre-commit|post-commit [--root <dir>]',
     '                 harness hook entrypoint: reads hook JSON on stdin; fails open (exit 0) on errors;',
     '                 exit 2 only when the guard blocks',
     '  mnema merge-driver <base> <ours> <theirs> [<pathname>]',
@@ -329,13 +329,13 @@ function usageBody() {
     '                 [--schedule] [--ai <provider>] [--embeddings <provider>] [--status] [--dry-run] [--verbose] [--root <dir>] [--json]',
     '                 guided setup: finds your AI apps, shows what is connected, and lets you change it. At a terminal it',
     '                 asks questions; --yes accepts what it found; --apps claude-code,cursor,... names apps directly',
-    '                 (claude-code, claude-desktop, codex, chatgpt-desktop, antigravity, cursor, vscode, generic).',
+    '                 (claude-code, claude-desktop, codex, chatgpt-desktop, antigravity, cursor, copilot, vscode, generic).',
     '                 MCP is on by default only for apps without hooks (claude-desktop, chatgpt-desktop, vscode);',
     '                 --mcp also adds it for hook apps, and an existing MCP entry is kept. MCP is global by default',
     '                 (--mcp-scope project: this project only); --scope covers hooks. --status only reports and writes',
     '                 nothing; --dry-run shows the plan; run it again any time to change things',
-    '  mnema setup <claude|codex|cursor|antigravity|git|pre-commit|all>... [--user] [--dry-run] [--root <dir>] [--json]',
-    '                 direct setup of agent hooks (and the Cursor rule; --mcp adds Cursor MCP); "all" covers claude,codex,cursor,antigravity,git',
+    '  mnema setup <claude|codex|cursor|copilot|antigravity|git|pre-commit|all>... [--user] [--dry-run] [--root <dir>] [--json]',
+    '                 direct setup of agent hooks (and the Cursor rule; --mcp adds Cursor MCP); "all" covers claude,codex,cursor,copilot,antigravity,git',
   ];
 }
 
@@ -349,7 +349,7 @@ function coreUsage() {
     '  mnema status [--root <dir>] [--json]                  check memory status (auto-initializes git repos)',
     '  mnema bootstrap-repo --name <n> | --decline           initialize git + memory in a non-git folder',
     '  mnema setup [--yes] [--apps <list>] [--status]        connect your AI apps (guided; run again to change)',
-    '  mnema setup <claude|codex|cursor|antigravity|git|all> [--user] [--dry-run]',
+    '  mnema setup <claude|codex|cursor|copilot|antigravity|git|all> [--user] [--dry-run]',
     '                                                        wire hooks directly (plus the Cursor rule; --mcp adds Cursor MCP)',
     '  mnema boot [--lite | --task "<text>"] [--json]        print budgeted session context card',
     '  mnema search "<query>" [--limit <n>] [--full]         search accepted project memory',
@@ -1998,12 +1998,12 @@ async function commandHooks(options) {
   }
   if (options.user) {
     const targets = unwrap(normalizeHookTargets(options.hooks ?? 'claude')).targets;
-    if (targets.length !== 1 || !['claude', 'codex', 'cursor', 'antigravity'].includes(targets[0])) {
-      throw new Error('user-level hooks require one target: claude, codex, cursor, or antigravity');
+    if (targets.length !== 1 || !['claude', 'codex', 'cursor', 'copilot', 'antigravity'].includes(targets[0])) {
+      throw new Error('user-level hooks require one target: claude, codex, cursor, copilot, or antigravity');
     }
     const result = await applyUserHooks({ action, target: targets[0], settingsPath: options.settings, dryRun: Boolean(options.dryRun) });
     if (options.json) writeStructured(result);
-    else process.stdout.write(renderHookChanges(result, { heading: `# User-level Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})`, codexUser: targets[0] === 'codex', cursorUser: targets[0] === 'cursor', antigravityUser: targets[0] === 'antigravity' }));
+    else process.stdout.write(renderHookChanges(result, { heading: `# User-level Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})`, codexUser: targets[0] === 'codex', cursorUser: targets[0] === 'cursor', copilotUser: targets[0] === 'copilot', antigravityUser: targets[0] === 'antigravity' }));
     return;
   }
   const targets = unwrap(normalizeHookTargets(options.hooks)).targets;
@@ -2016,7 +2016,7 @@ async function commandHooks(options) {
   else process.stdout.write(renderHookChanges(result, { heading: `# Project Memory Hooks (${action}${result.dry_run ? ', dry run' : ''})` }));
 }
 
-const SETUP_ALL_TARGETS = ['claude', 'codex', 'cursor', 'antigravity', 'git'];
+const SETUP_ALL_TARGETS = ['claude', 'codex', 'cursor', 'copilot', 'antigravity', 'git'];
 
 // Runs the guided setup and returns its result. Prompts and the report go to
 // stderr when stdout is not a terminal, so piped stdout stays clean.
@@ -2064,9 +2064,9 @@ async function commandSetup(options) {
   const wantsMcp = Boolean(options.setup?.mcp);
 
   if (options.user) {
-    const harnessTargets = targets.filter((t) => ['claude', 'codex', 'cursor', 'antigravity'].includes(t));
+    const harnessTargets = targets.filter((t) => ['claude', 'codex', 'cursor', 'copilot', 'antigravity'].includes(t));
     if (harnessTargets.length === 0) {
-      throw new Error('setup --user requires at least one harness target: claude, codex, cursor, or antigravity');
+      throw new Error('setup --user requires at least one harness target: claude, codex, cursor, copilot, or antigravity');
     }
     const changes = [];
     for (const target of harnessTargets) {
@@ -2438,6 +2438,8 @@ if (argv[0] === 'merge-driver') {
       process.stdout.write(antigravityEmptyStdout(argv[1]));
     } else if (argv.includes('--cursor') || argv.includes('--cursor-user')) {
       process.stdout.write(cursorEmptyStdout(argv[1]));
+    } else if (argv.includes('--copilot') || argv.includes('--copilot-user')) {
+      process.stdout.write(copilotEmptyStdout(argv[1]));
     }
     process.stderr.write(`mnema hook: ${error.message} (continuing)\n`);
     process.exitCode = 0;

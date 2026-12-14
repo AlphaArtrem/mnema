@@ -87,17 +87,18 @@ test('mnema setup rejects --mcp together with --no-mcp', async (t) => {
   });
 });
 
-test('mnema setup all wires claude, codex, cursor, antigravity, and git', async (t) => {
+test('mnema setup all wires claude, codex, cursor, copilot, antigravity, and git', async (t) => {
   const root = await fixture(t);
   await execFile('git', ['init', '-q'], { cwd: root });
   await runCli(['init'], root);
   const fakeHome = await fixture(t);
 
   const res = JSON.parse((await runCli(['setup', 'all', '--json'], root, { HOME: fakeHome, MNEMA_USER_SETTINGS: join(fakeHome, '.claude', 'settings.json') })).stdout);
-  assert.deepEqual(res.targets, ['claude', 'codex', 'cursor', 'antigravity', 'git']);
+  assert.deepEqual(res.targets, ['claude', 'codex', 'cursor', 'copilot', 'antigravity', 'git']);
   await access(join(root, '.claude', 'settings.json'));
   await access(join(root, '.codex', 'hooks.json'));
   await access(join(root, '.cursor', 'hooks.json'));
+  await access(join(root, '.github', 'hooks', 'aw-hooks.json'));
   await assert.rejects(access(join(root, '.cursor', 'mcp.json')));
   await access(join(root, '.agents', 'hooks.json'));
   await access(join(root, '.git', 'hooks', 'post-commit'));

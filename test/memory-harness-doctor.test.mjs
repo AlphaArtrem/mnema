@@ -12,6 +12,7 @@ import {
   runAntigravityDoctor,
   runClaudeDoctor,
   runCodexDoctor,
+  runCopilotDoctor,
   runCursorDoctor,
   runHarnessDoctor,
 } from '../lib/memory/harness-doctor.mjs';
@@ -174,8 +175,8 @@ async function createHealthyFixture(base, { now = new Date('2026-12-13T12:00:00Z
   };
 }
 
-test('SUPPORTED_HARNESSES lists claude, codex, cursor, antigravity and runHarnessDoctor rejects unknown harness', async () => {
-  assert.deepEqual(SUPPORTED_HARNESSES, ['claude', 'codex', 'cursor', 'antigravity']);
+test('SUPPORTED_HARNESSES lists claude, codex, cursor, copilot, antigravity and runHarnessDoctor rejects unknown harness', async () => {
+  assert.deepEqual(SUPPORTED_HARNESSES, ['claude', 'codex', 'cursor', 'copilot', 'antigravity']);
   await assert.rejects(
     () => runHarnessDoctor({ harness: 'unknown-harness' }),
     /unsupported harness/i,
@@ -1240,7 +1241,7 @@ test('CLI: mnema doctor --harness codex and --harness antigravity (--json and te
 
   const helpRes = await runCli(['doctor', '--help'], { cwd: emptyCwd, env: cxEnv });
   assert.equal(helpRes.code, 0);
-  assert.match(helpRes.stdout, /--harness claude\|codex\|antigravity/);
+  assert.match(helpRes.stdout, /--harness claude\|codex\|cursor\|copilot\|antigravity/);
 });
 
 test('runCodexDoctor and runAntigravityDoctor resolve default ~/.codex/hooks.json and ~/.gemini/config/hooks.json when CODEX_HOME and GEMINI_CONFIG_DIR are unset', async (t) => {
@@ -1558,4 +1559,184 @@ test('CLI: mnema doctor --harness cursor --json', async (t) => {
   assert.equal(parsed.harness, 'cursor');
   assert.equal(parsed.checks.hooks.ok, true);
   assert.equal(parsed.checks.hooks.path, join(cur.home, '.cursor', 'hooks.json'));
+});
+
+async function createCopilotFixture(base, {
+  now = new Date('2026-12-13T12:00:00Z'),
+  storeDir = '.mnema',
+  cliName = 'mnema',
+  withRtk = false,
+  rtkShell = 'bash',
+  agentExt = '.agent.md',
+} = {}) {
+  const home = join(base, 'home');
+  const copilotDir = join(home, '.copilot');
+  const hooksDir = join(copilotDir, 'hooks');
+  const agentsDir = join(copilotDir, 'agents');
+  const vscodeUserDir = join(base, 'vscode-user');
+  const sharedAgents = join(home, '.agents');
+  const sharedSkills = join(sharedAgents, 'skills');
+  const sharedRefs = join(sharedAgents, 'references');
+  const projectRoot = join(base, 'repo');
+  const binScript = join(base, 'bin', 'mnema.mjs');
+  const rtkBinDir = join(base, 'rtk-bin');
+  const rtkBin = join(rtkBinDir, process.platform === 'win32' ? 'rtk.exe' : 'rtk');
+
+  await mkdir(hooksDir, { recursive: true });
+  await mkdir(agentsDir, { recursive: true });
+  await mkdir(vscodeUserDir, { recursive: true });
+  await mkdir(sharedSkills, { recursive: true });
+  await mkdir(sharedRefs, { recursive: true });
+  await mkdir(dirname(binScript), { recursive: true });
+  await writeFile(binScript, '#!/usr/bin/env node\n', 'utf8');
+
+  if (withRtk) {
+    await mkdir(rtkBinDir, { recursive: true });
+    await writeFile(rtkBin, '#!/bin/sh\nexit 0\n', 'utf8');
+    if (process.platform !== 'win32') await chmod(rtkBin, 0o755);
+  }
+
+  await createMemoryStore(projectRoot, {
+    storeDir,
+    upkeepLast: {
+      schema: 'mnema.upkeep-run.v1',
+      finished_at: new Date(now.getTime() - 2 * 3_600_000).toISOString(),
+      status: 'ok',
+    },
+    hookLog: `${new Date(now.getTime() - 3_600_000).toISOString()} session-start info ok\n`,
+  });
+
+  const settingsPath = join(hooksDir, 'aw-hooks.json');
+  await applyUserHooks({ action: 'install', target: 'copilot', settingsPath, bin: binScript, env: process.env, home });
+  if (withRtk) {
+    const parsed = JSON.parse(await readFile(settingsPath, 'utf8'));
+    const rtkEntry = rtkShell === 'powershell'
+      ? { type: 'command', powershell: `if (Get-Command rtk -ErrorAction SilentlyContinue) { rtk hook copilot }`, timeoutSec: 5 }
+      : { type: 'command', bash: `"${rtkBin}" hook copilot`, timeoutSec: 5 };
+    parsed.hooks.preToolUse.push(rtkEntry);
+    await writeFile(settingsPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+  }
+
+  await writeFile(join(copilotDir, 'copilot-instructions.md'), '# Copilot Instructions\nUse project memory first.\n', 'utf8');
+  await symlink(sharedSkills, join(copilotDir, 'skills'));
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    await writeFile(join(agentsDir, `${role}${agentExt}`), `# ${role}\n`, 'utf8');
+  }
+
+  // Valid JSONC VS Code settings.json (comments + trailing commas) and clean mcp.json
+  await writeFile(join(vscodeUserDir, 'settings.json'), '{\n  // User setting\n  "editor.tabSize": 2,\n  /* block */\n  "chat.hooks.enabled": true,\n}\n', 'utf8');
+  await writeFile(join(vscodeUserDir, 'mcp.json'), '{\n  // servers\n  "servers": {\n    "other": { "command": "node" },\n  },\n}\n', 'utf8');
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    MNEMA_DISCOVERY: 'off',
+    PATH: withRtk ? `${rtkBinDir}:${process.env.PATH ?? ''}` : '/usr/bin:/bin',
+    ...(storeDir === '.aw/memory' ? { MNEMA_STORE_DIR: '.aw/memory' } : {}),
+    ...(cliName !== 'mnema' ? { MNEMA_CLI_NAME: cliName } : {}),
+  };
+
+  const scheduleStatusFn = async () => ({
+    ok: true,
+    installed: true,
+    bin: binScript,
+    bin_exists: true,
+    schedulers: [{ scheduler: 'launchd', installed: true, loaded: true }],
+    projects: [{ root: projectRoot, registered_at: new Date(now.getTime() - 48 * 3_600_000).toISOString() }],
+  });
+
+  return { home, copilotDir, vscodeUserDir, settingsPath, projectRoot, binScript, rtkBin, env, now, scheduleStatusFn };
+}
+
+test('runCopilotDoctor passes on healthy standalone and aw-memory fixtures (with rtk in bash/powershell and JSONC settings)', async (t) => {
+  for (const cfg of [
+    { storeDir: '.mnema', cliName: 'mnema', withRtk: false, agentExt: '.md' },
+    { storeDir: '.aw/memory', cliName: 'aw-memory', withRtk: true, rtkShell: 'bash', agentExt: '.agent.md' },
+    { storeDir: '.aw/memory', cliName: 'aw-memory', withRtk: true, rtkShell: 'powershell', agentExt: '.agent.md' },
+  ]) {
+    const base = await tempDir('mnema-doctor-copilot-ok-');
+    t.after(() => rm(base, { recursive: true, force: true }));
+    const cop = await createCopilotFixture(base, cfg);
+    const report = await runHarnessDoctor({
+      harness: 'copilot',
+      root: cop.projectRoot,
+      copilotDir: cop.copilotDir,
+      vscodeUserDir: cop.vscodeUserDir,
+      env: cop.env,
+      home: cop.home,
+      now: cop.now,
+      scheduleStatusFn: cop.scheduleStatusFn,
+    });
+    assert.equal(report.harness, 'copilot');
+    assert.equal(report.healthy, true, JSON.stringify(report.issues));
+    assert.deepEqual(Object.keys(report.checks), ['hooks', 'rtk', 'scheduler', 'global_files', 'hook_errors']);
+    assert.equal(report.summary.total, 5);
+    assert.equal(report.summary.passed, 5);
+    assert.equal(report.checks.rtk.rtk_available, cfg.withRtk);
+    assert.equal(report.checks.rtk.hook_configured, cfg.withRtk);
+    assert.equal(report.checks.global_files.copilot_dir, cop.copilotDir);
+    const text = renderHarnessDoctorText(report);
+    assert.match(text, /Harness doctor \(copilot\): healthy \(5\/5 checks passed\)/);
+  }
+});
+
+test('runCopilotDoctor detects invalid hooks JSON, missing RTK, missing aw-memory files, invalid JSONC settings.json, and stale mnema in mcp.json', async (t) => {
+  const base = await tempDir('mnema-doctor-copilot-fail-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const cop = await createCopilotFixture(base, { storeDir: '.aw/memory', cliName: 'aw-memory', withRtk: true });
+
+  // Remove RTK hook, add broken hook target + invalid sibling hooks/*.json
+  const hooksDoc = JSON.parse(await readFile(cop.settingsPath, 'utf8'));
+  hooksDoc.hooks.preToolUse = hooksDoc.hooks.preToolUse.filter((item) => !String(item.bash ?? item.powershell ?? '').includes('rtk'));
+  hooksDoc.hooks.preToolUse.push({ type: 'command', bash: `'/opt/homebrew/Cellar/node/26.15.0/bin/node' '${join(base, 'missing-copilot.mjs')}'`, timeoutSec: 10 });
+  await writeFile(cop.settingsPath, `${JSON.stringify(hooksDoc, null, 2)}\n`, 'utf8');
+  await writeFile(join(cop.copilotDir, 'hooks', 'broken.json'), '{not-json', 'utf8');
+
+  // Remove required agent and instructions
+  await rm(join(cop.copilotDir, 'agents', 'scout.agent.md'));
+  await rm(join(cop.copilotDir, 'copilot-instructions.md'));
+
+  // Invalid JSONC settings.json and stale mnema in mcp.json
+  await writeFile(join(cop.vscodeUserDir, 'settings.json'), '{\n  "bad": [1, 2,\n', 'utf8');
+  await writeFile(join(cop.vscodeUserDir, 'mcp.json'), '{\n  "servers": {\n    "mnema": { "command": "npx", "args": [] }\n  }\n}\n', 'utf8');
+
+  const report = await runCopilotDoctor({
+    root: cop.projectRoot,
+    copilotDir: cop.copilotDir,
+    vscodeUserDir: cop.vscodeUserDir,
+    env: cop.env,
+    home: cop.home,
+    now: cop.now,
+    scheduleStatusFn: cop.scheduleStatusFn,
+  });
+
+  assert.equal(report.healthy, false);
+  assert.equal(report.checks.hooks.ok, false);
+  assert.ok(report.checks.hooks.broken_targets.some((item) => item.path.endsWith('missing-copilot.mjs')));
+  assert.ok(report.checks.hooks.cellar_node_paths.some((item) => item.path.includes('/Cellar/node/26.15.0/')));
+  assert.equal(report.checks.rtk.ok, false);
+  assert.equal(report.checks.global_files.ok, false);
+  assert.ok(report.checks.global_files.findings.some((f) => f.file === 'hooks/broken.json'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'missing_global_file' && f.file === 'copilot-instructions.md'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'missing_global_file' && f.file.includes('scout')));
+  assert.ok(report.checks.global_files.findings.some((f) => f.file === 'vscode/settings.json'));
+  assert.ok(report.checks.global_files.findings.some((f) => f.file === 'vscode/mcp.json' && /mnema/i.test(f.message)));
+});
+
+test('CLI: mnema doctor --harness copilot --json', async (t) => {
+  const base = await tempDir('mnema-doctor-copilot-cli-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const emptyCwd = join(base, 'empty-cwd');
+  await mkdir(emptyCwd, { recursive: true });
+  const cop = await createCopilotFixture(join(base, 'cop'));
+
+  const res = await runCli(['doctor', '--harness', 'copilot', '--json'], {
+    cwd: emptyCwd,
+    env: { ...cop.env, MNEMA_HOME: join(base, 'mnema-home-cop') },
+  });
+  assert.equal(res.code, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.harness, 'copilot');
+  assert.equal(parsed.checks.hooks.ok, true);
+  assert.equal(parsed.checks.hooks.path, join(cop.home, '.copilot', 'hooks', 'aw-hooks.json'));
 });
