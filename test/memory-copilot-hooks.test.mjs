@@ -608,3 +608,20 @@ test('Regression: Copilot CLI agentStop never triggers or mutates stop-request s
   const stateAfterVs = await readHookState(root);
   assert.ok(Object.keys(stateAfterVs.in_session_offers).length > 0);
 });
+
+test('Copilot user hooks under MNEMA_CLI_NAME=aw-memory omit MNEMA_AUTO_INIT_ALLOW_TMP and check .aw/memory first in PowerShell', async (t) => {
+  const dir = await fixture(t);
+  const home = join(dir, 'home');
+  const settingsPath = join(dir, 'aw-hooks.json');
+  const awEnv = cleanEnv({ HOME: home, MNEMA_CLI_NAME: 'aw-memory' });
+  const installed = await applyUserHooks({ action: 'install', target: 'copilot', settingsPath, bin: cli, env: awEnv, home });
+  assert.equal(installed.changes[0].result, 'created');
+  const parsed = JSON.parse(await readFile(settingsPath, 'utf8'));
+  const sessionPs = parsed.hooks.sessionStart[0].powershell;
+  const prePs = parsed.hooks.preToolUse[0].powershell;
+  assert.ok(sessionPs.includes('$env:AW_MEMORY_AUTO_INIT_ALLOW_TMP'));
+  assert.equal(sessionPs.includes('MNEMA_AUTO_INIT_ALLOW_TMP'), false);
+  assert.ok(sessionPs.indexOf("'.aw/memory'") !== -1 && sessionPs.indexOf("'.aw/memory'") < sessionPs.indexOf("'.mnema'"));
+  assert.ok(prePs.indexOf("'.aw/memory'") !== -1 && prePs.indexOf("'.aw/memory'") < prePs.indexOf("'.mnema'"));
+  assert.match(sessionPs, /# AW_COPILOT_USER_MEMORY_HOOK$/);
+});

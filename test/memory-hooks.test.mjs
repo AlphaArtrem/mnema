@@ -23,6 +23,7 @@ import { evaluateGuard } from '../lib/memory/guard.mjs';
 import { writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { renderSearchMatchesCompact } from '../lib/memory/projections.mjs';
 import {
+  applyCursorExtras,
   applyHooks,
   CHAINED_SUFFIX,
   DEFAULT_MEMORY_BIN,
@@ -1543,4 +1544,33 @@ test('applyHooks under aw-memory replaces an existing # mnema managed hook in pl
   const removed = await applyHooks(repo, { action: 'uninstall', targets: ['git'], env: awEnv });
   assert.equal(removed.changes.find((c) => c.target === 'git').result, 'removed');
   await assert.rejects(() => readFile(postCommitPath, 'utf8'));
+});
+
+test('applyCursorExtras user-level install/uninstall creates a one-time backup of ~/.cursor/mcp.json', async (t) => {
+  const base = await mkdtemp(join(tmpdir(), 'mnema-cursor-backup-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+
+  for (const [label, extraEnv, expectedSuffix] of [
+    ['mnema', {}, '.mnema-backup'],
+    ['aw', { MNEMA_CLI_NAME: 'aw-memory' }, '.aw-memory-backup'],
+  ]) {
+    const home = join(base, label, 'home');
+    const repo = join(base, label, 'repo');
+    const mcpPath = join(home, '.cursor', 'mcp.json');
+    const backupPath = `${mcpPath}${expectedSuffix}`;
+    const original = `${JSON.stringify({ mcpServers: { other: { command: 'other-mcp' } } }, null, 2)}\n`;
+    await mkdir(join(home, '.cursor'), { recursive: true });
+    await mkdir(repo, { recursive: true });
+    await writeFile(mcpPath, original, 'utf8');
+
+    const env = cleanEnv({ HOME: home, AW_HOME: home, ...extraEnv });
+    const installed = await applyCursorExtras(repo, { action: 'install', user: true, env });
+    assert.equal(installed.find((c) => c.target === 'cursor-mcp').result, 'updated');
+    assert.equal(await readFile(backupPath, 'utf8'), original);
+
+    // Subsequent uninstall keeps the original first backup intact.
+    const uninstalled = await applyCursorExtras(repo, { action: 'uninstall', user: true, env });
+    assert.equal(uninstalled.find((c) => c.target === 'cursor-mcp').result, 'removed');
+    assert.equal(await readFile(backupPath, 'utf8'), original);
+  }
 });

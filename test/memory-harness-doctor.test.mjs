@@ -1755,7 +1755,7 @@ async function createOpenCodeFixture(base, {
 } = {}) {
   const home = join(base, 'home');
   const opencodeDir = join(home, '.config', 'opencode');
-  const pluginDir = join(opencodeDir, 'plugins', 'mnema');
+  const pluginDir = join(opencodeDir, 'plugins', cliName === 'aw-memory' ? 'aw-memory' : 'mnema');
   const agentsDir = join(opencodeDir, 'agents');
   const sharedAgents = join(home, '.agents');
   const sharedSkills = join(sharedAgents, 'skills');
@@ -1788,7 +1788,14 @@ async function createOpenCodeFixture(base, {
     hookLog: `${new Date(now.getTime() - 3_600_000).toISOString()} session-start info ok\n`,
   });
 
-  await applyUserHooks({ action: 'install', target: 'opencode', settingsPath: pluginDir, bin: binScript, env: process.env, home });
+  await applyUserHooks({
+    action: 'install',
+    target: 'opencode',
+    settingsPath: pluginDir,
+    bin: binScript,
+    env: cliName !== 'mnema' ? { ...process.env, MNEMA_CLI_NAME: cliName } : process.env,
+    home,
+  });
   if (withRtk) {
     await writeFile(join(pluginDir, 'rtk.json'), `${JSON.stringify({ enabled: true }, null, 2)}\n`, 'utf8');
   }

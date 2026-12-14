@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
-import { resolveBrand, resolveStoreLayout, resolveUserHome } from '../lib/memory/layout.mjs';
+import { hasExplicitCli, resolveBrand, resolveBrandForEnv, resolveStoreLayout, resolveUserHome } from '../lib/memory/layout.mjs';
 import {
   DISCOVERY_ENV,
   USER_CONFIG_DIR,
@@ -247,4 +247,57 @@ test('module-level constants initialize AW brand when MNEMA_CLI_NAME=aw-memory i
   assert.match(data.USER_GATE, /\$d\/\.aw\/memory.*\$d\/\.mnema/);
   assert.equal(data.GITHUB_WORKFLOW_PATH, '.github/workflows/aw-memory-upkeep.yml');
   assert.equal(data.GLOBAL_LABEL, 'com.aw-memory.upkeep');
+});
+
+test('resolveBrandForEnv preserves module-load AW brand when callers pass stripped env without MNEMA_CLI_NAME', async (t) => {
+  const awFallback = resolveBrand({ MNEMA_CLI_NAME: 'aw-memory' });
+  assert.equal(hasExplicitCli({}), false);
+  assert.equal(hasExplicitCli({ HOME: '/tmp/h' }), false);
+  assert.equal(hasExplicitCli({ MNEMA_CLI_NAME: 'aw-memory' }), true);
+  assert.equal(hasExplicitCli({ AW_MEMORY_CLI_NAME: 'aw-memory' }), true);
+  assert.equal(resolveBrandForEnv({ HOME: '/tmp/h' }, awFallback).cli, 'aw-memory');
+  assert.equal(resolveBrandForEnv(undefined, awFallback).cli, 'aw-memory');
+  assert.equal(resolveBrandForEnv({ MNEMA_CLI_NAME: 'mnema' }, awFallback).cli, 'mnema');
+
+  const base = await mkdtemp(join(tmpdir(), 'mnema-brand-env-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const root = join(base, 'repo');
+  await mkdir(home, { recursive: true });
+  await mkdir(join(root, '.aw', 'memory'), { recursive: true });
+  await writeFile(join(root, '.aw', 'memory', 'events.jsonl'), '', 'utf8');
+  await execFile('git', ['init', '-q'], { cwd: root });
+
+  const script = `
+    process.env.MNEMA_CLI_NAME = 'aw-memory';
+    const { machineContext, userConfigPath } = await import(${JSON.stringify(new URL('../lib/memory/ai-config.mjs', import.meta.url).href)});
+    const { applyMcp } = await import(${JSON.stringify(new URL('../lib/memory/mcp-install.mjs', import.meta.url).href)});
+    const { detectEnvironment } = await import(${JSON.stringify(new URL('../lib/memory/setup-detect.mjs', import.meta.url).href)});
+    const { applyHooks, applyCursorExtras } = await import(${JSON.stringify(new URL('../lib/memory/hook-install.mjs', import.meta.url).href)});
+    const { renderUpkeepScript } = await import(${JSON.stringify(new URL('../lib/memory/schedule.mjs', import.meta.url).href)});
+
+    const clean = { HOME: ${JSON.stringify(home)}, MNEMA_DISCOVERY: 'off', PATH: '' };
+    const ctx = machineContext({ env: clean });
+    const cfgPath = userConfigPath(ctx);
+    const mcpRes = await applyMcp(${JSON.stringify(root)}, { clients: ['claude-code'], scope: 'project', env: clean, home: ${JSON.stringify(home)} });
+    const hookRes = await applyHooks(${JSON.stringify(root)}, { action: 'install', targets: ['claude'], env: clean, userSettings: ${JSON.stringify(join(base, 'none.json'))} });
+    const cursorRes = await applyCursorExtras(${JSON.stringify(root)}, { action: 'install', env: clean });
+    const detected = await detectEnvironment({ root: ${JSON.stringify(root)}, env: clean, home: ${JSON.stringify(home)}, systemDirs: [], systemAppDirs: [], probeNetwork: false });
+    const upkeep = renderUpkeepScript({ home: ${JSON.stringify(home)}, env: clean });
+    process.stdout.write(JSON.stringify({ cfgPath, mcpRes, hookRes, cursorRes, detected, upkeep }));
+  `;
+  const { stdout } = await execFile(process.execPath, ['--input-type=module', '-e', script], { cwd: fromRepoRoot() });
+  const out = JSON.parse(stdout);
+  assert.equal(out.cfgPath, join(home, '.aw-memory', 'config.json'));
+  const mcpJson = JSON.parse(await readFile(join(root, '.mcp.json'), 'utf8'));
+  assert.ok(mcpJson.mcpServers['aw-memory']);
+  assert.equal(mcpJson.mcpServers.mnema, undefined);
+  assert.equal(out.hookRes.shim.path, '.aw/bin/aw-memory');
+  await stat(join(root, '.aw', 'bin', 'aw-memory'));
+  assert.match(await readFile(join(root, '.gitattributes'), 'utf8'), /\.aw\/memory\/\*\.jsonl merge=aw-ledger/);
+  const cursorMcp = JSON.parse(await readFile(join(root, '.cursor', 'mcp.json'), 'utf8'));
+  assert.ok(cursorMcp.mcpServers['aw-memory']);
+  assert.equal(out.detected.existing.store, true);
+  assert.equal(out.detected.existing.mcp.cursor.project, true);
+  assert.match(out.upkeep, /# aw-memory global nightly upkeep/);
 });
