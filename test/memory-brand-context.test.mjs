@@ -46,6 +46,7 @@ test('resolveBrand and resolveStoreLayout return standalone mnema defaults when 
   assert.equal(brand.binEnvVar, 'MNEMA_BIN');
   assert.equal(brand.userConfigDir, '.mnema');
   assert.equal(brand.backupSuffix, '.mnema-backup');
+  assert.equal(brand.hookBackupSuffix, '.mnema-backup');
   assert.equal(brand.keychainService, 'mnema');
   assert.equal(brand.mcpServerKey, 'mnema');
   assert.equal(brand.mergeDriver, 'mnema-ledger');
@@ -74,6 +75,7 @@ test('resolveBrand and resolveStoreLayout return standalone mnema defaults when 
   assert.equal(awBrand.binEnvVar, 'AW_MEMORY_BIN');
   assert.equal(awBrand.userConfigDir, '.aw-memory');
   assert.equal(awBrand.backupSuffix, '.aw-memory-backup');
+  assert.equal(awBrand.hookBackupSuffix, '.aw-backup');
   assert.equal(awBrand.keychainService, 'aw-memory');
   assert.equal(awBrand.mcpServerKey, 'aw-memory');
   assert.equal(awBrand.mergeDriver, 'aw-ledger');
