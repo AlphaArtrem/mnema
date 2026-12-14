@@ -23,6 +23,7 @@ Three things can be connected, depending on the app:
 | Antigravity (CLI and desktop) | Hooks + CLI (automatic); MCP optional | `.agents/rules` | [Antigravity](./antigravity.md) |
 | Cursor (also Grok Build) | Hooks + CLI (automatic); MCP optional | `.cursor/rules/mnema.mdc` | [Cursor](./cursor.md) |
 | GitHub Copilot CLI | Hooks + CLI (automatic) | `~/.copilot/copilot-instructions.md` | [GitHub Copilot](./copilot.md) |
+| OpenCode | Plugin hooks + CLI (automatic); MCP optional | - | [OpenCode](./opencode.md) |
 | VS Code / GitHub Copilot | MCP + Copilot hooks (when `.github/hooks/aw-hooks.json` or user hooks are present) | `.github/copilot-instructions.md` | [Other apps](./other-apps.md#vs-code-and-github-copilot) |
 | Any stdio MCP client | MCP only | - | [Other apps](./other-apps.md#any-other-mcp-client) |
 | Git | `post-commit` hook, merge driver | - | below |

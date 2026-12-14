@@ -29,10 +29,11 @@ const base = (s, extra = {}) => ({
 });
 
 test('APP_IDS lists every supported client', () => {
-  assert.deepEqual(APP_IDS, ['claude-code', 'claude-desktop', 'codex', 'chatgpt-desktop', 'antigravity', 'cursor', 'copilot', 'vscode']);
+  assert.deepEqual(APP_IDS, ['claude-code', 'claude-desktop', 'codex', 'chatgpt-desktop', 'antigravity', 'cursor', 'copilot', 'vscode', 'opencode']);
   assert.equal(APP_IDS.includes('gemini-cli'), false);
   assert.equal(APP_IDS.includes('antigravity'), true);
   assert.equal(APP_IDS.includes('copilot'), true);
+  assert.equal(APP_IDS.includes('opencode'), true);
 });
 
 test('nothing installed: every app is undetected and nothing throws', async (t) => {
@@ -92,6 +93,17 @@ test('GitHub Copilot CLI binary on PATH is detected under apps.copilot', { skip:
   assert.deepEqual(apps.copilot.cli, { found: true, path: copilot });
   assert.deepEqual(apps.copilot.desktop, { found: false, path: null });
   assert.equal(apps.copilot.detected, true);
+});
+
+test('OpenCode CLI binary on PATH and OpenCode.app are detected under apps.opencode', { skip: process.platform === 'win32' && 'needs POSIX exec bits and a ":" PATH' }, async (t) => {
+  const s = await sandbox(t);
+  const opencode = await fakeBinary(s.bin, 'opencode');
+  await mkdir(join(s.apps, 'OpenCode.app'));
+  const { apps } = await detectEnvironment(base(s));
+  assert.equal(apps.opencode.label, 'OpenCode');
+  assert.deepEqual(apps.opencode.cli, { found: true, path: opencode });
+  assert.deepEqual(apps.opencode.desktop, { found: true, path: join(s.apps, 'OpenCode.app') });
+  assert.equal(apps.opencode.detected, true);
 });
 
 test('Cursor is detected under its newer macOS app name, Grok Build.app', async (t) => {
