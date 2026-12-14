@@ -974,3 +974,13 @@ test('OpenCode CLI subcommands: hooks install --user --targets opencode and hook
   });
   assert.equal(JSON.parse(uninstallRes.stdout).changes[0].result, 'removed');
 });
+
+test('renderOpenCodePluginIndex checks .aw/memory before .mnema when MNEMA_CLI_NAME=aw-memory', () => {
+  const awIdx = renderOpenCodePluginIndex({ bin: cli, user: true, env: cleanEnv({ MNEMA_CLI_NAME: 'aw-memory' }) });
+  const awPos = awIdx.indexOf("'.aw', 'memory'");
+  const mnemaPos = awIdx.indexOf("'.mnema'");
+  assert.ok(awPos !== -1 && mnemaPos !== -1 && awPos < mnemaPos, 'AW index checks .aw/memory before .mnema');
+
+  const mnemaIdx = renderOpenCodePluginIndex({ bin: cli, user: true, env: cleanEnv() });
+  assert.ok(mnemaIdx.indexOf("'.mnema'") < mnemaIdx.indexOf("'.aw', 'memory'"), 'standalone index checks .mnema before .aw/memory');
+});
