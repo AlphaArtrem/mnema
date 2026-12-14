@@ -7,7 +7,8 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
-import { parseDocBlocks, syncDocBlockContents } from '../lib/memory/doc-blocks.mjs';
+import { parseDocBlocks, renderBlockInner, syncDocBlockContents } from '../lib/memory/doc-blocks.mjs';
+import { parseMarkdownDoc } from '../lib/memory/importers/doc-parse.mjs';
 import { analyzeDocsDrift, mentionsPath } from '../lib/memory/docs-drift.mjs';
 import { DOC_SECTION_NAMES, buildMemoryProjections } from '../lib/memory/projections.mjs';
 
@@ -405,4 +406,69 @@ test('MCP mnema_docs_drift matches the CLI and confines paths to the root', asyn
   assert.match(escape.content[0].text, /docs\.outside_root/);
   assert.equal(extra.isError, true, 'the root cannot be chosen by a tool argument');
   assert.match(extra.content[0].text, /input\.unknown_field/);
+});
+
+test('aw-memory:begin/end marker blocks sync, reject tag mismatches, honor cliName, and are skipped by doc-parse', async () => {
+  const records = await fixtureRecords();
+  const doc = [
+    '# State',
+    '',
+    '<!-- aw-memory:begin traps -->',
+    'stale aw-memory content',
+    '<!-- aw-memory:end traps -->',
+    '',
+    '<!-- mnema:begin scripts -->',
+    'stale mnema content',
+    '<!-- mnema:end scripts -->',
+    '',
+  ].join('\n');
+
+  const parsed = parseDocBlocks(doc);
+  assert.deepEqual(parsed.diagnostics, []);
+  assert.deepEqual(parsed.blocks.map((b) => [b.name, b.marker]), [['traps', 'aw-memory'], ['scripts', 'mnema']]);
+
+  const synced = syncDocBlockContents(doc, records);
+  assert.equal(synced.changed, true);
+  assert.match(synced.contents, /<!-- aw-memory:begin traps -->\n_Generated from accepted project memory by `mnema project docs --sync-blocks`/);
+  assert.match(synced.contents, /<!-- aw-memory:end traps -->/);
+  assert.match(synced.contents, /<!-- mnema:begin scripts -->/);
+  assert.match(synced.contents, /<!-- mnema:end scripts -->/);
+  assert.equal(syncDocBlockContents(synced.contents, records).changed, false, 'sync is idempotent for dual markers');
+
+  const mismatch = parseDocBlocks('<!-- mnema:begin traps -->\ntext\n<!-- aw-memory:end traps -->\n');
+  assert.equal(mismatch.blocks.length, 0);
+  assert.equal(mismatch.diagnostics[0].code, 'docs.block_mismatch');
+
+  const mismatchReverse = parseDocBlocks('<!-- aw-memory:begin traps -->\ntext\n<!-- mnema:end traps -->\n');
+  assert.equal(mismatchReverse.diagnostics[0].code, 'docs.block_mismatch');
+
+  const prevCli = process.env.MNEMA_CLI_NAME;
+  process.env.MNEMA_CLI_NAME = 'aw-memory';
+  try {
+    const awInner = renderBlockInner('traps', records);
+    assert.match(awInner, /by `aw-memory project docs --sync-blocks`/);
+  } finally {
+    if (prevCli === undefined) delete process.env.MNEMA_CLI_NAME;
+    else process.env.MNEMA_CLI_NAME = prevCli;
+  }
+
+  const parseInput = [
+    '# Guide',
+    '',
+    'Real fact before.',
+    '',
+    '<!-- aw-memory:begin traps -->',
+    '- Generated trap line that must be skipped.',
+    '<!-- aw-memory:end traps -->',
+    '',
+    '<!-- mnema:begin scripts -->',
+    '- Generated script line that must be skipped.',
+    '<!-- mnema:end scripts -->',
+    '',
+    'Real fact after.',
+    '',
+  ].join('\n');
+  const docAst = parseMarkdownDoc(parseInput);
+  const paragraphs = docAst.sections.flatMap((s) => s.blocks).map((b) => b.lines?.map((l) => l.text).join(' ') ?? '');
+  assert.deepEqual(paragraphs, ['Real fact before.', 'Real fact after.']);
 });

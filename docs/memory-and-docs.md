@@ -126,35 +126,21 @@ A passage is replaced whole: a later sentence in it that restates where context 
 
 ## Docs Access In The Hooks
 
-`context.docs_access` in `.mnema/policy.yaml` sets what happens when an agent reads a human doc the user did not ask for:
+`context.docs_access` in `.mnema/policy.yaml` sets what happens when an agent reads or edits an internal human doc the user did not ask for:
 
 | Mode | Effect |
 | --- | --- |
 | `off` | Nothing (must be set explicitly in `.mnema/policy.yaml`). |
-| `warn` (default, also written by the scaffold) | The read goes ahead with a short note, at most once per doc per session: project context comes from memory; reading a doc to update it is fine. |
-| `block` | The read is refused with the same note. |
+| `warn` | The read or edit goes ahead with a short note, at most once per doc per session: internal docs are read or written only when the user explicitly asks in the current turn. |
+| `block` (default, also written by the scaffold) | Unasked reads and edits of internal human docs are refused with the same note. |
 
-A read always goes ahead when:
+Access always goes ahead when:
 
+- the path belongs to a detected built documentation surface (`product_docs`, such as Docusaurus, Astro Starlight, Fumadocs/Nextra, VitePress, MkDocs, Sphinx/Breathe, mdBook, Antora, DocFX, Sandcastle, Mintlify/Fern, TypeDoc, Doxygen, OpenAPI/Swagger/Redoc/Scalar, Storybook, Widgetbook, or custom globs in `context.product_docs`). Built doc toolchains remain editable alongside behavior changes;
 - the user asked for the docs in this session: the prompt names an existing doc (`docs/runbook.md`, or just `runbook.md`), or says something like "use the docs", "read docs/...", "according to the documentation", or "check the documentation". "Don't read the docs" does not count.
-- the session is updating that doc: it already edited it, it ran `mnema docs intent <path>`, or the stop hook asked it to update the doc.
 
-The check covers `Read`, `Grep`, `Glob`, and Antigravity `read_file` on docs, and shell reads such as `cat`, `head`, `tail`, `grep`, `rg`, and `sed -n`. Human docs are `docs/**` plus any other globs in `context.human_docs` and every doc memory has imported. `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, READMEs outside `docs/`, and source code are never checked. Memory's own evidence checks read files directly and are never affected.
+The check covers `Read`, `Grep`, `Glob`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`, Antigravity/Cursor/Copilot/OpenCode read and edit tools, shell reads such as `cat`, `head`, `tail`, `grep`, `rg`, and `sed -n`, and shell mutations (`>`, `>>`, `tee`, `cp`, `mv`, `rm`, `sed -i`, `truncate`, `dd of=`). Internal human docs are `docs/**` (excluding detected `product_docs`) plus any other globs in `context.human_docs` and docs memory has imported. `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, READMEs outside `docs/`, and inline source comments are never checked. Memory's own evidence checks read files directly and are never affected.
 
-### Switch To Block
+## Generating Docs From Accepted Memory
 
-```json
-{
-  "context": { "docs_access": "block", "human_docs": ["docs/**", "HANDOFF.md"] }
-}
-```
-
-1. Set `"docs_access": "block"` in `.mnema/policy.yaml` and run `mnema validate`.
-2. Run `mnema hooks install` so the hooks include `UserPromptSubmit` and the `Read|Grep|Glob` matcher (`mnema hooks status` shows them).
-3. Tell agents to start a doc update with `mnema docs intent <path>`.
-
-Start in `warn`, and move to `block` once the coverage line shows the docs imported and the notes show agents only reaching for docs when memory lacked something.
-
-## Keeping Docs Current For Humans
-
-At stop, the hook looks at the files the session edited. If a doc whose extracted facts name one of those files was not touched, it asks the agent once per session to update that doc concisely, where the change made it wrong, and to capture the learning in memory. It only asks; it never edits a doc. This request is off when `docs_access` is `off`.
+Use `mnema project docs --sync-blocks <doc...>` to refresh `<!-- mnema:begin <section> -->` or `<!-- aw-memory:begin <section> -->` blocks from accepted memory when the user explicitly asks to update internal docs. Both marker prefixes are preserved on sync and skipped during `import docs`. The `Stop` hook never blocks to ask for internal doc updates, and `mnema docs intent` is deprecated.

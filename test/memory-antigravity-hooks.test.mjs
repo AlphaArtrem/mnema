@@ -44,7 +44,7 @@ const T0 = '2026-09-01T10:00:00Z';
 
 async function fixture(t) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'mnema-agy-hooks-')));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   return dir;
 }
 
@@ -169,7 +169,7 @@ test('Antigravity user hooks install under top-level "mnema", preserve siblings 
     assert.match(bundle[eventName][0].command, new RegExp(`hook ${hookEvent} --antigravity-user`));
   }
   assert.equal(bundle.PreToolUse.length, 1);
-  assert.equal(bundle.PreToolUse[0].matcher, 'run_command|edit_file|write_file|read_file');
+  assert.equal(bundle.PreToolUse[0].matcher, 'run_command|edit_file|write_file|read_file|view_file|grep_search|find_by_name|write_to_file|replace_file_content|multi_replace_file_content');
   assert.equal(bundle.PreToolUse[0].hooks.length, 1);
   assert.equal(bundle.PreToolUse[0].hooks[0].type, 'command');
   assert.equal(bundle.PreToolUse[0].hooks[0].timeout, 10);
@@ -1146,4 +1146,92 @@ test('Antigravity unchanged resume <= 120 chars, PreInvocation enforces <= 3000 
   }));
   assert.match(nonGitMsg, /not a git repo/);
   assert.ok(nonGitMsg.length <= 450, `non-git directive exceeded 450: ${nonGitMsg.length}`);
+});
+
+test('Antigravity PreToolUse handles view_file, grep_search, find_by_name, write_to_file, replace_file_content, and multi_replace_file_content symmetrically', async (t) => {
+  const root = await fixture(t);
+  await initMemoryProject(root);
+  await mkdir(join(root, 'docs'), { recursive: true });
+  await mkdir(join(root, 'website', 'docs'), { recursive: true });
+  await writeFile(join(root, 'docs', 'internal.md'), '# Internal\n');
+  await writeFile(join(root, 'website', 'docusaurus.config.js'), 'module.exports = {};\n');
+  await writeFile(join(root, 'website', 'docs', 'guide.md'), '# Public Guide\n');
+
+  await writeFile(join(root, '.mnema', 'events.jsonl'), `${JSON.stringify({
+    schema_version: 'project-memory.event.v1',
+    id: 'mem_agy_p2_trap',
+    type: 'trap',
+    scope: 'project',
+    subject: 'live config overwrite',
+    statement: 'Editing config/live.json breaks workers.',
+    status: 'accepted',
+    valid_from: T0,
+    valid_until: null,
+    supersedes: [],
+    superseded_by: [],
+    evidence: [{ kind: 'file', ref: 'docs/internal.md', quote: '# Internal', observed_at: T0 }],
+    confidence: 'high',
+    review: { state: 'reviewed', reviewed_by: 'human', reviewed_at: T0 },
+    tags: [],
+    created_by: 'human',
+    created_at: T0,
+  })}\n`);
+  await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({
+    ...defaultPolicy(),
+    mode: 'block-capable',
+    record_outcomes: { ...defaultPolicy().record_outcomes, trap: 'block' },
+  }));
+
+  const makeCall = (name, args, conversationId = 'conv-agy-p2') => JSON.stringify({
+    conversationId,
+    workspacePaths: [root],
+    cwd: root,
+    hookEventName: 'PreToolUse',
+    toolCall: { id: `call-${name}`, name, args },
+  });
+
+  // 1. Default docs_access ('block') denies all Antigravity read & edit tools on internal docs
+  for (const [name, args] of [
+    ['view_file', { AbsolutePath: join(root, 'docs', 'internal.md') }],
+    ['grep_search', { SearchPath: join(root, 'docs'), Query: 'Internal' }],
+    ['find_by_name', { SearchDirectory: join(root, 'docs'), Pattern: '*.md' }],
+    ['write_to_file', { TargetFile: join(root, 'docs', 'internal.md'), CodeContent: '# X' }],
+    ['replace_file_content', { TargetFile: join(root, 'docs', 'internal.md'), ReplacementContent: 'y' }],
+    ['multi_replace_file_content', { TargetFile: join(root, 'docs', 'internal.md'), ReplacementChunks: [] }],
+  ]) {
+    const res = await runHook('pre-tool-use', makeCall(name, args), { antigravity: true, env: {}, cwd: root });
+    const body = parseAntigravityStdout(res);
+    assert.equal(body.decision, 'deny', `expected deny for ${name}`);
+    assert.match(body.reason, /docs/);
+  }
+
+  // 2. write_to_file / replace_file_content / multi_replace_file_content also trigger memory guard on config/live.json
+  for (const [name, args] of [
+    ['write_to_file', { TargetFile: join(root, 'config', 'live.json'), CodeContent: '{}' }],
+    ['replace_file_content', { TargetFile: join(root, 'config', 'live.json'), ReplacementContent: '{}' }],
+    ['multi_replace_file_content', { TargetFile: join(root, 'config', 'live.json'), ReplacementChunks: [] }],
+  ]) {
+    const res = await runHook('pre-tool-use', makeCall(name, args), { antigravity: true, env: {}, cwd: root });
+    const body = parseAntigravityStdout(res);
+    assert.equal(body.decision, 'deny', `expected guard deny for ${name}`);
+    assert.match(body.reason, /mem_agy_p2_trap/);
+  }
+
+  // 3. Built doc surface (website/docs/**) is allowed even without user ask
+  for (const [name, args] of [
+    ['view_file', { AbsolutePath: join(root, 'website', 'docs', 'guide.md') }],
+    ['write_to_file', { TargetFile: join(root, 'website', 'docs', 'guide.md'), CodeContent: '# Ok' }],
+  ]) {
+    const res = await runHook('pre-tool-use', makeCall(name, args), { antigravity: true, env: {}, cwd: root });
+    assert.deepEqual(parseAntigravityStdout(res), { decision: 'allow' });
+  }
+
+  // 4. User-level advisory mode downgrades block -> allow with advisory note
+  const adv = parseAntigravityStdout(await runHook('pre-tool-use', makeCall('write_to_file', { TargetFile: join(root, 'docs', 'internal.md'), CodeContent: 'x' }, 'conv-agy-adv'), {
+    antigravityUser: true,
+    env: {},
+    cwd: root,
+  }));
+  assert.equal(adv.decision, 'allow');
+  assert.match(adv.reason, /docs\/internal\.md/);
 });

@@ -181,7 +181,7 @@ function usageBody() {
     '                 events, inbox, policy, and schema lock with sha256 manifest; no cache or projections',
     '  mnema record <type> --subject <text> --statement <text> --evidence <kind:ref> [--quote <text>]',
     '                  [--evidence <kind:ref> [--quote <text>]]... [--scope <scope>] [--confidence <level>]',
-    '                  [--tags <tag[,tag]>] [--created-by agent|human] [--root <dir>] [--json]',
+    '                  [--tags <tag[,tag]>] [--supersedes <id[,id]>] [--candidate] [--created-by agent|human] [--root <dir>] [--json]',
     '  mnema review list [--root <dir>] [--json]',
     '  mnema review accept <id> [--root <dir>] --reviewer agent|human',
     '  mnema review reject <id> [--root <dir>] --reviewer agent|human',
@@ -240,7 +240,7 @@ function usageBody() {
     '  mnema close-session [--summary <file|->] [--decision <text>]... [--learned <text>]...',
     '                  [--trap <text>]... [--failed <text>]... [--invariant <text>]... [--script <text>]...',
     '                  [--artifact <text>]... [--next <text>]... [--changed <text>]... [--regenerate <text>]...',
-    '                  [--command <text>]... [--no-learning <reason>] [--commits <n>] [--strict] [--dry-run]',
+    '                  [--command <text>]... [--no-learning <reason>] [--commits <n>] [--strict] [--dry-run] [--candidate]',
     '                  [--created-by agent|human] [--root <dir>] [--json]',
     '                  exit 0 closed, 2 strict check failed, 1 error',
     '  mnema doctor [--harness claude|codex|cursor|copilot|antigravity|opencode|all] [--root <dir>] [--json]',
@@ -250,8 +250,8 @@ function usageBody() {
     '  mnema docs drift [doc paths...] [--root <dir>] [--json]',
     '                 default docs: README.md, AGENTS.md, CLAUDE.md, docs/; exit 0 no drift, 2 drift, 1 error',
     '  mnema docs intent <doc paths...>',
-    '                 declares that this session reads those human docs to update them for humans; the',
-    '                 pre-tool-use hook records it (context.docs_access), so later reads are allowed',
+    '                 deprecated: internal docs are no longer unlocked by edit intent; read or write them only when',
+    '                 the user explicitly asks in the current turn (built product_docs frameworks are allowed)',
     '  mnema instructions propose|status [--root <dir>] [--json]',
     '  mnema instructions apply --yes [--root <dir>] [--json]',
     '                 propose writes .mnema/proposals/agent-instructions.{patch.md,json}: the memory',
@@ -307,7 +307,7 @@ function usageBody() {
     '                 writes reference drafts for accepted shared lessons; never writes .mnema-registry/',
     '  mnema scaffold adopt-existing --plan [--root <dir>] [--json]',
     '                 the same cost report for adopting this project; writes nothing (not even .mnema/)',
-    '  mnema scaffold adopt-existing|create-new [--dry-run] [--import <docs,scripts,git|none>]',
+    '  mnema scaffold adopt-existing|create-new [--dry-run] [--with-docs] [--import <docs,scripts,git|none>]',
     '                 [--guard-mode warn-only|block-capable] [--human-only <command>]... [--root <dir>] [--json]',
     '                 [--hooks <claude,codex,antigravity,git,pre-commit|none>] [--schedule <local|none>]',
     '                 inspects the repo, initializes memory, imports candidates only, writes projections,',
@@ -358,7 +358,7 @@ function coreUsage() {
     '  mnema attempt "<idea>" --thread <t> --verdict <v> --result "<numbers>"',
     '                                                        log tested ideas (survives compaction)',
     '  mnema record <type> --subject <s> --statement <t> --evidence <kind:ref>',
-    '                                                        propose a trap, decision, or invariant',
+    '                                                        record a verified trap, decision, or invariant (--candidate queues)',
     '  mnema stage "<where we are>"                          set or read the 1-line project stage',
     '  mnema handoff [--stdin | "<next steps>"]              set or read the next-session handoff',
     '',
@@ -593,7 +593,9 @@ function parseArgs(argv) {
     }
 
     if (arg === '--supersedes') {
-      options.supersedes = rest[++index];
+      const value = rest[++index];
+      if (value === undefined || value.startsWith('--')) throw new Error('--supersedes requires a record id');
+      options.supersedes = value;
       continue;
     }
 
@@ -755,6 +757,11 @@ function parseArgs(argv) {
       const unknown = types.filter((type) => !MEMORY_TYPES.includes(type));
       if (unknown.length > 0) throw new Error(`--keep-types: unknown type ${unknown.join(', ')}; expected one of ${MEMORY_TYPES.join(', ')} or none`);
       options.keepTypes = types;
+      continue;
+    }
+
+    if (arg === '--with-docs') {
+      options.withDocs = true;
       continue;
     }
 
@@ -1253,6 +1260,8 @@ async function commandRecord(options) {
     confidence: fields.confidence,
     tags: fields.tags === undefined ? undefined : normalizeTags(splitList(fields.tags)),
     evidence: options.evidence ?? [],
+    ...(options.candidate ? { candidate: true } : {}),
+    ...(options.supersedes ? { supersedes: splitList(options.supersedes) } : {}),
   }, { createdBy: options.createdBy ?? 'agent', evidenceDir: options.evidenceDir }));
 
   process.stdout.write(options.json ? `${JSON.stringify(result.record, null, 2)}\n` : result.text);
@@ -1284,6 +1293,7 @@ async function commandCloseSession(options) {
     createdBy: options.createdBy ?? 'agent',
     summaryRef,
     evidenceDir: options.evidenceDir,
+    candidate: Boolean(options.candidate),
   }));
 
   if (options.json) writeStructured(result);
@@ -1860,7 +1870,7 @@ async function commandDocs(options) {
 async function commandDocsIntent(options) {
   const paths = options.positional.slice(1);
   if (paths.length === 0) throw new Error('docs intent requires at least one doc path');
-  process.stdout.write(`Noted: this session reads ${paths.map((path) => `\`${path}\``).join(', ')} to update ${paths.length === 1 ? 'it' : 'them'} for humans. Keep the edit concise, and capture the learning in memory with close-session.\n`);
+  process.stdout.write(`Deprecated: \`docs intent\` no longer unlocks ${paths.map((path) => `\`${path}\``).join(', ')}. Internal docs are read or written only when the user explicitly asks in the current turn; keep learnings in memory with record or close-session.\n`);
 }
 
 // Agent instruction patch (instructions.mjs). CLI only: apply writes
@@ -1979,6 +1989,7 @@ async function commandScaffold(options) {
   const result = unwrap(await scaffoldProject(options.root, {
     mode: options.positional[0],
     dryRun: Boolean(options.dryRun),
+    withDocs: Boolean(options.withDocs),
     imports: options.imports,
     guardMode: options.guardMode,
     humanOnly: options.humanOnly ?? [],

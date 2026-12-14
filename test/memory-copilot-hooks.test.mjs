@@ -353,7 +353,15 @@ test('Copilot runtime: sessionStart, resume budget, userPromptSubmitted, preTool
   assert.equal(askVsOut.hookSpecificOutput.hookEventName, 'PreToolUse');
   assert.equal(askVsOut.hookSpecificOutput.permissionDecision, 'ask');
 
-  // postToolUse records human-doc edit intent in hook-state
+  // edit and view on internal human doc are both denied before user asks; postToolUse does NOT self-authorize
+  const deniedEdit = await runHook('pre-tool-use', JSON.stringify({
+    sessionId: 'cop-s1',
+    cwd: root,
+    toolName: 'edit',
+    toolArgs: JSON.stringify({ path: join(root, 'docs', 'guide.md') }),
+  }), { copilot: true });
+  assert.equal(JSON.parse(deniedEdit.stdout).permissionDecision, 'deny');
+
   const postEdit = await runHook('post-tool-use', JSON.stringify({
     sessionId: 'cop-s1',
     cwd: root,
@@ -362,18 +370,17 @@ test('Copilot runtime: sessionStart, resume budget, userPromptSubmitted, preTool
   }), { copilot: true });
   assert.deepEqual(JSON.parse(postEdit.stdout), {});
   const stateAfterPost = await readHookState(root);
-  assert.ok(stateAfterPost.sessions['cop-s1'].docs.intents.includes('docs/guide.md'));
+  assert.equal(stateAfterPost.sessions['cop-s1']?.docs?.intents?.includes('docs/guide.md') ?? false, false);
 
-  // Now Read on docs/guide.md is allowed by docs-access because intent was recorded
-  const readDoc = await runHook('pre-tool-use', JSON.stringify({
+  const deniedReadAfterPost = await runHook('pre-tool-use', JSON.stringify({
     sessionId: 'cop-s1',
     cwd: root,
     toolName: 'view',
     toolArgs: JSON.stringify({ path: join(root, 'docs', 'guide.md') }),
   }), { copilot: true });
-  assert.deepEqual(JSON.parse(readDoc.stdout), {});
+  assert.equal(JSON.parse(deniedReadAfterPost.stdout).permissionDecision, 'deny');
 
-  // Prompt compose budget <= 3000
+  // Prompt compose budget <= 3000; asking for docs unlocks view & edit
   const promptRes = await runHook('user-prompt-submit', JSON.stringify({
     sessionId: 'cop-s1',
     cwd: root,
@@ -381,6 +388,14 @@ test('Copilot runtime: sessionStart, resume budget, userPromptSubmitted, preTool
   }), { copilot: true });
   const promptOut = JSON.parse(promptRes.stdout);
   if (promptOut.additionalContext) assert.ok(promptOut.additionalContext.length <= PROMPT_CONTEXT_BUDGET);
+
+  const readDoc = await runHook('pre-tool-use', JSON.stringify({
+    sessionId: 'cop-s1',
+    cwd: root,
+    toolName: 'view',
+    toolArgs: JSON.stringify({ path: join(root, 'docs', 'guide.md') }),
+  }), { copilot: true });
+  assert.deepEqual(JSON.parse(readDoc.stdout), {});
 
   // 3. agentStop captures commands, edited files, new scripts, and recurring failures from Copilot events.jsonl
   const transcriptPath = join(root, 'events.jsonl');
@@ -448,6 +463,45 @@ test('Copilot runtime: sessionStart, resume budget, userPromptSubmitted, preTool
   });
   assert.equal(disabled.exitCode, 0);
   assert.equal(disabled.stdout, '{}\n');
+
+  // Default policy enforces block symmetrically across CLI/VS Code tools and exempts product_docs
+  const p2Root = await fixture(t);
+  await execFile('git', ['init', '-q'], { cwd: p2Root });
+  await initMemoryProject(p2Root);
+  await mkdir(join(p2Root, 'docs'), { recursive: true });
+  await mkdir(join(p2Root, 'website', 'docs'), { recursive: true });
+  await writeFile(join(p2Root, 'docs', 'internal.md'), '# Internal\n', 'utf8');
+  await writeFile(join(p2Root, 'website', 'docusaurus.config.js'), 'module.exports = {};\n', 'utf8');
+  await writeFile(join(p2Root, 'website', 'docs', 'api.md'), '# API\n', 'utf8');
+  for (const [toolName, toolArgs] of [
+    ['grep_search', { path: join(p2Root, 'docs'), pattern: 'Internal' }],
+    ['file_search', { path: join(p2Root, 'docs'), pattern: '*.md' }],
+    ['replace_string_in_file', { filePath: join(p2Root, 'docs', 'internal.md') }],
+    ['multi_replace_string_in_file', { replacements: [{ filePath: join(p2Root, 'src', 'app.js') }, { filePath: join(p2Root, 'docs', 'internal.md') }] }],
+    ['apply_patch', { patch: '*** Begin Patch\n*** Update File: docs/internal.md\n@@\n-# Internal\n+# X\n*** End Patch' }],
+  ]) {
+    const res = await runHook('pre-tool-use', JSON.stringify({
+      session_id: 'cop-p2-1',
+      cwd: p2Root,
+      hookEventName: 'PreToolUse',
+      tool_name: toolName,
+      tool_input: toolArgs,
+    }), { copilot: true });
+    assert.equal(JSON.parse(res.stdout).hookSpecificOutput.permissionDecision, 'deny', `expected deny for Copilot ${toolName}`);
+  }
+  const copNormalized = normalizeCopilotInput({
+    sessionId: 'cop-tilde',
+    toolName: 'grep_search',
+    toolArgs: JSON.stringify({ path: '~/docs', pattern: 'x' }),
+  });
+  assert.ok(!copNormalized.tool_input.path.startsWith('~'), 'Copilot tool_input.path expands ~');
+  const prodOk = await runHook('pre-tool-use', JSON.stringify({
+    sessionId: 'cop-p2-2',
+    cwd: p2Root,
+    toolName: 'edit',
+    toolArgs: JSON.stringify({ path: join(p2Root, 'website', 'docs', 'api.md') }),
+  }), { copilot: true });
+  assert.deepEqual(JSON.parse(prodOk.stdout), {});
 });
 
 test('CLI: mnema hooks install --user --targets copilot and mnema hook --copilot fail-open', async (t) => {

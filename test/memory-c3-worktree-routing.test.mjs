@@ -168,12 +168,13 @@ test('worktree attempt, record, review accept, stage, handoff, and Stop hook cap
   );
   assert.equal(att.code, 0, att.stderr);
 
-  // record + review accept
+  // record (--candidate) + review accept
   const rec = await runCli([
     'record', 'decision',
     '--subject', 'c3 provenance decision',
     '--statement', 'Worktree decisions keep origin provenance across accept.',
     '--evidence', 'file:src/feature.js',
+    '--candidate',
     '--json',
   ], { cwd: wt });
   assert.equal(rec.code, 0, rec.stderr);
@@ -297,7 +298,7 @@ test('unmerged branch B evidence/freshness resolves via worktree and git branch 
   git(wtB, 'add', 'src/only-on-b.js');
   git(wtB, 'commit', '-q', '-m', 'add only-on-b');
 
-  // Record trap, decision, stage, handoff, and attempt on branch B.
+  // Record trap, decision, stage, handoff, and attempt on branch B (direct accept).
   const trapRec = JSON.parse((await runCli([
     'record', 'trap',
     '--subject', 'branch-b trap',
@@ -306,7 +307,8 @@ test('unmerged branch B evidence/freshness resolves via worktree and git branch 
     '--quote', 'branchValue = 42',
     '--json',
   ], { cwd: wtB })).stdout);
-  assert.equal((await runCli(['review', 'accept', trapRec.id, '--reviewer', 'agent'], { cwd: wtB })).code, 0);
+  assert.equal(trapRec.status, 'accepted');
+  assert.equal(trapRec.accepted_by, 'agent-direct');
 
   const decRec = JSON.parse((await runCli([
     'record', 'decision',
@@ -315,7 +317,8 @@ test('unmerged branch B evidence/freshness resolves via worktree and git branch 
     '--evidence', 'file:src/only-on-b.js:1-2',
     '--json',
   ], { cwd: wtB })).stdout);
-  assert.equal((await runCli(['review', 'accept', decRec.id, '--reviewer', 'agent'], { cwd: wtB })).code, 0);
+  assert.equal(decRec.status, 'accepted');
+  assert.equal(decRec.accepted_by, 'agent-direct');
 
   assert.equal((await runCli(['stage', 'Working on branch B feature'], { cwd: wtB })).code, 0);
   assert.equal((await runCli(['handoff', '# Next\n1. finish branch B tests'], { cwd: wtB })).code, 0);

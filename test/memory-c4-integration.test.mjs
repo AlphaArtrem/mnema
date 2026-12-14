@@ -169,7 +169,7 @@ test('mnema policy upgrade CLI and SessionStart fail-open upgrade preserve custo
   const hookOut = JSON.parse(hookRes.stdout);
   assert.match(hookOut.hookSpecificOutput.additionalContext, /memory empty/);
   const hookPolicy = parsePolicyText(await readFile(policyPath(repoHook), 'utf8'));
-  assert.equal(hookPolicy.policy.context.docs_access, 'warn');
+  assert.equal(hookPolicy.policy.context.docs_access, 'block');
   assert.equal(hookPolicy.policy.upkeep.catch_up_hours, 36);
   assert.equal(hookPolicy.policy.freshness.enabled, true);
   const hookLog = await readFile(join(repoHook, '.mnema', 'cache', 'hook.log'), 'utf8');

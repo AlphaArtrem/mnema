@@ -10,7 +10,13 @@ import {
   PLACEHOLDER_NOTE,
   PROPOSAL_PATH,
   renderAgentProtocolSection,
+  scaffoldProject,
 } from '../lib/memory/scaffold.mjs';
+import { readDocCoverage, writeDocCoverage } from '../lib/memory/doc-coverage.mjs';
+import { coverageFragment, coverageNote, summarizeMemoryCoverage } from '../lib/memory/human-docs.mjs';
+import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
+import { findContextBlocks, patchInstructionText } from '../lib/memory/instructions.mjs';
+import { initMemoryProject } from '../lib/memory/store.mjs';
 import { PROJECTION_FILENAMES } from '../lib/memory/projections.mjs';
 
 // Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
@@ -151,9 +157,12 @@ test('create-new scaffolds a small generic project that passes the memory comman
 
   assert.equal(result.mode, 'create-new');
   assert.equal(result.dry_run, false);
-  for (const path of ['.mnema/events.jsonl', '.mnema/inbox.jsonl', '.mnema/policy.yaml', 'README.md', 'docs/state.md', 'docs/hazards.md', 'AGENTS.md', 'CLAUDE.md', '.gitignore']) {
+  for (const path of ['.mnema/events.jsonl', '.mnema/inbox.jsonl', '.mnema/policy.yaml', 'README.md', 'AGENTS.md', 'CLAUDE.md', '.gitignore']) {
     assert.equal(plan[path]?.result, 'created', `${path} created`);
   }
+  assert.equal(plan['docs/state.md'], undefined, 'create-new skips docs/state.md by default');
+  assert.equal(plan['docs/hazards.md'], undefined, 'create-new skips docs/hazards.md by default');
+  await assert.rejects(stat(join(root, 'docs')), { code: 'ENOENT' });
   for (const filename of Object.values(PROJECTION_FILENAMES)) {
     assert.equal(plan[`.mnema/projections/${filename}`]?.result, 'generated');
   }
@@ -162,12 +171,13 @@ test('create-new scaffolds a small generic project that passes the memory comman
   const agents = await readFile(join(root, 'AGENTS.md'), 'utf8');
   assert.ok(agents.endsWith(renderAgentProtocolSection()), 'AGENTS.md ends with the canonical protocol');
   assert.match(await readFile(join(root, 'CLAUDE.md'), 'utf8'), /AGENTS\.md/);
-  assert.match(await readFile(join(root, 'docs', 'state.md'), 'utf8'), /<!-- mnema:begin current-state -->\n_Generated/);
   assert.equal(await readFile(join(root, '.gitignore'), 'utf8'), '.mnema/cache/\n.mnema/bin/\n');
   // The policy carries the doc class example as a comment only (Phase 35.1).
   const createdPolicy = await readFile(join(root, '.mnema', 'policy.yaml'), 'utf8');
   assert.match(createdPolicy, /^#.*"classes".*"archive".*"transient"/m);
   assert.doesNotMatch(createdPolicy.split('\n').filter((line) => !line.trimStart().startsWith('#')).join('\n'), /classes/);
+  const parsedPolicy = JSON.parse(createdPolicy.split('\n').filter((line) => !line.trimStart().startsWith('#')).join('\n'));
+  assert.equal(parsedPolicy.context.docs_access, 'block');
 
   // Nothing accepted; the only candidate is the unanswered human-only question.
   assert.deepEqual(await readJsonl(join(root, '.mnema', 'events.jsonl')), []);
@@ -323,13 +333,13 @@ test('dry run writes nothing in either mode', async () => {
 
 test('re-running either mode duplicates nothing and keeps local work', async () => {
   const fresh = await tempDir('mnema-scaffold-rerun-new-');
-  await scaffold(fresh, 'create-new', ['--import', 'none']);
+  await scaffoldProject(fresh, { mode: 'create-new', imports: ['none'], schedule: 'none', withDocs: true });
   const first = await snapshot(fresh);
   // A human rewrites the placeholder line of a created doc between runs.
   const hazardsPath = join(fresh, 'docs', 'hazards.md');
   await writeFile(hazardsPath, (await readFile(hazardsPath, 'utf8')).replace(PLACEHOLDER_NOTE, 'Rewritten by the team.'), 'utf8');
   const edited = await snapshot(fresh);
-  const second = await scaffold(fresh, 'create-new', ['--import', 'none']);
+  const second = await scaffoldProject(fresh, { mode: 'create-new', imports: ['none'], schedule: 'none', withDocs: true });
   assertSnapshotIncludes(await snapshot(fresh), edited, 'create-new re-run');
   assert.deepEqual([...(await snapshot(fresh)).keys()].sort(), [...first.keys()].sort());
   assert.ok(second.plan.every((entry) => ['kept', 'generated'].includes(entry.result)), JSON.stringify(second.plan));
@@ -362,10 +372,11 @@ test('create-new composes with an existing docs scaffold and instruction file', 
     'docs/traps.md': '# Traps\n\n- The cache must be cleared after every dependency upgrade.\n',
   });
   const before = await snapshot(root);
-  const result = await scaffold(root, 'create-new', ['--import', 'docs']);
+  const result = await scaffoldProject(root, { mode: 'create-new', imports: ['docs'], schedule: 'none', hooks: 'none', withDocs: true });
+  assert.equal(result.ok, true);
   assertSnapshotIncludes(await snapshot(root), before, 'compose');
 
-  const plan = byPath(result);
+  const plan = Object.fromEntries(result.plan.map((entry) => [entry.path, entry]));
   assert.equal(plan['README.md'].result, 'kept');
   assert.equal(plan['docs/state.md'].result, 'skipped', 'an existing tracker owns state');
   assert.match(plan['docs/state.md'].reason, /docs\/tracker\.md/);
@@ -416,4 +427,114 @@ test('invalid options fail with diagnostics and write nothing', async () => {
   assert.equal(broken.code, 1);
   assert.match(broken.stderr, /ledger\.malformed_jsonl/);
   assert.deepEqual([...(await snapshot(root)).keys()], ['.mnema/events.jsonl']);
+});
+
+test('create-new with withDocs: true creates docs/state.md and docs/hazards.md', async () => {
+  const root = join(await tempDir('mnema-scaffold-withdocs-'), 'fresh-docs');
+  const result = await scaffoldProject(root, { mode: 'create-new', imports: ['none'], hooks: 'none', schedule: 'none', withDocs: true });
+  assert.equal(result.ok, true);
+  const plan = byPath(result);
+  assert.equal(plan['docs/state.md']?.result, 'created');
+  assert.equal(plan['docs/hazards.md']?.result, 'created');
+  assert.match(await readFile(join(root, 'docs', 'state.md'), 'utf8'), /<!-- mnema:begin current-state -->\n_Generated/);
+  assert.match(await readFile(join(root, 'docs', 'hazards.md'), 'utf8'), /<!-- mnema:begin traps -->\n_Generated/);
+});
+
+test('instruction patching replaces routing tables and dual-write rules while preserving product_docs and safety rules', () => {
+  const input = [
+    '# AGENTS.md',
+    '',
+    '## Where findings go',
+    '',
+    '| Finding | Destination |',
+    '| --- | --- |',
+    '| Decision or trap | `docs/traps.md` |',
+    '| Current state | `docs/state.md` |',
+    '| Next steps | `docs/handoff.md` |',
+    '',
+    '## Dual-write rules',
+    '',
+    '- When you change behaviour, update `docs/state.md` and `docs/handoff.md`, and capture the learning in memory.',
+    '- Keep `HANDOFF.md` and memory in sync.',
+    '- When changing CLI flags, update `website/docs/cli.md` (Docusaurus) and OpenAPI schema.',
+    '- Always run `npm test` before committing.',
+    '',
+    '## Mixed table',
+    '',
+    '| Change | Update target |',
+    '| --- | --- |',
+    '| Session close | `docs/handoff.md` |',
+    '| Public API | `website/docs/api.md` (Docusaurus) |',
+    '',
+  ].join('\n');
+
+  const blocks = findContextBlocks(input);
+  assert.equal(blocks.length, 4, `expected 4 blocks, got ${JSON.stringify(blocks.map((b) => [b.kind, b.text]))}`);
+  const patched = patchInstructionText(input, { protocol: 'append', protocolTarget: 'self' }).text;
+
+  // Routing table replaced, dual-write bullets replaced, product_docs and safety kept.
+  assert.doesNotMatch(patched, /\| Decision or trap \|/);
+  assert.doesNotMatch(patched, /When you change behaviour, update `docs\/state\.md`/);
+  assert.doesNotMatch(patched, /Keep `HANDOFF\.md` and memory in sync/);
+  assert.doesNotMatch(patched, /\| Session close \|/);
+  assert.match(patched, /website\/docs\/cli\.md` \(Docusaurus\)/);
+  assert.match(patched, /\| Public API \| `website\/docs\/api\.md` \(Docusaurus\) \|/);
+  assert.match(patched, /Always run `npm test` before committing/);
+  assert.match(patched, /Record learnings and state in memory, not internal docs/);
+  assert.equal(findContextBlocks(patched).length, 0, 'patched instructions have no remaining context/routing blocks (idempotent)');
+
+  // Check SSOT protocol text and direct acceptance wording.
+  const protocol = renderAgentProtocolSection();
+  assert.match(protocol, /sole operational source of truth/);
+  assert.match(protocol, /Do not dual-write between memory and internal docs/);
+  assert.match(protocol, /`product_docs`/);
+  assert.match(protocol, /accepted directly/);
+  assert.match(protocol, /--candidate/);
+});
+
+test('coverage nags are silenced when doc_import.upkeep is false or coverage.retired_from_loop is true', async () => {
+  const root = await tempDir('mnema-coverage-retired-');
+  await initMemoryProject(root);
+  await writeFiles(root, {
+    'docs/state.md': '# State\n\nLive.\n',
+    'docs/unimported.md': '# New\n\nUnimported.\n',
+    '.mnema/policy.yaml': JSON.stringify({ version: 1, context: { docs_access: 'block', human_docs: ['docs/**'] } }, null, 2),
+  });
+  await writeDocCoverage(root, {
+    retired_from_loop: true,
+    docs: {
+      'docs/state.md': {
+        sha256: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+        lines: 3,
+        rules: { facts: 0 },
+        ai: { state: 'partial', sections_done: [], facts: 0, dropped: 0, malformed: 0, calls: 0, provider: null },
+        fact_ids: [],
+        complete: false,
+        updated_at: '2026-12-14T00:00:00Z',
+      },
+    },
+  });
+
+  const cov = await readDocCoverage(root);
+  assert.equal(cov.retired_from_loop, true);
+
+  const summaryByFlag = await summarizeMemoryCoverage(root, { globs: ['docs/**'], coverage: { docs: cov.docs }, pendingDocFacts: 0, upkeep: false });
+  assert.equal(summaryByFlag.retired, true);
+  assert.deepEqual(summaryByFlag.changed, []);
+  assert.deepEqual(summaryByFlag.incomplete, []);
+  assert.equal(coverageNote(summaryByFlag), null);
+  assert.equal(coverageFragment(summaryByFlag), null);
+
+  const summaryByFile = await summarizeMemoryCoverage(root, { globs: ['docs/**'], coverage: cov, pendingDocFacts: 2, upkeep: true });
+  assert.equal(summaryByFile.retired, true);
+  assert.deepEqual(summaryByFile.changed, []);
+  assert.deepEqual(summaryByFile.incomplete, []);
+  assert.equal(coverageNote(summaryByFile), '2 doc fact(s) await review.');
+  assert.equal(coverageFragment(summaryByFile), null);
+
+  const bootInputs = await loadBootCardInputs(root);
+  assert.equal(bootInputs.coverage.retired, true);
+  assert.equal(bootInputs.coverageNote, null);
+  assert.equal(bootInputs.coverageFragment, null);
+  assert.equal(bootInputs.coverageIncomplete, false);
 });

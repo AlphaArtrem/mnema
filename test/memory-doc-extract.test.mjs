@@ -16,7 +16,7 @@ import { extractRuleFacts, headingHintType, phraseType } from '../lib/memory/imp
 import { extractDocFacts } from '../lib/memory/importers/docs.mjs';
 import { defaultDocImportConfig } from '../lib/memory/doc-import-config.mjs';
 import { runDocImport } from '../lib/memory/doc-import.mjs';
-import { readDocCoverage } from '../lib/memory/doc-coverage.mjs';
+import { readDocCoverage, writeDocCoverage } from '../lib/memory/doc-coverage.mjs';
 import { AI_EXTRACT_KIND, parseExtractionObject, verifyExtractedFact } from '../lib/memory/doc-extract-ai.mjs';
 import { scoreExtraction } from '../lib/memory/doc-extract-eval.mjs';
 import { runUpkeep } from '../lib/memory/upkeep.mjs';
@@ -300,7 +300,7 @@ test('without an AI provider the rules still run; --ai off marks docs complete',
 });
 
 test('upkeep continues imported docs and never starts on new ones', async () => {
-  const root = await fixtureProject({ ai: true, docImport: { max_ai_calls_per_run: 1 } });
+  const root = await fixtureProject({ ai: true, docImport: { max_ai_calls_per_run: 1, upkeep: true } });
   await runDocImport(root, { paths: ['docs/traps.md'], ai: 'off', now: NOW });
   // A doc upkeep has never imported stays untouched.
   await writeFile(join(root, 'docs', 'new.md'), '# New\n\n- Never run the new job on Fridays.\n', 'utf8');
@@ -384,4 +384,14 @@ test('a usage-limit failure stops extraction after one call, leaves the sections
   assert.ok(Object.values((await readDocCoverage(root)).docs).every((entry) => entry.complete && entry.ai.state === 'complete'));
   assert.ok((await inboxOf(root)).length > ruleOnly, 'the AI facts arrived');
   assert.deepEqual((await readAiHealth(root)).providers, {});
+});
+
+test('runDocImport preserves retired_from_loop when rewriting doc-coverage.json', async () => {
+  const root = await fixtureProject();
+  await writeDocCoverage(root, { retired_from_loop: true, docs: {} });
+  const result = await runDocImport(root, { paths: ['docs/traps.md'], ai: 'off', now: NOW });
+  assert.equal(result.ok, true);
+  const after = await readDocCoverage(root);
+  assert.equal(after.retired_from_loop, true);
+  assert.ok(after.docs['docs/traps.md']);
 });

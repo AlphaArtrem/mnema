@@ -46,7 +46,7 @@ Measured on 2025-12-14. With four workers the queue reached 395 jobs per second,
 async function project() {
   const root = await mkdtemp(join(tmpdir(), 'mnema-p43-compact-'));
   await initMemoryProject(root, { now: NOW });
-  const policy = { ...defaultPolicy(), doc_import: { classes: { archive: ['docs/reports/**'], transient: ['**/handoff*.md'] } } };
+  const policy = { ...defaultPolicy(), doc_import: { upkeep: true, classes: { archive: ['docs/reports/**'], transient: ['**/handoff*.md'] } } };
   await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(policy, null, 2)}\n`, 'utf8');
   const files = { 'docs/guide.md': '# Guide\n\nRun the build first.\n', 'docs/handoff-next.md': '# Handoff\n\nTransient notes.\n' };
   for (let index = 0; index < 4; index += 1) files[`docs/reports/2025-12-0${index + 1}-report.md`] = REPORT;
@@ -77,7 +77,7 @@ test('the session card is compact: one shim mention, 3 steps, one status line, n
   await cli(root, ['stage', `Phase 43 compact output ${'with a very long stage description '.repeat(12)}`]);
   await cli(root, ['handoff', '--stdin'], HANDOFF);
   for (let index = 0; index < 3; index += 1) {
-    const recorded = await recordMemoryCandidate(root, { type: 'decision', subject: `candidate ${index}`, statement: `Pending statement ${index}.`, evidence: [{ kind: 'conversation', ref: 'test' }] }, { now: NOW });
+    const recorded = await recordMemoryCandidate(root, { type: 'decision', subject: `candidate ${index}`, statement: `Pending statement ${index}.`, evidence: [{ kind: 'conversation', ref: 'test' }], candidate: true }, { now: NOW });
     assert.equal(recorded.ok, true, JSON.stringify(recorded.diagnostics));
   }
 
@@ -102,7 +102,7 @@ test('the session card is compact: one shim mention, 3 steps, one status line, n
   assert.equal(status.length, 1, card);
   assert.match(status[0], /^Memory: 0\/1 docs current \(4 archive, searchable as dated chunks\), 1 not imported; 3 candidates\./);
   assert.match(status[0], /Memory may be incomplete: say so, do not guess\./);
-  assert.match(card, /project docs are for humans: read them only when the user asks/);
+  assert.match(card, /internal docs are for humans: read or write them only when the user asks/);
 });
 
 test('buildBootCard keeps the stale live-state line and a status line with candidates, review, and stale counts', () => {

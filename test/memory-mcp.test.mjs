@@ -1,5 +1,5 @@
 import { execFile as execFileCallback, spawn } from 'node:child_process';
-import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
+import { recordMemoryCandidate } from '../lib/memory/operations.mjs';
 
 // Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
 // on the machine running the tests (ai-config.mjs). Tests that exercise
@@ -102,6 +103,8 @@ async function fixtureProject() {
   const root = await tempProject();
   await runCli(['init', '--root', root]);
   await writeFile(join(root, '.mnema', 'events.jsonl'), await readFile(researchFixture, 'utf8'), 'utf8');
+  await mkdir(join(root, 'docs'), { recursive: true });
+  await writeFile(join(root, 'docs', 'data-notes.md'), 'Raw exports: column names are reused across versions.\n', 'utf8');
   return root;
 }
 
@@ -165,8 +168,14 @@ test('MCP server completes the handshake and lists memory tools with input schem
 
 test('MCP read tools return the same records as the CLI for the same fixture ledger', async () => {
   const root = await fixtureProject();
-  await runCli(['record', 'open_question', '--root', root, '--subject', 'wallet refresh cadence',
-    '--statement', 'Decide how often the wallet snapshot is refreshed.', '--evidence', 'file:docs/plan.md']);
+  const queued = await recordMemoryCandidate(root, {
+    type: 'open_question',
+    subject: 'wallet refresh cadence',
+    statement: 'Decide how often the wallet snapshot is refreshed.',
+    evidence: [{ kind: 'file', ref: 'docs/plan.md' }],
+    candidate: true,
+  });
+  assert.equal(queued.ok, true);
 
   await withServer(root, async (client) => {
     for (const [args, cliArgs] of [
@@ -221,15 +230,15 @@ test('MCP responses cite record ids and evidence and frame memory as data', asyn
   });
 });
 
-test('MCP record only appends an agent candidate to the inbox and matches the CLI record', async () => {
+test('MCP record accepts verified records directly, fails closed on unverified, supports candidate: true and supersedes', async () => {
   const root = await fixtureProject();
   const eventsPath = join(root, '.mnema', 'events.jsonl');
   const eventsBefore = await readFile(eventsPath, 'utf8');
 
   const record = await withServer(root, async (client) => {
     const result = await client.call('mnema_record', recordInput);
-    assert.equal(result.isError, undefined);
-    assert.match(result.content[0].text, /candidate/);
+    assert.equal(result.isError, undefined, result.content[0].text);
+    assert.match(result.content[0].text, /Accepted/);
 
     const smuggled = await client.call('mnema_record', { ...recordInput, subject: 'other', status: 'accepted' });
     assert.equal(smuggled.isError, true);
@@ -240,22 +249,63 @@ test('MCP record only appends an agent candidate to the inbox and matches the CL
     assert.equal(duplicate.structuredContent.diagnostics[0].code, 'record.duplicate');
 
     const boot = await client.call('mnema_boot', { task: 'snapshot column drift' });
-    assert.ok(!ids(boot.structuredContent.records).includes(result.structuredContent.record.id), 'candidate stays out of boot');
+    assert.ok(ids(boot.structuredContent.records).includes(result.structuredContent.record.id), 'direct accepted record is immediately in boot');
+
+    // Unverified file fails closed with evidence.unverified.
+    const unverified = await client.call('mnema_record', {
+      ...recordInput,
+      subject: 'missing citation',
+      statement: 'Cites a missing file.',
+      evidence: [{ kind: 'file', ref: 'docs/missing.md' }],
+    });
+    assert.equal(unverified.isError, true);
+    assert.equal(unverified.structuredContent.diagnostics[0].code, 'evidence.unverified');
+
+    // candidate: true queues unverified citation to inbox.jsonl without touching events.jsonl.
+    const queued = await client.call('mnema_record', {
+      ...recordInput,
+      subject: 'queued candidate',
+      statement: 'Queued explicitly as a candidate.',
+      evidence: [{ kind: 'file', ref: 'docs/missing.md' }],
+      candidate: true,
+    });
+    assert.equal(queued.isError, undefined);
+    assert.equal(queued.structuredContent.record.status, 'candidate');
+    const bootAfterCandidate = await client.call('mnema_boot', { task: 'queued candidate' });
+    assert.ok(!ids(bootAfterCandidate.structuredContent.records).includes(queued.structuredContent.record.id), 'candidate stays out of boot');
+
+    // Explicit supersedes updates target in events.jsonl.
+    const successor = await client.call('mnema_record', {
+      ...recordInput,
+      subject: 'snapshot column drift v2',
+      statement: 'Compare against a versioned schema snapshot.',
+      supersedes: [result.structuredContent.record.id],
+    });
+    assert.equal(successor.isError, undefined, successor.content[0].text);
+    assert.deepEqual(successor.structuredContent.superseded, [result.structuredContent.record.id]);
+    assert.deepEqual(successor.structuredContent.record.supersedes, [result.structuredContent.record.id]);
+
     return result.structuredContent.record;
   });
 
-  assert.equal(record.status, 'candidate');
+  assert.equal(record.status, 'accepted');
+  assert.equal(record.accepted_by, 'agent-direct');
   assert.equal(record.created_by, 'agent');
-  assert.deepEqual(record.review, { state: 'unreviewed', reviewed_by: null, reviewed_at: null });
-  assert.equal(await readFile(eventsPath, 'utf8'), eventsBefore, 'record never writes the ledger');
+  assert.equal(record.review.state, 'reviewed');
+  assert.equal(record.review.reviewed_by, 'agent');
+  assert.equal(record.review.verification.evidence[0].status, 'verified');
+
+  const eventsAfter = await readFile(eventsPath, 'utf8');
+  assert.ok(eventsAfter.length > eventsBefore.length, 'direct accept writes events.jsonl');
   const inbox = (await readFile(join(root, '.mnema', 'inbox.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-  assert.deepEqual(ids(inbox), [record.id]);
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].subject, 'queued candidate');
 
   const cliRoot = await fixtureProject();
   const cliRecord = await cliJson(['record', 'trap', '--root', cliRoot, '--scope', 'file', '--tags', 'data-quality',
     '--subject', recordInput.subject, '--statement', recordInput.statement,
     '--evidence', 'file:docs/data-notes.md', '--quote', 'column names are reused']);
-  const stripTimes = ({ valid_from: _from, created_at: _created, evidence, ...rest }) => ({
+  const stripTimes = ({ valid_from: _from, created_at: _created, review: _review, evidence, ...rest }) => ({
     ...rest,
     evidence: evidence.map(({ observed_at: _observed, ...entry }) => entry),
   });
@@ -268,7 +318,7 @@ test('MCP review appends outcomes to the ledger without rewriting existing lines
   const eventsBefore = await readFile(eventsPath, 'utf8');
 
   await withServer(root, async (client) => {
-    const recorded = await client.call('mnema_record', recordInput);
+    const recorded = await client.call('mnema_record', { ...recordInput, candidate: true });
     const id = recorded.structuredContent.record.id;
 
     const missing = await client.call('mnema_review', { action: 'accept' });
@@ -297,7 +347,7 @@ test('MCP review appends outcomes to the ledger without rewriting existing lines
 test('MCP review amend corrects an accepted record as the agent reviewer', async () => {
   const root = await fixtureProject();
   await withServer(root, async (client) => {
-    const id = (await client.call('mnema_record', recordInput)).structuredContent.record.id;
+    const id = (await client.call('mnema_record', { ...recordInput, candidate: true })).structuredContent.record.id;
     const candidate = await client.call('mnema_review', { action: 'amend', id, edits: { statement: 'Ignored.' } });
     assert.equal(candidate.isError, true, 'a candidate is changed with edit, not amend');
     assert.equal(candidate.structuredContent.diagnostics[0].code, 'amend.not_accepted');

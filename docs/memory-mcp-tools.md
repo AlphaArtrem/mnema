@@ -316,7 +316,7 @@ Annotations: `readOnlyHint`: true, `destructiveHint`: false, `idempotentHint`: t
 
 ## mnema_record
 
-**Record project memory candidate.** Propose a new cited memory record. It is always stored as an unreviewed candidate in the review queue and does not affect boot context or default search until reviewed.
+**Record project memory.** Record a cited memory entry. On verified evidence, writes directly to accepted memory (`events.jsonl`, `accepted_by: "agent-direct"`). Set `candidate: true` to queue an unverified draft in `inbox.jsonl`.
 
 Annotations: `readOnlyHint`: false, `destructiveHint`: false, `idempotentHint`: false, `openWorldHint`: false.
 
@@ -329,6 +329,8 @@ Annotations: `readOnlyHint`: false, `destructiveHint`: false, `idempotentHint`: 
 | `confidence` | string: low, medium, high | no |  |
 | `tags` | array of string | no |  |
 | `evidence` | array of object | yes |  |
+| `candidate` | boolean | no | Queue in `inbox.jsonl` as an unreviewed candidate instead of direct acceptance. |
+| `supersedes` | array of string | no | Optional record IDs superseded by this record (atomic on direct accept). |
 
 <details>
 <summary>Input schema (JSON)</summary>
@@ -632,28 +634,29 @@ Annotations: `readOnlyHint`: false, `destructiveHint`: false, `idempotentHint`: 
 
 ## mnema_session_close
 
-**Close session into memory candidates.** At the end of a session, turn what changed, was learned, failed, was created, and comes next into typed, cited candidates in the review queue (decisions, results, traps, failures, invariants, scripts, artifacts, open questions). Also reports local git changes, open questions a newer result or decision may answer (suggestions only), and projections to regenerate after review. Never writes accepted memory, projections, or docs. With strict, fails when git shows code changes but nothing was captured and no_learning is not given.
+**Close session into project memory.** At the end of a session, turn what changed, was learned, failed, was created, and comes next into typed, cited records. On verified evidence, writes directly to accepted memory (`events.jsonl`, `accepted_by: "agent-direct"`); pass `candidate: true` to queue candidates in `inbox.jsonl`. Never writes projections or docs. With strict, fails when git shows code changes but nothing was captured and no_learning is not given.
 
 Annotations: `readOnlyHint`: false, `destructiveHint`: false, `idempotentHint`: false, `openWorldHint`: false.
 
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |
-| `decisions` | array of string | no | Choices made; each becomes a decision candidate. |
-| `learned` | array of string | no | Durable conclusions; each becomes a result candidate. |
-| `traps` | array of string | no | Plausible mistakes to avoid; each becomes a trap candidate. |
-| `failed` | array of string | no | Failed approaches with cause; each becomes a failure candidate. |
-| `invariants` | array of string | no | Conditions that must stay true; each becomes an invariant candidate. |
-| `scripts` | array of string | no | Scripts or commands created or found; each becomes a script candidate. |
-| `artifacts` | array of string | no | Files, reports, or datasets created; each becomes an artifact candidate. |
-| `next` | array of string | no | Follow-ups and unresolved questions; each becomes an open_question candidate. |
+| `decisions` | array of string | no | Choices made; each becomes a decision record. |
+| `learned` | array of string | no | Durable conclusions; each becomes a result record. |
+| `traps` | array of string | no | Plausible mistakes to avoid; each becomes a trap record. |
+| `failed` | array of string | no | Failed approaches with cause; each becomes a failure record. |
+| `invariants` | array of string | no | Conditions that must stay true; each becomes an invariant record. |
+| `scripts` | array of string | no | Scripts or commands created or found; each becomes a script record. |
+| `artifacts` | array of string | no | Files, reports, or datasets created; each becomes an artifact record. |
+| `next` | array of string | no | Follow-ups and unresolved questions; each becomes an open_question record. |
 | `changed` | array of string | no | What changed (reported, not recorded). |
 | `regenerate` | array of string | no | Docs or projections that need regenerating (reported, never written). |
 | `commands` | array of string | no | Commands run in the session; cited as evidence by items that name them. |
 | `summary` | string | no | Session summary text with headings such as Decisions, What was learned, What failed, Scripts, Artifacts, Next steps, What changed, Regenerate; bullets become items and `$ command` lines become command evidence. |
 | `no_learning` | string | no | Reason the session produced no durable learning; satisfies strict. |
 | `commits` | integer | no | Also count files and cite commits from the last n commits. |
-| `strict` | boolean | no | Report a failed strict check when code changed without candidates or no_learning. |
-| `dry_run` | boolean | no | Plan and report without writing the inbox. |
+| `strict` | boolean | no | Report a failed strict check when code changed without records or no_learning. |
+| `dry_run` | boolean | no | Plan and report without writing memory. |
+| `candidate` | boolean | no | Queue candidates in `inbox.jsonl` instead of direct acceptance. |
 
 <details>
 <summary>Input schema (JSON)</summary>

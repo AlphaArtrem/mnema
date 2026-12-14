@@ -158,7 +158,7 @@ test('disallowed types, unshareable types, and non-current records are refused',
   assert.match(operator.stderr, /share\.type_not_allowed [^\n]*operator_action records describe one project and are never shared/);
 
   // A candidate is not in the ledger yet; it must be reviewed first.
-  const recorded = await runCli(['record', 'trap', '--root', root, '--subject', 'cache warmup', '--statement', 'Warm caches before load tests.', '--evidence', 'file:docs/perf.md']);
+  const recorded = await runCli(['record', 'trap', '--root', root, '--subject', 'cache warmup', '--statement', 'Warm caches before load tests.', '--evidence', 'file:docs/perf.md', '--candidate']);
   assert.equal(recorded.code, 0, recorded.stderr);
   const candidateId = (await readJsonl(join(root, '.mnema', 'inbox.jsonl')))[0].id;
   const candidate = await runCli(['share', 'propose', candidateId, '--root', root]);

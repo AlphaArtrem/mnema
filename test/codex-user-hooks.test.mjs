@@ -353,7 +353,7 @@ test('Codex user boot skips project-configured document coverage scans', async (
   const policy = join(root, '.mnema', 'policy.yaml');
   const start = (event, codexUser) => runHook(event === 'SessionStart' ? 'session-start' : 'subagent-start', JSON.stringify({ hook_event_name: event, cwd: root }), { codexUser, env: cleanEnv(), spawnImpl: noopSpawn });
   for (const boot of ['lite', 'full']) {
-    await writeFile(policy, JSON.stringify({ ...defaultPolicy(), context: { boot, human_docs: ['linked/guide.md'] }, upkeep: { catch_up_hours: 0 } }));
+    await writeFile(policy, JSON.stringify({ ...defaultPolicy(), context: { boot, human_docs: ['linked/guide.md'] }, doc_import: { upkeep: true }, upkeep: { catch_up_hours: 0 } }));
     const trusted = hookContext(await start('SessionStart', false), 'SessionStart');
     assert.match(trusted, boot === 'lite' ? /0\/1 docs current/ : /not imported: `linked\/guide\.md`/);
     const user = hookContext(await start('SessionStart', true), 'SessionStart');

@@ -29,6 +29,7 @@ async function project() {
   await execFile('git', ['init', '-q'], { cwd: root });
   const init = await runCli(['init'], root);
   assert.equal(init.code, 0, init.stderr);
+  await writeFile(join(root, 'a.md'), '# A\n', 'utf8');
   return root;
 }
 
@@ -131,7 +132,8 @@ test('review, migrate and bundle import read an append-only ledger with folded b
   const ledger = (await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   assert.ok(ledger.some((record) => !record.superseded_by?.length && ledger.some((other) => other.supersedes?.includes(record.id))), 'older line has no backlink on disk');
 
-  const candidate = await runCli(['record', 'trap', ...RECORD_ARGS, '--json'], root);
+  const candidate = await runCli(['record', 'trap', ...RECORD_ARGS, '--candidate', '--json'], root);
+  assert.equal(candidate.code, 0, candidate.stderr);
   const { id } = JSON.parse(candidate.stdout);
   const accepted = await runCli(['review', 'accept', id, '--reviewer', 'human'], root);
   assert.equal(accepted.code, 0, accepted.stderr);

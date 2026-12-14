@@ -1351,3 +1351,29 @@ test('readProjectsRegistry keeps ALLOW_TMP=1 entries while excluding non-ALLOW_T
   assert.equal(dryParsed.pruned.length, 2);
   assert.equal(await readFile(regPath, 'utf8'), beforeDisk, 'schedule prune --dry-run did not modify projects.json');
 });
+
+test('upkeep syncs aw-memory:begin/end marker blocks and skips doc-import when doc_import.upkeep is false', async () => {
+  const root = await fixture();
+  const awDoc = '# AW State\n\nIntro.\n\n<!-- aw-memory:begin current-state -->\n<!-- aw-memory:end current-state -->\n\nOutro.\n';
+  await writeFile(join(root, 'docs', 'aw-state.md'), awDoc, 'utf8');
+
+  const result = await upkeepJson(root);
+  assert.equal(stepByName(result, 'doc-blocks').status, 'updated');
+  assert.equal(stepByName(result, 'doc-blocks').counts.docs, 2);
+  const synced = await readFile(join(root, 'docs', 'aw-state.md'), 'utf8');
+  assert.ok(synced.startsWith('# AW State\n\nIntro.\n\n<!-- aw-memory:begin current-state -->\n'));
+  assert.ok(synced.endsWith('<!-- aw-memory:end current-state -->\n\nOutro.\n'));
+  assert.match(synced, /build entrypoint/);
+
+  // doc_import.upkeep defaults to false, so doc-import is skipped as SSOT.
+  const docImportStep = stepByName(result, 'doc-import');
+  assert.equal(docImportStep.status, 'skipped');
+  assert.match(docImportStep.detail, /doc_import\.upkeep is false/);
+
+  // Policy validation for doc_import.upkeep.
+  assert.deepEqual(validatePolicy({ version: 1, doc_import: { upkeep: true } }), []);
+  assert.deepEqual(validatePolicy({ version: 1, doc_import: { upkeep: false } }), []);
+  const bad = validatePolicy({ version: 1, doc_import: { upkeep: 'yes' } });
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].code, 'policy.type');
+});
