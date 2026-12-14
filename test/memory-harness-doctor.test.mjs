@@ -39,11 +39,14 @@ async function tempDir(prefix = 'mnema-harness-doctor-') {
   return realpath(await mkdtemp(join(tmpdir(), prefix)));
 }
 
-async function runCli(args, { cwd = fromRepoRoot(), env } = {}) {
+async function runCli(args, { cwd = fromRepoRoot(), env, cleanEnv = false } = {}) {
   try {
+    const mergedEnv = cleanEnv
+      ? { MNEMA_DISCOVERY: 'off', ...env }
+      : { ...process.env, MNEMA_DISCOVERY: 'off', ...env };
     const { stdout, stderr } = await execFile(process.execPath, [cliPath, ...args], {
       cwd,
-      env: { ...process.env, MNEMA_DISCOVERY: 'off', ...env },
+      env: mergedEnv,
     });
     return { stdout, stderr, code: 0 };
   } catch (error) {
@@ -1908,4 +1911,376 @@ test('CLI: mnema doctor --harness opencode --json', async (t) => {
   assert.equal(parsed.harness, 'opencode');
   assert.equal(parsed.checks.hooks.ok, true);
   assert.equal(parsed.checks.hooks.path, join(oc.home, '.config', 'opencode', 'plugins', 'mnema'));
+});
+
+async function createAllHarnessesFixture(base, {
+  now = new Date('2026-12-13T12:00:00Z'),
+  storeDir = '.mnema',
+  cliName = 'mnema',
+} = {}) {
+  const realHome = join(base, 'real-home');
+  const awHome = join(base, 'aw-home');
+  const mnemaHome = join(base, 'mnema-home');
+  const projectRoot = join(base, 'repo');
+  const binScript = join(base, 'bin', 'mnema.mjs');
+
+  await mkdir(join(realHome, '.claude'), { recursive: true });
+  await mkdir(join(realHome, '.config', 'opencode'), { recursive: true });
+  // Plant broken canary configs in realHome to prove AW_HOME !== HOME ignores HOME.
+  await writeFile(join(realHome, '.claude', 'settings.json'), '{broken json', 'utf8');
+  await writeFile(join(realHome, '.config', 'opencode', 'opencode.json'), '{broken json', 'utf8');
+  await mkdir(mnemaHome, { recursive: true });
+  await mkdir(dirname(binScript), { recursive: true });
+  await writeFile(binScript, '#!/usr/bin/env node\n', 'utf8');
+
+  const sharedAgents = join(awHome, '.agents');
+  const sharedSkills = join(sharedAgents, 'skills');
+  const sharedRefs = join(sharedAgents, 'references');
+  const sharedClaudeAgents = join(sharedAgents, 'claude-agents');
+  const sharedRules = join(sharedAgents, 'rules');
+  const sharedAntigravityRules = join(sharedAgents, 'antigravity-rules');
+  await mkdir(sharedSkills, { recursive: true });
+  await mkdir(sharedRefs, { recursive: true });
+  await mkdir(sharedClaudeAgents, { recursive: true });
+  await mkdir(sharedRules, { recursive: true });
+  await mkdir(sharedAntigravityRules, { recursive: true });
+
+  await createMemoryStore(projectRoot, {
+    storeDir,
+    upkeepLast: {
+      schema: 'mnema.upkeep-run.v1',
+      finished_at: new Date(now.getTime() - 2 * 3_600_000).toISOString(),
+      status: 'ok',
+    },
+    hookLog: `${new Date(now.getTime() - 3_600_000).toISOString()} session-start info ok\n`,
+  });
+
+  // 1. Claude
+  const claudeDir = join(awHome, '.claude');
+  await mkdir(join(claudeDir, 'agents'), { recursive: true });
+  await mkdir(join(claudeDir, 'rules'), { recursive: true });
+  const claudeSettingsPath = join(claudeDir, 'settings.json');
+  const claudeHooks = {};
+  for (const [eventName, hookEvent] of [
+    ['SessionStart', 'session-start'],
+    ['UserPromptSubmit', 'user-prompt-submit'],
+    ['PreToolUse', 'pre-tool-use'],
+    ['Stop', 'stop'],
+    ['SessionEnd', 'session-end'],
+    ['PreCompact', 'pre-compact'],
+    ['SubagentStart', 'subagent-start'],
+  ]) {
+    claudeHooks[eventName] = [{ hooks: [{ type: 'command', command: hookCommand(hookEvent, binScript, { gate: true }) }] }];
+  }
+  await writeFile(claudeSettingsPath, `${JSON.stringify({
+    autoMemoryEnabled: false,
+    autoDreamEnabled: false,
+    modelSettings: { opus: { autoCompactWindow: 400000 } },
+    hooks: claudeHooks,
+  }, null, 2)}\n`, 'utf8');
+  await writeFile(join(claudeDir, 'CLAUDE.md'), '# Global rules\nSee ~/.agents/global/rules.md.\n', 'utf8');
+  for (const name of ['advisor.md', 'implementer.md', 'runner.md', 'scout.md']) {
+    await writeFile(join(claudeDir, 'agents', name), `# ${name}\n`, 'utf8');
+  }
+  await writeFile(join(claudeDir, 'rules', 'aw-core.md'), '# AW rule\n', 'utf8');
+
+  // 2. Codex
+  const codexDir = join(awHome, '.codex');
+  await mkdir(join(codexDir, 'agents'), { recursive: true });
+  await applyUserHooks({ action: 'install', target: 'codex', settingsPath: join(codexDir, 'hooks.json'), bin: binScript, env: process.env, home: awHome });
+  await writeFile(join(codexDir, 'AGENTS.md'), '# Global Codex rules\n', 'utf8');
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    await writeFile(join(codexDir, 'agents', `${role}.toml`), `name = "${role}"\nsandbox_mode = "read-only"\n`, 'utf8');
+  }
+
+  // 3. Cursor
+  const cursorDir = join(awHome, '.cursor');
+  await mkdir(cursorDir, { recursive: true });
+  await applyUserHooks({ action: 'install', target: 'cursor', settingsPath: join(cursorDir, 'hooks.json'), bin: binScript, env: process.env, home: awHome });
+  await symlink(sharedSkills, join(cursorDir, 'skills'));
+  await symlink(sharedRefs, join(cursorDir, 'references'));
+
+  // 4. Copilot
+  const copilotDir = join(awHome, '.copilot');
+  await mkdir(join(copilotDir, 'hooks'), { recursive: true });
+  await mkdir(join(copilotDir, 'agents'), { recursive: true });
+  await applyUserHooks({ action: 'install', target: 'copilot', settingsPath: join(copilotDir, 'hooks', 'aw-hooks.json'), bin: binScript, env: process.env, home: awHome });
+  await writeFile(join(copilotDir, 'copilot-instructions.md'), '# Copilot Instructions\n', 'utf8');
+  await symlink(sharedSkills, join(copilotDir, 'skills'));
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    await writeFile(join(copilotDir, 'agents', `${role}.agent.md`), `# ${role}\n`, 'utf8');
+  }
+
+  // 5. Antigravity
+  const antigravityDir = join(awHome, '.gemini', 'config');
+  await mkdir(join(antigravityDir, 'agents'), { recursive: true });
+  await mkdir(join(antigravityDir, 'rules'), { recursive: true });
+  await applyUserHooks({ action: 'install', target: 'antigravity', settingsPath: join(antigravityDir, 'hooks.json'), bin: binScript, env: process.env, home: awHome });
+  await writeFile(join(antigravityDir, 'AGENTS.md'), '# Global Gemini rules\n', 'utf8');
+  for (const name of ['advisor.md', 'implementer.md', 'runner.md', 'scout.md']) {
+    await writeFile(join(antigravityDir, 'agents', name), `# ${name}\n`, 'utf8');
+  }
+  await writeFile(join(sharedAntigravityRules, 'aw-core.md'), '# AW rule\n', 'utf8');
+  await symlink(join(sharedAntigravityRules, 'aw-core.md'), join(antigravityDir, 'rules', 'aw-core.md'));
+  await symlink(sharedRefs, join(antigravityDir, 'references'));
+  await writeFile(join(antigravityDir, 'skills.json'), `${JSON.stringify({ entries: [{ path: sharedSkills }] }, null, 2)}\n`, 'utf8');
+
+  // 6. OpenCode (under awHome/.config/opencode so AW_HOME !== HOME overrides realHome/XDG_CONFIG_HOME)
+  const opencodeDir = join(awHome, '.config', 'opencode');
+  await mkdir(join(opencodeDir, 'agents'), { recursive: true });
+  await applyUserHooks({ action: 'install', target: 'opencode', settingsPath: join(opencodeDir, 'plugins', 'mnema'), bin: binScript, env: process.env, home: awHome });
+  await writeFile(join(opencodeDir, 'AGENTS.md'), '# OpenCode Instructions\n', 'utf8');
+  await symlink(sharedSkills, join(opencodeDir, 'skills'));
+  await symlink(sharedRefs, join(opencodeDir, 'references'));
+  for (const role of ['advisor', 'implementer', 'runner', 'scout']) {
+    await writeFile(join(opencodeDir, 'agents', `${role}.md`), `# ${role}\n`, 'utf8');
+  }
+  await writeFile(join(opencodeDir, 'opencode.jsonc'), '{\n  "model": "anthropic/claude-sonnet-4-5"\n}\n', 'utf8');
+
+  const cleanBaseEnv = { ...process.env };
+  for (const key of Object.keys(cleanBaseEnv)) {
+    if (
+      key === 'CODEX_HOME'
+      || key === 'GEMINI_CONFIG_DIR'
+      || key === 'OPENCODE_CONFIG_DIR'
+      || key === 'AW_OPENCODE_CONFIG_DIR'
+      || key === 'MNEMA_OPENCODE_CONFIG_DIR'
+      || key === 'XDG_CONFIG_HOME'
+      || key === 'CURSOR_HOOKS_PATH'
+      || key === 'COPILOT_HOOKS_PATH'
+      || key === 'MNEMA_USER_SETTINGS'
+      || key === 'AW_USER_SETTINGS'
+      || /^MNEMA_.*_USER_SETTINGS$/.test(key)
+      || /^AW_.*_USER_SETTINGS$/.test(key)
+    ) {
+      delete cleanBaseEnv[key];
+    }
+  }
+
+  const env = {
+    ...cleanBaseEnv,
+    HOME: realHome,
+    AW_HOME: awHome,
+    MNEMA_HOME: mnemaHome,
+    MNEMA_DISCOVERY: 'off',
+    PATH: '/usr/bin:/bin',
+    ...(storeDir === '.aw/memory' ? { MNEMA_STORE_DIR: '.aw/memory' } : {}),
+    ...(cliName !== 'mnema' ? { MNEMA_CLI_NAME: cliName } : {}),
+  };
+
+  const scheduleStatusFn = async () => ({
+    ok: true,
+    installed: true,
+    bin: binScript,
+    bin_exists: true,
+    schedulers: [{ scheduler: 'launchd', installed: true, loaded: true }],
+    projects: [{ root: projectRoot, registered_at: new Date(now.getTime() - 48 * 3_600_000).toISOString() }],
+  });
+
+  const importClaudeAutoFn = async () => ({
+    ok: true,
+    totals: { projects_scanned: 0, imported_notes: 0, errors: 0, off_limits: 0 },
+    projects: [],
+  });
+
+  return {
+    realHome,
+    awHome,
+    mnemaHome,
+    claudeDir,
+    codexDir,
+    cursorDir,
+    copilotDir,
+    antigravityDir,
+    opencodeDir,
+    projectRoot,
+    binScript,
+    env,
+    now,
+    scheduleStatusFn,
+    importClaudeAutoFn,
+  };
+}
+
+test('runHarnessDoctor({ harness: "all" }) runs all 6 healthy harnesses and honors AW_HOME !== HOME and MNEMA_HOME !== HOME', async (t) => {
+  const base = await tempDir('mnema-doctor-all-ok-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const fx = await createAllHarnessesFixture(base);
+
+  // Also pass single-harness overrides that must be ignored when harness === 'all'.
+  const report = await runHarnessDoctor({
+    harness: 'all',
+    root: fx.projectRoot,
+    env: fx.env,
+    now: fx.now,
+    claudeDir: join(base, 'ignored-claude'),
+    opencodeDir: join(base, 'ignored-opencode'),
+    settingsPath: join(base, 'ignored-settings.json'),
+    scheduleStatusFn: fx.scheduleStatusFn,
+    importClaudeAutoFn: fx.importClaudeAutoFn,
+  });
+
+  assert.equal(report.ok, true);
+  assert.equal(report.harness, 'all');
+  assert.equal(report.healthy, true, JSON.stringify(report.issues));
+  assert.equal(report.checked_at, fx.now.toISOString());
+  assert.deepEqual(Object.keys(report.harnesses), [...SUPPORTED_HARNESSES]);
+  assert.deepEqual(report.summary, {
+    harnesses: 6,
+    healthy: 6,
+    unhealthy: 0,
+    passed: 32,
+    failed: 0,
+    total: 32,
+    issues: 0,
+  });
+  assert.deepEqual(report.issues, []);
+  assert.equal(report.harnesses.opencode.checks.global_files.opencode_dir, fx.opencodeDir);
+  assert.equal(report.harnesses.opencode.checks.hooks.path, join(fx.opencodeDir, 'plugins', 'mnema'));
+
+  const text = renderHarnessDoctorText(report);
+  assert.match(text, /^Harness doctor \(all\): healthy \(6\/6 harnesses healthy, 32\/32 checks passed\)\n\n/);
+  for (const name of SUPPORTED_HARNESSES) {
+    assert.match(text, new RegExp(`Harness doctor \\(${name}\\): healthy`));
+  }
+
+  // Verify runOpenCodeDoctor honors AW_HOME without opencodeDir/explicitHome,
+  // overrides XDG_CONFIG_HOME when AW_HOME !== HOME, and uses XDG_CONFIG_HOME when AW_HOME is unset or equals HOME.
+  const awWithXdgEnv = {
+    ...fx.env,
+    XDG_CONFIG_HOME: join(fx.realHome, '.config'),
+  };
+  const ocAwHomeReport = await runOpenCodeDoctor({
+    root: fx.projectRoot,
+    env: awWithXdgEnv,
+    now: fx.now,
+    scheduleStatusFn: fx.scheduleStatusFn,
+  });
+  assert.equal(ocAwHomeReport.healthy, true, JSON.stringify(ocAwHomeReport.issues));
+  assert.equal(ocAwHomeReport.checks.global_files.opencode_dir, fx.opencodeDir);
+
+  const ocXdgDir = join(base, 'xdg-config', 'opencode');
+  await mkdir(join(ocXdgDir, 'agents'), { recursive: true });
+  await applyUserHooks({ action: 'install', target: 'opencode', settingsPath: join(ocXdgDir, 'plugins', 'mnema'), bin: fx.binScript, env: process.env, home: fx.realHome });
+  const xdgOnlyEnv = {
+    ...fx.env,
+    XDG_CONFIG_HOME: join(base, 'xdg-config'),
+  };
+  delete xdgOnlyEnv.AW_HOME;
+  const ocXdgReport = await runOpenCodeDoctor({
+    root: fx.projectRoot,
+    env: xdgOnlyEnv,
+    now: fx.now,
+    scheduleStatusFn: fx.scheduleStatusFn,
+  });
+  assert.equal(ocXdgReport.checks.global_files.opencode_dir, ocXdgDir);
+  assert.equal(ocXdgReport.checks.hooks.ok, true);
+
+  const awEqualsHomeEnv = {
+    ...xdgOnlyEnv,
+    AW_HOME: fx.realHome,
+  };
+  const ocEqualHomeReport = await runOpenCodeDoctor({
+    root: fx.projectRoot,
+    env: awEqualsHomeEnv,
+    now: fx.now,
+    scheduleStatusFn: fx.scheduleStatusFn,
+  });
+  assert.equal(ocEqualHomeReport.checks.global_files.opencode_dir, ocXdgDir);
+  assert.equal(ocEqualHomeReport.checks.hooks.ok, true);
+});
+
+test('runHarnessDoctor({ harness: "all" }) aggregates unhealthy harness counts, tagged issues, and text sections', async (t) => {
+  const base = await tempDir('mnema-doctor-all-unhealthy-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const fx = await createAllHarnessesFixture(base);
+
+  // Break one harness (OpenCode): inject invalid JSON in opencode.json
+  await writeFile(join(fx.opencodeDir, 'opencode.json'), '{bad json', 'utf8');
+
+  const report = await runHarnessDoctor({
+    harness: 'all',
+    root: fx.projectRoot,
+    env: fx.env,
+    now: fx.now,
+    scheduleStatusFn: fx.scheduleStatusFn,
+    importClaudeAutoFn: fx.importClaudeAutoFn,
+  });
+
+  assert.equal(report.ok, true);
+  assert.equal(report.harness, 'all');
+  assert.equal(report.healthy, false);
+  assert.equal(report.summary.harnesses, 6);
+  assert.equal(report.summary.healthy, 5);
+  assert.equal(report.summary.unhealthy, 1);
+  assert.equal(report.summary.passed, 31);
+  assert.equal(report.summary.failed, 1);
+  assert.equal(report.summary.total, 32);
+  assert.equal(report.summary.issues, 1);
+  assert.equal(report.issues.length, 1);
+  assert.equal(report.issues[0].harness, 'opencode');
+  assert.equal(report.issues[0].check, 'global_files');
+
+  const text = renderHarnessDoctorText(report);
+  assert.match(text, /^Harness doctor \(all\): 1 issue\(s\) \(5\/6 harnesses healthy, 31\/32 checks passed\)\n\n/);
+  assert.match(text, /Harness doctor \(claude\): healthy/);
+  assert.match(text, /Harness doctor \(opencode\): 1 issue\(s\) \(4\/5 checks passed\)/);
+  assert.match(text, /- \[global_files\]/);
+});
+
+test('CLI: mnema doctor --harness all (--json, text, rejects single-harness flags, and help mentions all)', async (t) => {
+  const base = await tempDir('mnema-doctor-all-cli-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const emptyCwd = join(base, 'empty-cwd');
+  await mkdir(emptyCwd, { recursive: true });
+  const fx = await createAllHarnessesFixture(join(base, 'fx'));
+
+  const jsonRes = await runCli(['doctor', '--harness', 'all', '--root', fx.projectRoot, '--json'], {
+    cwd: emptyCwd,
+    env: fx.env,
+    cleanEnv: true,
+  });
+  assert.equal(jsonRes.code, 0, jsonRes.stderr);
+  const parsed = JSON.parse(jsonRes.stdout);
+  assert.equal(parsed.harness, 'all');
+  assert.equal(parsed.summary.harnesses, 6);
+  assert.equal(parsed.summary.total, 32);
+  assert.deepEqual(Object.keys(parsed.harnesses), [...SUPPORTED_HARNESSES]);
+  for (const name of SUPPORTED_HARNESSES) {
+    assert.equal(parsed.harnesses[name].checks.hooks.ok, true, `${name} hooks: ${JSON.stringify(parsed.harnesses[name].checks.hooks)}`);
+    assert.equal(parsed.harnesses[name].checks.global_files.ok, true, `${name} global_files: ${JSON.stringify(parsed.harnesses[name].checks.global_files)}`);
+    assert.equal(parsed.harnesses[name].checks.hook_errors.ok, true, `${name} hook_errors: ${JSON.stringify(parsed.harnesses[name].checks.hook_errors)}`);
+    if (name !== 'claude') {
+      assert.equal(parsed.harnesses[name].checks.rtk.ok, true, `${name} rtk: ${JSON.stringify(parsed.harnesses[name].checks.rtk)}`);
+    }
+  }
+
+  const textRes = await runCli(['doctor', '--harness', 'all', '--root', fx.projectRoot], {
+    cwd: emptyCwd,
+    env: fx.env,
+    cleanEnv: true,
+  });
+  assert.equal(textRes.code, 0, textRes.stderr);
+  assert.match(textRes.stdout, /^Harness doctor \(all\): /);
+  for (const name of SUPPORTED_HARNESSES) {
+    assert.match(textRes.stdout, new RegExp(`Harness doctor \\(${name}\\):`));
+  }
+
+  const claudeDirErr = await runCli(['doctor', '--harness', 'all', '--claude-dir', '/tmp'], {
+    cwd: emptyCwd,
+    env: fx.env,
+  });
+  assert.notEqual(claudeDirErr.code, 0);
+  assert.match(claudeDirErr.stderr, /--claude-dir and --settings cannot be combined with --harness all/);
+
+  const settingsErr = await runCli(['doctor', '--harness', 'all', '--settings', '/tmp/settings.json'], {
+    cwd: emptyCwd,
+    env: fx.env,
+  });
+  assert.notEqual(settingsErr.code, 0);
+  assert.match(settingsErr.stderr, /--claude-dir and --settings cannot be combined with --harness all/);
+
+  const helpRes = await runCli(['doctor', '--help'], { cwd: emptyCwd, env: fx.env });
+  assert.equal(helpRes.code, 0);
+  assert.match(helpRes.stdout, /--harness claude\|codex\|cursor\|copilot\|antigravity\|opencode\|all/);
 });
