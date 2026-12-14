@@ -29,9 +29,10 @@ const base = (s, extra = {}) => ({
 });
 
 test('APP_IDS lists every supported client', () => {
-  assert.deepEqual(APP_IDS, ['claude-code', 'claude-desktop', 'codex', 'chatgpt-desktop', 'antigravity', 'cursor', 'vscode']);
+  assert.deepEqual(APP_IDS, ['claude-code', 'claude-desktop', 'codex', 'chatgpt-desktop', 'antigravity', 'cursor', 'copilot', 'vscode']);
   assert.equal(APP_IDS.includes('gemini-cli'), false);
   assert.equal(APP_IDS.includes('antigravity'), true);
+  assert.equal(APP_IDS.includes('copilot'), true);
 });
 
 test('nothing installed: every app is undetected and nothing throws', async (t) => {
@@ -65,6 +66,7 @@ test('CLIs on an injected PATH and fake .app bundles are detected', { skip: proc
   assert.equal(apps.cursor.desktop.found, true);
   assert.equal(apps.cursor.cli.found, false);
   assert.equal(apps.vscode.cli.found && apps.vscode.desktop.found, true);
+  assert.equal(apps.copilot.detected, false);
   assert.equal(apps['chatgpt-desktop'].detected, true);
   assert.equal(apps.codex.detected, false);
   assert.equal(apps.antigravity.detected, false);
@@ -80,6 +82,16 @@ test('antigravity agy CLI on PATH is detected as both app CLI and aiCli', { skip
   assert.deepEqual(apps.antigravity.cli, { found: true, path: agy });
   assert.equal(apps.antigravity.detected, true);
   assert.deepEqual(aiClis.agy, { found: true, path: agy });
+});
+
+test('GitHub Copilot CLI binary on PATH is detected under apps.copilot', { skip: process.platform === 'win32' && 'needs POSIX exec bits and a ":" PATH' }, async (t) => {
+  const s = await sandbox(t);
+  const copilot = await fakeBinary(s.bin, 'copilot');
+  const { apps } = await detectEnvironment(base(s));
+  assert.equal(apps.copilot.label, 'GitHub Copilot CLI');
+  assert.deepEqual(apps.copilot.cli, { found: true, path: copilot });
+  assert.deepEqual(apps.copilot.desktop, { found: false, path: null });
+  assert.equal(apps.copilot.detected, true);
 });
 
 test('Cursor is detected under its newer macOS app name, Grok Build.app', async (t) => {

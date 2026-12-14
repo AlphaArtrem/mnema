@@ -22,7 +22,8 @@ Three things can be connected, depending on the app:
 | ChatGPT / Codex desktop | MCP only (global); its chats do not run project hooks, use the Codex CLI or IDE extension for hooks | - | [Other apps](./other-apps.md#chatgpt--codex-desktop) |
 | Antigravity (CLI and desktop) | Hooks + CLI (automatic); MCP optional | `.agents/rules` | [Antigravity](./antigravity.md) |
 | Cursor (also Grok Build) | Hooks + CLI (automatic); MCP optional | `.cursor/rules/mnema.mdc` | [Cursor](./cursor.md) |
-| VS Code / GitHub Copilot | MCP only | `.github/copilot-instructions.md` | [Other apps](./other-apps.md#vs-code-and-github-copilot) |
+| GitHub Copilot CLI | Hooks + CLI (automatic) | `~/.copilot/copilot-instructions.md` | [GitHub Copilot](./copilot.md) |
+| VS Code / GitHub Copilot | MCP + Copilot hooks (when `.github/hooks/aw-hooks.json` or user hooks are present) | `.github/copilot-instructions.md` | [Other apps](./other-apps.md#vs-code-and-github-copilot) |
 | Any stdio MCP client | MCP only | - | [Other apps](./other-apps.md#any-other-mcp-client) |
 | Git | `post-commit` hook, merge driver | - | below |
 

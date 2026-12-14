@@ -144,7 +144,7 @@ test('user install adds the gated PreCompact entry once', async () => {
   const groups = JSON.parse(before).hooks.PreCompact;
   assert.equal(groups.length, 1);
   assert.equal(groups[0].matcher, 'manual|auto');
-  assert.match(groups[0].hooks[0].command, /\[ -d "\$r\/\.mnema" \] \|\| \[ -d "\$\{c%\/\.git\}\/\.mnema" \] \|\| exit 0; fi; .*hook pre-compact$/);
+  assert.match(groups[0].hooks[0].command, /\[ -d "\$r\/\.mnema" \] \|\| \[ -d "\$\{c%\/\.git\}\/\.mnema" \] \|\| \[ -d "\$r\/\.aw\/memory" \] \|\| \[ -d "\$\{c%\/\.git\}\/\.aw\/memory" \] \|\| exit 0; fi; .*hook pre-compact$/);
   assert.equal((await applyUserHooks({ settingsPath: settings })).changes[0].result, 'unchanged');
   assert.equal(await readFile(settings, 'utf8'), before);
 });

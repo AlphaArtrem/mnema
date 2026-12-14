@@ -44,8 +44,8 @@ test('user install creates the file with gated commands and is idempotent', asyn
       if (eventName === 'SessionStart') {
         assert.match(hook.command, /^d="\$\{CLAUDE_PROJECT_DIR:-\$PWD\}"; .*MNEMA_AUTO_INIT_ALLOW_TMP.*if \[ -d "\$d\/\.git" \]; then g=.*MNEMA_BIN/);
       } else {
-        assert.match(hook.command, /^d="\$\{CLAUDE_PROJECT_DIR:-\$PWD\}"; if \[ ! -d "\$d\/\.mnema" \]; then r=\$\(git -C "\$d" rev-parse --show-toplevel.*--git-common-dir/);
-        assert.match(hook.command, /\[ -d "\$r\/\.mnema" \] \|\| \[ -d "\$\{c%\/\.git\}\/\.mnema" \] \|\| exit 0; fi; if \[ -d "\$d\/\.git" \]; then g=.*MNEMA_BIN/);
+        assert.match(hook.command, /^d="\$\{CLAUDE_PROJECT_DIR:-\$PWD\}"; if \[ ! -d "\$d\/\.mnema" \] && \[ ! -d "\$d\/\.aw\/memory" \]; then r=\$\(git -C "\$d" rev-parse --show-toplevel.*--git-common-dir/);
+        assert.match(hook.command, /\[ -d "\$r\/\.mnema" \] \|\| \[ -d "\$\{c%\/\.git\}\/\.mnema" \] \|\| \[ -d "\$r\/\.aw\/memory" \] \|\| \[ -d "\$\{c%\/\.git\}\/\.aw\/memory" \] \|\| exit 0; fi; if \[ -d "\$d\/\.git" \]; then g=.*MNEMA_BIN/);
       }
     }
   }
