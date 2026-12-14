@@ -40,7 +40,7 @@ mnema amend <accepted-id> [--statement <text>] [--subject <text>] [--type <type>
 ```text
 mnema validate [--root <dir>] [--file <json-or-jsonl> | --stdin]
                --file and --stdin check records without writing: one JSON object, a JSON array, or JSONL;
-               supersedes and superseded_by may name records already in the project ledger
+               supersedes, superseded_by, and archived_supersedes validate against the ledger and cold archive
 ```
 
 ## mnema list
@@ -67,7 +67,8 @@ mnema boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <char
 
 ```text
 mnema search <query> [--root <dir>] [--include-candidates] [--historical] [--no-archive] [--no-rerank] [--limit <n>] [--full] [--federated [--store <dir>]] [--json]
-               prints one line per result; --full prints the long form with evidence
+               prints one line per result; --full prints the long form with evidence; --historical includes
+               superseded, expired, and non-rejected cold-archived records
                --federated also searches the shared store and sharing.federated_projects (off by default)
                archive docs (doc_import.classes) are searchable as dated chunks, labelled AS OF <date> (archive);
                --no-archive leaves them out
@@ -354,8 +355,12 @@ mnema schedule install --ci github [--dry-run] [--root <dir>]
 ## mnema compact
 
 ```text
-mnema compact [--dry-run] [--as-of <iso>] [--root <dir>] [--json]
-               summarizes old superseded, rejected, and expired records; never changes events.jsonl
+mnema compact [--apply] [--purge-doc-facts] [--background] [--dry-run] [--as-of <iso>] [--root <dir>] [--json]
+               without --apply: summarizes old superseded, rejected, and expired records; never changes events.jsonl
+               with --apply: archives rejected and >=30d inactive superseded/retired/expired records (plus unreferenced
+               importer doc_facts with --purge-doc-facts) to events.archive.jsonl, migrates surviving links to
+               archived_supersedes, compacts freshness, and rebuilds bounded projections and SQLite (VACUUM);
+               --background runs silently and stamps ssot-migration.json
 ```
 
 ## mnema setup

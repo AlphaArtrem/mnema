@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
+import { markSsotCompactDone } from '../lib/memory/ssot-migration.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { recordMemoryCandidate } from '../lib/memory/operations.mjs';
 import { buildBootCard, buildStatusLine, handoffSteps } from '../lib/memory/boot-card.mjs';
@@ -48,6 +49,7 @@ async function project() {
   await initMemoryProject(root, { now: NOW });
   const policy = { ...defaultPolicy(), doc_import: { upkeep: true, classes: { archive: ['docs/reports/**'], transient: ['**/handoff*.md'] } } };
   await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(policy, null, 2)}\n`, 'utf8');
+  await markSsotCompactDone(root, { now: NOW });
   const files = { 'docs/guide.md': '# Guide\n\nRun the build first.\n', 'docs/handoff-next.md': '# Handoff\n\nTransient notes.\n' };
   for (let index = 0; index < 4; index += 1) files[`docs/reports/2025-12-0${index + 1}-report.md`] = REPORT;
   for (const [path, text] of Object.entries(files)) {
@@ -168,4 +170,98 @@ test('CLI search prints one line per result; --full keeps the long form; --json 
   const json = JSON.parse(await cli(root, ['search', 'jobs per second', '--json']));
   assert.equal(json[0].kind, 'archive');
   assert.equal(json[0].as_of, '2025-12-14');
+});
+
+test('bounded projections cap current-state, retired-superseded, traps, and session-checklist at 150 records and 64 KiB', async () => {
+  const {
+    PROJECTION_FILENAMES,
+    PROJECTION_MAX_BYTES,
+    PROJECTION_MAX_RECORDS,
+    buildMemoryProjections,
+  } = await import('../lib/memory/projections.mjs');
+
+  assert.equal(PROJECTION_MAX_RECORDS, 150);
+  assert.equal(PROJECTION_MAX_BYTES, 64 * 1024);
+
+  const mk = (id, type, overrides = {}) => ({
+    schema_version: 'project-memory.event.v1',
+    id,
+    type,
+    scope: 'project',
+    subject: `subject ${id}`,
+    statement: `Statement for ${id}.`,
+    status: 'accepted',
+    valid_from: '2026-09-01T10:00:00Z',
+    valid_until: null,
+    supersedes: [],
+    superseded_by: [],
+    evidence: [{ kind: 'file', ref: 'docs/guide.md:1', observed_at: '2026-09-01T10:00:00Z' }],
+    confidence: 'high',
+    review: { state: 'reviewed', reviewed_by: 'human', reviewed_at: '2026-09-01T10:00:00Z' },
+    tags: [],
+    created_by: 'agent',
+    created_at: '2026-09-01T10:00:00Z',
+    ...overrides,
+  });
+
+  // Small projection (<= 150 records, <= 64 KiB) has no overflow pointer.
+  const small = [
+    mk('mem_s_dec', 'decision'),
+    mk('mem_s_trap', 'trap'),
+    mk('mem_s_inv', 'invariant'),
+    mk('mem_s_sup', 'decision', { status: 'superseded', valid_until: '2026-09-02T00:00:00Z', superseded_by: ['mem_s_dec'] }),
+  ];
+  const smallProj = buildMemoryProjections(small);
+  for (const key of ['currentState', 'retiredSuperseded', 'traps', 'sessionChecklist']) {
+    assert.doesNotMatch(smallProj.get(PROJECTION_FILENAMES[key]), /more record\(s\) omitted/);
+  }
+
+  // Large record-count corpus (> 150 per projection)
+  const many = [];
+  for (let i = 0; i < 220; i += 1) {
+    many.push(mk(`mem_dec_${String(i).padStart(3, '0')}`, i % 3 === 0 ? 'decision' : i % 3 === 1 ? 'result' : 'invariant'));
+    many.push(mk(`mem_oq_${String(i).padStart(3, '0')}`, 'open_question'));
+    many.push(mk(`mem_trap_${String(i).padStart(3, '0')}`, i % 2 === 0 ? 'trap' : 'failure'));
+    many.push(mk(`mem_hist_${String(i).padStart(3, '0')}`, 'decision', {
+      status: i % 3 === 0 ? 'superseded' : i % 3 === 1 ? 'retired' : 'accepted',
+      valid_until: '2026-09-02T00:00:00Z',
+      superseded_by: i % 3 === 0 ? [`mem_dec_000`] : [],
+    }));
+  }
+
+  const manyProjA = buildMemoryProjections(many);
+  const manyProjB = buildMemoryProjections(many);
+  for (const key of ['currentState', 'retiredSuperseded', 'traps', 'sessionChecklist']) {
+    const filename = PROJECTION_FILENAMES[key];
+    const text = manyProjA.get(filename);
+    assert.equal(text, manyProjB.get(filename), `${filename} must be deterministic`);
+    assert.ok(Buffer.byteLength(text, 'utf8') <= PROJECTION_MAX_BYTES, `${filename} exceeds 64 KiB`);
+    const recordLines = text.split('\n').filter((line) => /^- (?:\[ \] )?`mem_/.test(line));
+    assert.ok(recordLines.length <= PROJECTION_MAX_RECORDS, `${filename} had ${recordLines.length} record lines`);
+    assert.ok(recordLines.length > 0, `${filename} must retain records`);
+    assert.match(text, /\.\.\. and \d+ more record\(s\) omitted/);
+    assert.match(text, /search "<topic>" --historical/);
+  }
+
+  // Byte-capped corpus (< 150 records, > 64 KiB)
+  const hugeStatement = 'x'.repeat(1600);
+  const heavy = [];
+  for (let i = 0; i < 80; i += 1) {
+    heavy.push(mk(`mem_h_dec_${String(i).padStart(2, '0')}`, 'decision', { statement: `${hugeStatement} ${i}` }));
+    heavy.push(mk(`mem_h_trap_${String(i).padStart(2, '0')}`, 'trap', { statement: `${hugeStatement} ${i}` }));
+    heavy.push(mk(`mem_h_inv_${String(i).padStart(2, '0')}`, 'invariant', { statement: `${hugeStatement} ${i}` }));
+    heavy.push(mk(`mem_h_sup_${String(i).padStart(2, '0')}`, 'decision', {
+      status: 'superseded',
+      valid_until: '2026-09-02T00:00:00Z',
+      superseded_by: ['mem_h_dec_00'],
+      statement: `${hugeStatement} ${i}`,
+    }));
+  }
+  const heavyProj = buildMemoryProjections(heavy);
+  for (const key of ['currentState', 'retiredSuperseded', 'traps', 'sessionChecklist']) {
+    const filename = PROJECTION_FILENAMES[key];
+    const text = heavyProj.get(filename);
+    assert.ok(Buffer.byteLength(text, 'utf8') <= PROJECTION_MAX_BYTES, `${filename} byte cap exceeded`);
+    assert.match(text, /\.\.\. and \d+ more record\(s\) omitted/);
+  }
 });

@@ -173,6 +173,8 @@ test('Codex hooks fail open and use only the hook input checkout', async (t) => 
 test('Codex full boot has one memory data notice before the ledger text', async (t) => {
   const root = await fixture(t);
   await initMemoryProject(root);
+  const { markSsotCompactDone } = await import('../lib/memory/ssot-migration.mjs');
+  await markSsotCompactDone(root);
   await writeStageOrHandoff(root, 'state', 'fixture stage text');
   await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({ ...defaultPolicy(), context: { boot: 'full' } }));
   const input = { hook_event_name: 'SessionStart', cwd: root };
@@ -212,6 +214,8 @@ test('Codex paired user and project SessionStart in context.boot full emits resu
 test('Codex user and legacy project SessionStart hooks emit one card per paired start', async (t) => {
   const root = await fixture(t);
   await initMemoryProject(root);
+  const { markSsotCompactDone } = await import('../lib/memory/ssot-migration.mjs');
+  await markSsotCompactDone(root);
   await writeStageOrHandoff(root, 'state', 'fixture stage text');
   await applyHooks(root, { targets: ['codex'] });
   const projectHooks = join(root, '.codex', 'hooks.json');
@@ -347,6 +351,8 @@ test('Codex user boot skips project-configured document coverage scans', async (
   await mkdir(root);
   await mkdir(external);
   await initMemoryProject(root);
+  const { markSsotCompactDone } = await import('../lib/memory/ssot-migration.mjs');
+  await markSsotCompactDone(root);
   await writeStageOrHandoff(root, 'state', 'fixture stage text');
   await writeFile(join(external, 'guide.md'), 'external guide');
   await symlink(external, join(root, 'linked'), 'junction');

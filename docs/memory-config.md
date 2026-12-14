@@ -39,8 +39,8 @@ Generated views, regenerated from the records file. Commit them if you want them
 
 | Path | What it is | Written by |
 | --- | --- | --- |
-| `projections/boot-context.md`, `current-state.md`, `handoff.md`, `open-questions.md`, `scripts.md`, `session-checklist.md`, `stale-memory.md`, `traps.md`, `retired-superseded.md` | Readable views of accepted records. | `scaffold`, `project docs`, `maintain`, `upkeep` |
-| `projections/compacted-history.jsonl`, `compacted-history.md` | Summaries of old superseded, rejected, and expired records. Never exported. | `compact`, `upkeep` |
+| `projections/boot-context.md`, `current-state.md`, `handoff.md`, `open-questions.md`, `scripts.md`, `session-checklist.md`, `stale-memory.md`, `traps.md`, `retired-superseded.md` | Readable views of accepted records. `current-state.md`, `retired-superseded.md`, `traps.md`, and `session-checklist.md` are capped at 150 records and 64 KiB with a `search --historical` overflow pointer. | `scaffold`, `project docs`, `maintain`, `upkeep`, `compact --apply` |
+| `projections/compacted-history.jsonl`, `compacted-history.md` | Summaries of old superseded, rejected, and expired records (`compacted-history.md` is capped at 64 KiB with an overflow pointer). Never exported. | `compact`, `compact --apply`, `upkeep` |
 | `projections/review-digest.md` | Escalated items and what auto-review did. | `review digest`, `upkeep` |
 | `projections/report.html` | The HTML health report. | `report --html`, `upkeep` |
 | `proposals/agent-instructions.patch.md`, `agent-instructions.json` | The proposed instruction patch for `AGENTS.md` and `CLAUDE.md`: the memory protocol section plus a diff replacing passages that load context from docs, and the file hashes `apply` checks. | `scaffold`, `instructions propose` |
@@ -65,11 +65,13 @@ Local state in `cache/`. Never commit it: add `.mnema/cache/` (and `.mnema/bin/`
 | `cache/lexical-store.bin` | Tokenized documents as ids into a shared vocabulary, keyed by a hash of each text; rows for text no record has any more are dropped once they outnumber the live rows; disposable, rebuilt when the lexical code changes or the file is corrupt. Guarded by `lexical-store.lock`. | `search` |
 | `cache/rerank-cache.json`, `rerank-cache.lock` | Rerank rankings already paid for (keyed by hashes, no memory text) and per-UTC-day counters of calls, cache hits, searches skipped as confident and failures. | `search`, `boot --task`, `ai status` |
 | `cache/auto-review.lock` | Keeps two auto-review runs from overlapping. | `review auto`, hooks |
+| `cache/archive-index.json` | Byte-offset index (`mnema.cold-archive-index.v1`) into `events.archive.jsonl` for fast `show` and `readArchivedIds` lookups; rebuilt when `archive_size` changes. | `compact --apply`, `retention`, `show`, `validate` |
+| `cache/ssot-migration.json`, `cache/instructions-pre-ssot-<ts>/` | One-time SSOT self-healing completion stamp (`mnema.ssot-migration.v1`) and pre-patch backups of `AGENTS.md`/`CLAUDE.md`. | `SessionStart`, `mnema_boot`, `mnema_status`, `upkeep --all` |
 | `cache/upkeep.lock`, `upkeep-last.json` | The upkeep lock and the last run's record (times, per-step results, `needs_review`). | `upkeep` |
 
 A transfer bundle (`mnema export <dir>`) contains `events.jsonl`, `inbox.jsonl`, `freshness.jsonl` when present, `policy.yaml`, `schemas.lock.json`, and a `manifest.json` with sha256 checksums. It never contains the cache or projections.
 
-Records written from git worktrees or named branches may carry optional `origin_branch` and `origin_worktree` fields under `project-memory.event.v1` (`schemas.lock.json` is unchanged); older records without those fields remain valid. Evidence verification and freshness checks resolve unmerged branch records against `origin_worktree` or the `origin_branch` git blob until the branch merges into `HEAD`, and boot/attempts cards render `[branch: B] (branch only)` when viewed from other branches.
+Records written from git worktrees or named branches may carry optional `origin_branch` and `origin_worktree` fields under `project-memory.event.v1` (`schemas.lock.json` is unchanged); older records without those fields remain valid. Surviving hot records after `compact --apply` may also carry `archived_supersedes` for superseded IDs moved to `events.archive.jsonl`. Evidence verification and freshness checks resolve unmerged branch records against `origin_worktree` or the `origin_branch` git blob until the branch merges into `HEAD`, and boot/attempts cards render `[branch: B] (branch only)` when viewed from other branches.
 
 Outside `.mnema/`, the scaffold and `mnema hooks install` write harness and Git hooks (`.claude/settings.json`, `.codex/hooks.json`, `.git/hooks/post-commit`, and optionally `pre-commit`) and the command shim `.mnema/bin/mnema`, `init` and `SessionStart` register the project in `~/.mnema/projects.json`, and `schedule install` writes a single global user-level launchd agent (`com.mnema.upkeep`), systemd timer (`mnema-upkeep`), crontab line (`# mnema-upkeep`), or Windows Task Scheduler entry (`Mnema Upkeep`), or with `--ci github` a GitHub Actions workflow. See [Hooks And The Guard](./hooks-and-guard.md) and [Maintenance](./project-memory-maintenance.md).
 
@@ -140,6 +142,7 @@ In this table and the section tables below, a key is relative to the section in 
 | --- | --- | --- | --- |
 | `version` | integer | `1` | Required. Must be `1`. |
 | `mode` | string | `warn-only` | `warn-only` reports every `block` as `warn`; `block-capable` lets blocks stand. |
+| `doc_sync_mode` | string | _(unset)_ | Optional: `explicit-only` or `auto`. Next-visit SSOT self-healing sets `explicit-only`. |
 | `human_only_commands` | string[] | `[]` | Command patterns that return `needs_human`. At most 200 entries, each a non-empty single line of at most 300 characters, no duplicates. A pattern matches a command prefix ending on a word boundary; `*` matches any text. |
 | `blocked_commands` | string[] | `[]` | Command patterns that return `block` (`warn` in `warn-only` mode). Same limits. |
 | `domains` | object[] | `[]` | Named high-risk areas; see [`domains`](#domains). |

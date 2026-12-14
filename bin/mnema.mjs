@@ -8,6 +8,7 @@ import {
   initMemoryProject,
   memoryPaths,
   parseMemoryInput,
+  readArchivedIds,
   readMemoryInput,
   readMemoryLedger,
 } from '../lib/memory/store.mjs';
@@ -90,6 +91,7 @@ import { runBackgroundFreshness } from '../lib/memory/freshness.mjs';
 import { aiStatus, resetAvailability, setKey } from '../lib/memory/ai-status.mjs';
 import { foldSupersession, readJsonlFile } from '../lib/memory/store.mjs';
 import { findArchived, runRetention } from '../lib/memory/retention.mjs';
+import { markSsotCompactDone } from '../lib/memory/ssot-migration.mjs';
 import { buildBootCard } from '../lib/memory/boot-card.mjs';
 import { cliName } from '../lib/memory/layout.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
@@ -289,8 +291,8 @@ function usageBody() {
     '  mnema policy upgrade [--root <dir>] [--dry-run] [--json]',
     '                 adds missing top-level policy sections (context, upkeep, freshness) with current defaults',
     '                 without overwriting existing sections or values; safe to repeat',
-    '  mnema compact [--dry-run] [--as-of <iso>] [--root <dir>] [--json]',
-    '                 summarizes old superseded, rejected, and expired records; never changes events.jsonl',
+    '  mnema compact [--apply] [--purge-doc-facts] [--background] [--dry-run] [--as-of <iso>] [--root <dir>] [--json]',
+    '                 summarizes old superseded, rejected, and expired records; with --apply, moves them to events.archive.jsonl',
     '  mnema migrate [--apply] [--only subjects|as_of|links[,...]] [--root <dir>] [--json]',
     '                 brings an older memory store up to date, metadata only: backfills as_of (dated doc',
     '                 sections, commit author days) and completes one-sided supersession links; the subjects step',
@@ -692,6 +694,11 @@ function parseArgs(argv) {
       continue;
     }
 
+    if (arg === '--purge-doc-facts') {
+      options.purgeDocFacts = true;
+      continue;
+    }
+
     if (arg === '--only') {
       options.only = rest[++index];
       if (options.only === undefined) throw new Error('--only requires a step list, like subjects,as_of,links');
@@ -1057,7 +1064,8 @@ async function commandValidate(options) {
 
   if (parseDiagnostics.length > 0) printDiagnosticsAndExit(parseDiagnostics);
 
-  const diagnostics = validateMemoryRecords(records, { existingRecords });
+  const archivedIds = await readArchivedIds(options.root);
+  const diagnostics = validateMemoryRecords(records, { existingRecords, archivedIds });
 
   // The freshness log is validated against the ledger it annotates.
   if (!checksInput) {
@@ -1920,7 +1928,17 @@ async function commandMigrate(options) {
 }
 
 async function commandCompact(options) {
-  const result = unwrap(await compactMemory(options.root, { dryRun: Boolean(options.dryRun), asOf: options.asOf }));
+  if (options.background && options.apply && !options.dryRun) armHardStop(options.root, 'compact');
+  const result = unwrap(await compactMemory(options.root, {
+    apply: Boolean(options.apply),
+    purgeDocFacts: Boolean(options.purgeDocFacts),
+    dryRun: Boolean(options.dryRun),
+    asOf: options.asOf,
+  }));
+  if (options.background && options.apply) {
+    if (!options.dryRun) await markSsotCompactDone(options.root);
+    return;
+  }
   if (options.json) writeStructured(result);
   else process.stdout.write(result.text);
 }
@@ -2316,6 +2334,7 @@ function headlessWriteTarget(command, options) {
   if (command === 'handoff' && (options.positional.length > 0 || options.file || options.stdin)) return command;
   if (command === 'attempt' && options.positional.length > 0) return command;
   if (command === 'migrate' && options.apply) return command;
+  if (command === 'compact' && options.apply && !options.dryRun) return 'compact';
   if (command === 'retention' && !options.dryRun) return command;
   if (command === 'policy' && options.positional[0] === 'upgrade' && !options.dryRun) return 'policy upgrade';
   if (command === 'import' && options.positional[0] === 'claude-auto' && !options.dryRun) return 'import claude-auto';
