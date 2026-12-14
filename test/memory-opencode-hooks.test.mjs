@@ -1,7 +1,7 @@
 import { execFile as execFileCallback, spawn } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
@@ -544,7 +544,7 @@ test('Generated OpenCode plugin index.mjs executes all hooks against mock OpenCo
 
   const prevPath = process.env.PATH;
   const prevAllowTmp = process.env.AW_MEMORY_AUTO_INIT_ALLOW_TMP;
-  process.env.PATH = `${fakeBinDir}:${prevPath ?? ''}`;
+  process.env.PATH = `${fakeBinDir}${delimiter}${prevPath ?? ''}`;
   process.env.AW_MEMORY_AUTO_INIT_ALLOW_TMP = '1';
   t.after(() => {
     process.env.PATH = prevPath;
@@ -599,9 +599,10 @@ test('Generated OpenCode plugin index.mjs executes all hooks against mock OpenCo
   assert.ok(contextPayload.system.some((part) => part.type === 'text' && part.text.length > 0));
 
   // 2. tool.execute.before: RTK rewrite for bash + throw on guard deny
+  const expectedRtk = (cmd) => (process.platform === 'win32' ? cmd : `rtk ${cmd}`);
   const bashCtx = { sessionID: 'ses-live-1', tool: 'bash', input: { command: 'git status' } };
   await registered.tool['execute.before'](bashCtx);
-  assert.equal(bashCtx.input.command, 'rtk git status');
+  assert.equal(bashCtx.input.command, expectedRtk('git status'));
 
   await assert.rejects(
     registered.tool['execute.before']({ sessionID: 'ses-live-1', tool: 'bash', input: { command: 'rm -rf /tmp/x' } }),
@@ -611,7 +612,7 @@ test('Generated OpenCode plugin index.mjs executes all hooks against mock OpenCo
   // 3. shell.create.before: RTK rewrite + throw on guard deny
   const shellCtx = { sessionID: 'ses-live-1', command: 'git status' };
   await registered.shell['create.before'](shellCtx);
-  assert.equal(shellCtx.command, 'rtk git status');
+  assert.equal(shellCtx.command, expectedRtk('git status'));
 
   await assert.rejects(
     registered.shell['create.before']({ sessionID: 'ses-live-1', command: 'rm -rf /tmp/x' }),
@@ -696,7 +697,7 @@ if (event === 'session-start') {
 
   const prevPath = process.env.PATH;
   const prevAllowTmp = process.env.AW_MEMORY_AUTO_INIT_ALLOW_TMP;
-  process.env.PATH = `${fakeBinDir}:${prevPath ?? ''}`;
+  process.env.PATH = `${fakeBinDir}${delimiter}${prevPath ?? ''}`;
   process.env.AW_MEMORY_AUTO_INIT_ALLOW_TMP = '1';
   t.after(() => {
     process.env.PATH = prevPath;
@@ -729,17 +730,18 @@ if (event === 'session-start') {
   assert.ok(turn1.system.some((p) => p.text === 'CACHED_BOOT_CARD'));
 
   // Advisory pre-tool-use queues note, and shell.create.before with same post-rewrite command within 2000ms is deduplicated
+  const expectedRtk = (cmd) => (process.platform === 'win32' ? cmd : `rtk ${cmd}`);
   const toolCtx = { sessionID: 'ses-cache-1', tool: 'bash', input: { command: 'git status' } };
   await registered.tool['execute.before'](toolCtx);
-  assert.equal(toolCtx.input.command, 'rtk git status');
-  const dedupShellCtx = { command: 'rtk git status', cwd: root };
+  assert.equal(toolCtx.input.command, expectedRtk('git status'));
+  const dedupShellCtx = { command: expectedRtk('git status'), cwd: root };
   await registered.shell['create.before'](dedupShellCtx);
-  assert.equal(dedupShellCtx.command, 'rtk git status');
+  assert.equal(dedupShellCtx.command, expectedRtk('git status'));
 
   // Direct shell.create.before without sessionID uses shellCtx.cwd and runs pre-tool-use + rtk rewrite
   const directShellCtx = { command: 'git diff', cwd: root };
   await registered.shell['create.before'](directShellCtx);
-  assert.equal(directShellCtx.command, 'rtk git diff');
+  assert.equal(directShellCtx.command, expectedRtk('git diff'));
 
   // Turn 2: fresh system array re-injects cached bootContext AND drains pendingNotes WITHOUT re-spawning session-start
   const turn2 = { sessionID: 'ses-cache-1', system: [], messages: [{ role: 'user', content: 'hello' }] };
@@ -930,9 +932,10 @@ test('OpenCode CLI subcommands: hooks install --user --targets opencode and hook
     blocked_commands: ['rm -rf *'],
   }), null, 2)}\n`, 'utf8');
 
+  const cliEnv = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, '.config'), MNEMA_DISCOVERY: 'off' };
   const installRes = await execFile(process.execPath, [cli, 'hooks', 'install', '--user', '--targets', 'opencode', '--json'], {
     cwd: root,
-    env: { ...process.env, HOME: home, MNEMA_DISCOVERY: 'off' },
+    env: cliEnv,
   });
   const installBody = JSON.parse(installRes.stdout);
   assert.equal(installBody.action, 'install');
@@ -942,7 +945,7 @@ test('OpenCode CLI subcommands: hooks install --user --targets opencode and hook
 
   const setupUserRes = await execFile(process.execPath, [cli, 'setup', 'opencode', '--user', '--json'], {
     cwd: root,
-    env: { ...process.env, HOME: home, MNEMA_DISCOVERY: 'off' },
+    env: cliEnv,
   });
   const setupUserBody = JSON.parse(setupUserRes.stdout);
   assert.equal(setupUserBody.changes[0].target, 'opencode');
@@ -951,7 +954,7 @@ test('OpenCode CLI subcommands: hooks install --user --targets opencode and hook
   const hookCliRes = await new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, [cli, 'hook', 'pre-tool-use', '--opencode'], {
       cwd: root,
-      env: { ...process.env, HOME: home, MNEMA_DISCOVERY: 'off' },
+      env: cliEnv,
     });
     let stdout = '';
     let stderr = '';
@@ -967,7 +970,7 @@ test('OpenCode CLI subcommands: hooks install --user --targets opencode and hook
 
   const uninstallRes = await execFile(process.execPath, [cli, 'hooks', 'uninstall', '--user', '--targets', 'opencode', '--json'], {
     cwd: root,
-    env: { ...process.env, HOME: home, MNEMA_DISCOVERY: 'off' },
+    env: cliEnv,
   });
   assert.equal(JSON.parse(uninstallRes.stdout).changes[0].result, 'removed');
 });

@@ -1,7 +1,7 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -1450,8 +1450,9 @@ async function createCursorFixture(base, { now = new Date('2026-12-13T12:00:00Z'
   const env = {
     ...process.env,
     HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
     MNEMA_DISCOVERY: 'off',
-    PATH: withRtk ? `${rtkBinDir}:${process.env.PATH ?? ''}` : '/usr/bin:/bin',
+    PATH: withRtk ? `${rtkBinDir}${delimiter}${process.env.PATH ?? ''}` : '/usr/bin:/bin',
     ...(storeDir === '.aw/memory' ? { MNEMA_STORE_DIR: '.aw/memory' } : {}),
     ...(cliName !== 'mnema' ? { MNEMA_CLI_NAME: cliName } : {}),
   };
@@ -1631,8 +1632,9 @@ async function createCopilotFixture(base, {
   const env = {
     ...process.env,
     HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
     MNEMA_DISCOVERY: 'off',
-    PATH: withRtk ? `${rtkBinDir}:${process.env.PATH ?? ''}` : '/usr/bin:/bin',
+    PATH: withRtk ? `${rtkBinDir}${delimiter}${process.env.PATH ?? ''}` : '/usr/bin:/bin',
     ...(storeDir === '.aw/memory' ? { MNEMA_STORE_DIR: '.aw/memory' } : {}),
     ...(cliName !== 'mnema' ? { MNEMA_CLI_NAME: cliName } : {}),
   };
@@ -1801,8 +1803,9 @@ async function createOpenCodeFixture(base, {
   const env = {
     ...process.env,
     HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
     MNEMA_DISCOVERY: 'off',
-    PATH: withRtk ? `${rtkBinDir}:${process.env.PATH ?? ''}` : '/usr/bin:/bin',
+    PATH: withRtk ? `${rtkBinDir}${delimiter}${process.env.PATH ?? ''}` : '/usr/bin:/bin',
     ...(storeDir === '.aw/memory' ? { MNEMA_STORE_DIR: '.aw/memory' } : {}),
     ...(cliName !== 'mnema' ? { MNEMA_CLI_NAME: cliName } : {}),
   };
