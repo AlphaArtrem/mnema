@@ -254,3 +254,19 @@ test('an unfinished session older than a day is not listed', async (t) => {
   await prompt(root, 'sess-crash-0060', 'old work', { now: new Date(Date.now() - 25 * 60 * 60 * 1000) });
   assert.doesNotMatch(context(await prompt(root, 'sess-next-0061', 'hi')), /old work/);
 });
+
+test('the branch is saved again at Stop, so a session that switched branches is listed as unfinished on its new branch', async (t) => {
+  const { root, dir } = await project(t);
+  await prompt(root, 'sess-switch-0050', 'start on main');
+  await execFile('git', ['checkout', '-q', '-b', 'feat/moved'], { cwd: root });
+  const transcript = join(dir, 'switch.jsonl');
+  await writeFile(transcript, jsonl([]));
+  await stop(root, 'sess-switch-0050', transcript);
+  // Its second turn never reaches Stop (no first-prompt branch save happens now).
+  await prompt(root, 'sess-switch-0050', 'migrate the moved branch');
+  const onMoved = context(await prompt(root, 'sess-peer-0051', 'what is going on?'));
+  assert.match(onMoved, /did not finish its turn .*"migrate the moved branch"/);
+  await execFile('git', ['checkout', '-q', '-'], { cwd: root });
+  const onMain = context(await prompt(root, 'sess-peer-0052', 'and here?'));
+  assert.doesNotMatch(onMain, /migrate the moved branch/);
+});
