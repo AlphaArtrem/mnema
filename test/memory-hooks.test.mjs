@@ -761,7 +761,8 @@ test('stop captures transcript failures and new scripts as candidates only, idem
   await writeFile(transcriptPath, claudeTranscript(root), 'utf8');
   const input = { session_id: 'sess-1', transcript_path: transcriptPath, cwd: root, hook_event_name: 'Stop', stop_hook_active: false };
 
-  const first = runHook('stop', input);
+  // The transcript has edits: the capture nudge (tested elsewhere) is off here.
+  const first = runHook('stop', input, { env: cleanEnv({ MNEMA_CAPTURE_NUDGE: '0' }) });
   assert.deepEqual([first.code, first.stdout], [0, ''], first.stderr);
   const inbox = await readInbox(root);
   assert.equal(inbox.length, 2);
@@ -1685,7 +1686,7 @@ test('Phase 2 Slice 2: default docs_access block covers reads+edits, shell mutat
   ].join('\n') + '\n', 'utf8');
   const stopRes = await runHookDirect('stop', JSON.stringify({ session_id: 'p2-stop-1', cwd: root, transcript_path: txPath }), {
     root,
-    env: cleanEnv(),
+    env: cleanEnv({ MNEMA_CAPTURE_NUDGE: '0' }),
     spawnImpl: () => ({ on() {}, unref() {} }),
   });
   assert.equal(stopRes.exitCode, 0);
