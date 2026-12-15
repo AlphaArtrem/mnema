@@ -321,5 +321,14 @@ test('sessionTitleText keeps one clean line of at most 80 characters', () => {
   assert.equal(long.length, 80);
   assert.ok(long.endsWith('…'));
   assert.equal(sessionTitleText('\u0000​ '), '');
+  const emoji = sessionTitleText(`${'x'.repeat(78)}😀😀😀`);
+  assert.equal(Array.from(emoji).length, 80);
+  assert.ok(emoji.isWellFormed(), 'no lone surrogate');
   assert.equal(sessionTitleText(null), '');
+});
+
+test('context.title_sync must be a boolean', async () => {
+  const { validateContextConfig } = await import('../lib/memory/context-config.mjs');
+  assert.match(JSON.stringify(validateContextConfig({ title_sync: 'no' }, 'context')), /context\.title_sync/);
+  assert.deepEqual(validateContextConfig({ title_sync: false }, 'context'), []);
 });
