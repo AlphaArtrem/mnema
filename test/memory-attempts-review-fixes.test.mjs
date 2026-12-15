@@ -78,7 +78,7 @@ test('session-start in full boot mode stays under 10,000 characters and keeps th
   assert.equal(result.code, 0, result.stderr);
   const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
   assert.ok(context.length <= 10000, `additionalContext is ${context.length} characters`);
-  assert.match(context, /candidate\(s\) wait for review/);
+  assert.doesNotMatch(context, /candidate\(s\) wait for review/, 'inbox counts are turn-0 notes now');
   assert.match(context, /Idea number/, 'the attempts card is still present');
 });
 

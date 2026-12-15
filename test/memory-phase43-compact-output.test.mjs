@@ -100,8 +100,14 @@ test('the session card is compact: one shim mention, 3 steps, one status line, n
   assert.match(card, /full: `mnema handoff`/);
   assert.doesNotMatch(card, /handoff-next|docs\/reports|not imported: /);
   // Archive and transient docs leave the denominator: only guide.md is importable.
-  const status = card.split('\n').filter((line) => line.startsWith('Memory: '));
-  assert.equal(status.length, 1, card);
+  // The status line is volatile: it rides the first user prompt, not the card.
+  assert.doesNotMatch(card, /^Memory: /m);
+  // Session start hands the first prompt its trust level (coverage included).
+  spawnSync(process.execPath, [cliPath, 'hook', 'session-start', '--root', root], { input: JSON.stringify({ session_id: 'phase43' }), encoding: 'utf8', env: cleanEnv() });
+  const prompt = spawnSync(process.execPath, [cliPath, 'hook', 'user-prompt-submit', '--root', root], { input: JSON.stringify({ session_id: 'phase43', prompt: 'go' }), encoding: 'utf8', env: cleanEnv() });
+  assert.equal(prompt.status, 0, prompt.stderr);
+  const status = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext.split('\n').filter((line) => line.startsWith('Memory: '));
+  assert.equal(status.length, 1, prompt.stdout);
   assert.match(status[0], /^Memory: 0\/1 docs current \(4 archive, searchable as dated chunks\), 1 not imported; 3 candidates\./);
   assert.match(status[0], /Memory may be incomplete: say so, do not guess\./);
   assert.match(card, /internal docs are for humans: read or write them only when the user asks/);

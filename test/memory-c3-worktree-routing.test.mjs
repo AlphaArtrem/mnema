@@ -258,33 +258,26 @@ test('tracked worktree store (.mnema and MNEMA_STORE_DIR=.aw/memory) is shadowed
     assert.equal(wtSnapshotAfter, wtSnapshotBefore);
     assert.match(await readFile(join(repo.root, storeName, 'events.jsonl'), 'utf8'), /shadow-write-check/);
 
-    // SessionStart emits one-time notice in same session and does not repeat on resume/2nd start.
-    const first = await runCli(
-      ['hook', 'session-start'],
-      { cwd: wt, env: repo.env, stdin: JSON.stringify({ session_id: 'shadow-sess-1', source: 'startup' }) },
-    );
-    assert.equal(first.code, 0, first.stderr);
-    const firstOut = JSON.parse(first.stdout).hookSpecificOutput.additionalContext;
-    assert.match(firstOut, /Shadowed store in worktree .* is ignored; using main checkout store/);
+    // The notice is volatile: SessionStart never carries it; the first prompt of a session does, once.
+    const start = async (source) => {
+      const res = await runCli(['hook', 'session-start'], { cwd: wt, env: repo.env, stdin: JSON.stringify({ session_id: 'shadow-sess-1', source }) });
+      assert.equal(res.code, 0, res.stderr);
+      return JSON.parse(res.stdout).hookSpecificOutput.additionalContext;
+    };
+    const prompt = async (text) => {
+      const res = await runCli(['hook', 'user-prompt-submit'], { cwd: wt, env: repo.env, stdin: JSON.stringify({ session_id: 'shadow-sess-1', prompt: text }) });
+      assert.equal(res.code, 0, res.stderr);
+      return res.stdout ? JSON.parse(res.stdout).hookSpecificOutput?.additionalContext ?? '' : '';
+    };
+    assert.doesNotMatch(await start('startup'), /Shadowed store in worktree/);
+    assert.match(await prompt('go'), /Shadowed store in worktree .* is ignored; using main checkout store/);
 
     const stateAfterFirst = JSON.parse(await readFile(join(repo.root, storeName, 'cache', 'hook-state.json'), 'utf8'));
     assert.equal(stateAfterFirst.sessions['shadow-sess-1'].worktree_shadow_noticed, true);
 
-    const secondResume = await runCli(
-      ['hook', 'session-start'],
-      { cwd: wt, env: repo.env, stdin: JSON.stringify({ session_id: 'shadow-sess-1', source: 'resume' }) },
-    );
-    assert.equal(secondResume.code, 0, secondResume.stderr);
-    const secondOut = JSON.parse(secondResume.stdout).hookSpecificOutput.additionalContext;
-    assert.doesNotMatch(secondOut, /Shadowed store in worktree/);
-
-    const secondStartup = await runCli(
-      ['hook', 'session-start'],
-      { cwd: wt, env: repo.env, stdin: JSON.stringify({ session_id: 'shadow-sess-1', source: 'startup' }) },
-    );
-    assert.equal(secondStartup.code, 0, secondStartup.stderr);
-    const secondStartupOut = JSON.parse(secondStartup.stdout).hookSpecificOutput.additionalContext;
-    assert.doesNotMatch(secondStartupOut, /Shadowed store in worktree/);
+    assert.doesNotMatch(await start('resume'), /Shadowed store in worktree/);
+    assert.doesNotMatch(await start('startup'), /Shadowed store in worktree/);
+    assert.doesNotMatch(await prompt('again'), /Shadowed store in worktree/);
   }
 });
 

@@ -27,5 +27,14 @@
   },
   "human_only_commands": [],
   "blocked_commands": [],
-  "domains": []
+  "domains": [],
+  "context": {
+    "docs_access": "block"
+  },
+  "upkeep": {
+    "catch_up_hours": 36
+  },
+  "freshness": {
+    "enabled": true
+  }
 }

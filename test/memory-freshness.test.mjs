@@ -390,7 +390,9 @@ test('possibly stale records are labeled in boot, search, tool find, doc blocks,
 
   const start = await runHook('session-start', '{}', { root, env: cleanEnv(), spawnImpl: () => ({ on() {}, unref() {} }) });
   const context = JSON.parse(start.stdout).hookSpecificOutput.additionalContext;
-  assert.match(context, /1 possibly stale/);
+  assert.doesNotMatch(context, /possibly stale/, 'the stale count is a turn-0 note, not part of the cached card');
+  const prompt = await runHook('user-prompt-submit', JSON.stringify({ session_id: 'fresh-1', prompt: 'continue' }), { root, env: cleanEnv(), spawnImpl: () => ({ on() {}, unref() {} }) });
+  assert.match(JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext, /1 possibly stale/);
 
   const doctor = runCli(['doctor', '--root', root]);
   assert.match(doctor.stdout, /possibly stale records \(evidence changed after review\): 1/);

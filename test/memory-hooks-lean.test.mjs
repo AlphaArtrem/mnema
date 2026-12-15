@@ -244,15 +244,18 @@ test('resume and compact cards say they replace the earlier copy and drop the st
   const pending = { ...exportTrap, id: 'mem_lean_pending', type: 'decision', subject: 'pending', statement: 'A pending candidate for the status line.', status: 'candidate', confidence: 'medium', review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null }, created_by: 'agent', evidence: [{ kind: 'conversation', ref: 'session-close:decisions[0]', quote: 'A pending candidate', observed_at: T0 }] };
   await appendFile(join(memoryDir(root), 'inbox.jsonl'), `${JSON.stringify(pending)}\n`, 'utf8');
   const startup = context(runHook('session-start', { source: 'startup', cwd: root }, { root }).stdout, 'SessionStart');
-  assert.match(startup, /^Memory: .*candidates/m, 'startup has the status line');
-  for (const source of ['resume', 'compact']) {
+  assert.doesNotMatch(startup, /^Memory: /m, 'the volatile status line is not in the cached card');
+  for (const source of ['resume', 'compact', 'clear']) {
     const text = context(runHook('session-start', { source, cwd: root }, { root }).stdout, 'SessionStart');
-    assert.match(text.split('\n')[0], /replaces (?:the|any) earlier copy/i, source);
-    assert.doesNotMatch(text, /^Memory: /m, `${source} has no status line`);
-    assert.match(text, /mem lean export trap/, `${source} keeps the card`);
+    if (source === 'compact') {
+      // Compaction appends only its reminder after the same card.
+      assert.ok(text.startsWith(startup.trimEnd()), 'compact card starts with the startup card');
+      assert.match(text.slice(startup.trimEnd().length), /"Not yet in memory" section/);
+    } else assert.equal(text, startup, `${source} card is identical to startup`);
   }
-  const cleared = context(runHook('session-start', { source: 'clear', cwd: root }, { root }).stdout, 'SessionStart');
-  assert.match(cleared, /^Memory: .*candidates/m, 'clear keeps the status line like startup');
+  const first = context(runHook('user-prompt-submit', { session_id: 'lean-6', prompt: 'go', cwd: root }, { root }).stdout, 'UserPromptSubmit');
+  assert.match(first, /^Memory: .*candidates/m, 'the first prompt carries the status line');
+  assert.equal(runHook('user-prompt-submit', { session_id: 'lean-6', prompt: 'again', cwd: root }, { root }).stdout, '', 'and only the first');
 });
 
 // ---------------------------------------------------------------------------
@@ -407,8 +410,9 @@ test('tracked worktree store shadow notice is emitted once per session and recor
 
   const first = runHook('session-start', { source: 'startup', session_id: 's-shadow-1', cwd: tree }, { cwd: tree });
   assert.equal(first.code, 0, first.stderr);
-  const firstText = context(first.stdout, 'SessionStart');
-  assert.match(firstText, /Shadowed store in worktree .* is ignored; using main checkout store/);
+  assert.doesNotMatch(context(first.stdout, 'SessionStart'), /Shadowed store in worktree/, 'the notice is a turn-0 note');
+  const turn0 = runHook('user-prompt-submit', { session_id: 's-shadow-1', prompt: 'go', cwd: tree }, { cwd: tree });
+  assert.match(context(turn0.stdout, 'UserPromptSubmit'), /Shadowed store in worktree .* is ignored; using main checkout store/);
   const stateAfterFirst = await readHookState(root);
   assert.equal(stateAfterFirst.sessions['s-shadow-1']?.worktree_shadow_noticed, true);
   assert.match(await hookLog(root), /Shadowed store in worktree/);
@@ -421,5 +425,7 @@ test('tracked worktree store shadow notice is emitted once per session and recor
 
   // A new session sees the shadow notice once.
   const otherSession = runHook('session-start', { source: 'startup', session_id: 's-shadow-2', cwd: tree }, { cwd: tree });
-  assert.match(context(otherSession.stdout, 'SessionStart'), /Shadowed store in worktree/);
+  assert.doesNotMatch(context(otherSession.stdout, 'SessionStart'), /Shadowed store in worktree/);
+  const otherPrompt = runHook('user-prompt-submit', { session_id: 's-shadow-2', prompt: 'go', cwd: tree }, { cwd: tree });
+  assert.match(context(otherPrompt.stdout, 'UserPromptSubmit'), /Shadowed store in worktree/);
 });

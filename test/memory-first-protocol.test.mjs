@@ -607,6 +607,8 @@ test('boot silences coverage nags when doc_import.upkeep is false or retired_fro
   assert.doesNotMatch(silentBoot.text, /changed since import|extraction unfinished/);
   const silentStart = await hook(root, 'session-start', { source: 'startup' });
   assert.doesNotMatch(silentStart.context, /changed since import|extraction unfinished|\d+ unfinished/);
+  const silentPrompt = await hook(root, 'user-prompt-submit', { session_id: 'cov-silent', prompt: 'go' });
+  assert.doesNotMatch(silentPrompt.context, /changed since import|extraction unfinished|\d+ unfinished/);
 
   // With doc_import.upkeep: true (and not retired), coverage nags appear.
   const policyPath = join(root, '.mnema', 'policy.yaml');
@@ -614,8 +616,11 @@ test('boot silences coverage nags when doc_import.upkeep is false or retired_fro
   await writeFile(policyPath, JSON.stringify({ ...currentPolicy, doc_import: { upkeep: true } }, null, 2), 'utf8');
   const later = await bootMemory(root);
   assert.match(later.text, /changed since import: `docs\/traps\.md`; 1 doc fact\(s\) await review/);
+  // The nag is volatile: SessionStart stays clean, the first prompt of the session carries it.
   const start = await hook(root, 'session-start', { source: 'startup' });
-  assert.match(start.context, /Memory: 1\/3 docs current, 1 not imported, 1 changed since import/);
+  assert.doesNotMatch(start.context, /changed since import|docs current/);
+  const firstPrompt = await hook(root, 'user-prompt-submit', { session_id: 'cov-on', prompt: 'go' });
+  assert.match(firstPrompt.context, /Memory: 1\/3 docs current, 1 not imported, 1 changed since import/);
   assert.match(start.context, /internal docs are for humans: read or write them only when the user asks/);
 
   // retired_from_loop: true silences them even when doc_import.upkeep is true.
@@ -626,6 +631,8 @@ test('boot silences coverage nags when doc_import.upkeep is false or retired_fro
   assert.doesNotMatch(retiredBoot.text, /changed since import|extraction unfinished/);
   const retiredStart = await hook(root, 'session-start', { source: 'startup' });
   assert.doesNotMatch(retiredStart.context, /changed since import|extraction unfinished|\d+ unfinished/);
+  const retiredPrompt = await hook(root, 'user-prompt-submit', { session_id: 'cov-retired', prompt: 'go' });
+  assert.doesNotMatch(retiredPrompt.context, /changed since import|extraction unfinished|\d+ unfinished/);
 });
 
 test('renderAgentProtocolSection, hasAgentProtocol, classifyToolCall, and docsAccessMessage honor MNEMA_CLI_NAME', () => {
