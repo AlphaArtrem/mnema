@@ -75,7 +75,7 @@ test('Cursor hooks install/uninstall is byte-stable and preserves existing hooks
   const installedBytes = await readFile(hooksFile, 'utf8');
   const parsed = JSON.parse(installedBytes);
   assert.equal(parsed.version, 1);
-  assert.deepEqual(Object.keys(parsed.hooks).sort(), ['beforeShellExecution', 'beforeSubmitPrompt', 'preCompact', 'preToolUse', 'sessionStart', 'stop']);
+  assert.deepEqual(Object.keys(parsed.hooks).sort(), ['beforeShellExecution', 'beforeSubmitPrompt', 'preCompact', 'preToolUse', 'sessionEnd', 'sessionStart', 'stop']);
   assert.equal(parsed.hooks.beforeShellExecution.length, 1);
   assert.equal(parsed.hooks.beforeShellExecution[0].command, './scripts/other-guard.sh');
   assert.equal(parsed.hooks.preToolUse.length, 1);
@@ -263,7 +263,7 @@ test('Cursor Windows user hooks emit cmd /c fail-open entries and MCP rewrites e
     });
   }
 
-  for (const event of ['session-start', 'user-prompt-submit', 'pre-tool-use', 'pre-compact', 'stop']) {
+  for (const event of ['session-start', 'user-prompt-submit', 'pre-tool-use', 'pre-compact', 'stop', 'session-end']) {
     const cmd = cursorProjectCommand(event, { platform: 'win32' });
     assert.match(cmd, /^node -e ".*" \|\| echo \{/);
     assert.ok(cmd.includes(`hook ${event} --cursor`), event);

@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { parseTranscript } from '../lib/memory/transcript.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
+import { readHookState } from '../lib/memory/hook-state.mjs';
 
 process.env.MNEMA_DISCOVERY = 'off';
 const execFile = promisify(execFileCallback);
@@ -98,12 +99,12 @@ async function repo() {
   return root;
 }
 
-function hook(root, event, input) {
+function hook(root, event, input, flags = []) {
   const env = { ...process.env, MNEMA_SCHEDULE: 'off', MNEMA_DISCOVERY: 'off' };
   delete env.CLAUDE_PROJECT_DIR;
   delete env.MNEMA_BIN;
   delete env.MNEMA_CAPTURE_NUDGE;
-  const result = spawnSync(process.execPath, [cliPath, 'hook', event, '--root', root], { cwd: root, env, input: JSON.stringify(input), encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [cliPath, 'hook', event, ...flags, '--root', root], { cwd: root, env, input: JSON.stringify(input), encoding: 'utf8' });
   return { code: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -154,4 +155,20 @@ test('subagent-stop: transcript edit blocks once; reads, missing file and stop_h
   const first = stop('a3', edited);
   assert.equal(JSON.parse(first.stdout).decision, 'block');
   assert.equal(stop('a3', edited).stdout, '');
+});
+
+// cursor-agent -p fires sessionEnd but never stop, so session-end must capture.
+test('cursor session-end: a headless edit is captured and flagged, and the hook answers {}', async () => {
+  const root = await repo();
+  const transcript = join(root, 'cursor.jsonl');
+  await writeFile(transcript, jsonl([cursorUse('StrReplace', { path: join(root, 'a.js') })]));
+  const input = { session_id: 'c1', conversation_id: 'c1', transcript_path: transcript, hook_event_name: 'sessionEnd', reason: 'completed', workspace_roots: [root] };
+  const result = hook(root, 'session-end', input, ['--cursor']);
+  assert.equal(result.code, 0);
+  assert.deepEqual(JSON.parse(result.stdout), {});
+  const sessions = Object.values((await readHookState(root)).sessions);
+  const entry = sessions.find((session) => session.transcript_path === transcript);
+  assert.ok(entry, 'session-end saved capture state for the Cursor transcript');
+  assert.equal(entry.event, 'session-end');
+  assert.equal(entry.material_work_unrecorded, true);
 });
