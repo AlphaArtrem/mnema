@@ -1,0 +1,131 @@
+import { execFile as execFileCallback } from 'node:child_process';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { withAiOff } from './helpers/policy.mjs';
+import { runHook } from '../lib/memory/hooks.mjs';
+import { defaultPolicy } from '../lib/memory/policy.mjs';
+import { initMemoryProject, memoryPaths } from '../lib/memory/store.mjs';
+
+const execFile = promisify(execFileCallback);
+const noopSpawn = () => ({ on() {}, unref() {} });
+const FRONTEND_TEXT = 'Use design tokens, never raw colors.';
+
+async function project(t, { policy = {} } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mnema-path-rules-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await execFile('git', ['init', '-q'], { cwd: root });
+  await initMemoryProject(root);
+  await writeFile(memoryPaths(root).policy, JSON.stringify(withAiOff({ ...defaultPolicy(), ...policy })), 'utf8');
+  return root;
+}
+
+async function rulesFile(root, domains, version = 1) {
+  const path = join(root, '..', `rules-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
+  await writeFile(path, JSON.stringify({ version, domains }), 'utf8');
+  return path;
+}
+
+const FRONTEND = { frontend: { title: 'frontend', globs: ['src/**/*.tsx', 'docs/**'], text: FRONTEND_TEXT } };
+
+function env(path) {
+  return { MNEMA_DISCOVERY: 'off', ...(path ? { MNEMA_PATH_RULES: path } : {}) };
+}
+
+function claude(root, session, tool, file) {
+  return JSON.stringify({ session_id: session, cwd: root, tool_name: tool, tool_input: { file_path: file } });
+}
+
+function context(result) {
+  return result.stdout ? JSON.parse(result.stdout).hookSpecificOutput?.additionalContext ?? '' : '';
+}
+
+test('an edit injects matching domain rules once per session', async (t) => {
+  const root = await project(t);
+  const rules = await rulesFile(root, FRONTEND);
+  t.after(() => rm(rules, { force: true }));
+  const call = (session) => runHook('pre-tool-use', claude(root, session, 'Edit', join(root, 'src', 'App.tsx')), { env: env(rules), cwd: root, spawnImpl: noopSpawn });
+  const first = await call('s1');
+  assert.equal(first.exitCode, 0);
+  assert.match(context(first), /Rules for frontend files \(shown once per session\):/);
+  assert.ok(context(first).includes(FRONTEND_TEXT));
+  assert.equal(context(await call('s1')), '');
+  assert.ok(context(await call('s2')).includes(FRONTEND_TEXT));
+});
+
+test('a read also injects rules, and a non-matching path injects nothing', async (t) => {
+  const root = await project(t);
+  const rules = await rulesFile(root, FRONTEND);
+  t.after(() => rm(rules, { force: true }));
+  const options = { env: env(rules), cwd: root, spawnImpl: noopSpawn };
+  const miss = await runHook('pre-tool-use', claude(root, 'r1', 'Read', join(root, 'lib', 'a.mjs')), options);
+  assert.equal(context(miss), '');
+  const read = await runHook('pre-tool-use', claude(root, 'r1', 'Read', join(root, 'src', 'ui', 'B.tsx')), options);
+  assert.ok(context(read).includes(FRONTEND_TEXT));
+});
+
+test('a missing, unreadable or invalid rules file changes nothing and never throws', async (t) => {
+  const root = await project(t);
+  const bad = join(root, '..', `bad-rules-${Date.now()}.json`);
+  t.after(() => rm(bad, { force: true }));
+  await writeFile(bad, '{not json', 'utf8');
+  const wrongVersion = await rulesFile(root, FRONTEND, 2);
+  t.after(() => rm(wrongVersion, { force: true }));
+  for (const path of [join(root, 'nope.json'), bad, wrongVersion, root]) {
+    const result = await runHook('pre-tool-use', claude(root, 'bad', 'Edit', join(root, 'src', 'App.tsx')), { env: env(path), cwd: root, spawnImpl: noopSpawn });
+    assert.deepEqual([result.exitCode, result.stdout], [0, '']);
+  }
+});
+
+test('invalid domains are ignored and text is capped', async (t) => {
+  const root = await project(t);
+  const rules = await rulesFile(root, {
+    Bad_Name: { title: 'x', globs: ['**'], text: 'nope-name' },
+    nogl: { title: 'x', globs: [''], text: 'nope-glob' },
+    notext: { title: 'x', globs: ['**'], text: 5 },
+    long: { title: 'long', globs: ['src/**'], text: 'a'.repeat(5000) },
+  });
+  t.after(() => rm(rules, { force: true }));
+  const result = await runHook('pre-tool-use', claude(root, 'cap', 'Edit', join(root, 'src', 'x.ts')), { env: env(rules), cwd: root, spawnImpl: noopSpawn });
+  const text = context(result);
+  assert.ok(!text.includes('nope'));
+  assert.ok(text.includes('a'.repeat(1000)));
+  assert.ok(!text.includes('a'.repeat(1001)));
+});
+
+test('a denied guarded edit stays denied with no rules text', async (t) => {
+  const root = await project(t, { policy: { context: { docs_access: 'block', human_docs: ['docs/**'] } } });
+  await writeFile(join(root, 'guide.md'), '', 'utf8');
+  const rules = await rulesFile(root, FRONTEND);
+  t.after(() => rm(rules, { force: true }));
+  const denied = await runHook('pre-tool-use', claude(root, 'd1', 'Edit', join(root, 'docs', 'guide.md')), { env: env(rules), cwd: root, spawnImpl: noopSpawn });
+  assert.equal(denied.exitCode, 2);
+  assert.equal(denied.stdout, '');
+  assert.ok(!denied.stderr.includes(FRONTEND_TEXT));
+});
+
+test('user-hook output shapes carry the rules text', async (t) => {
+  const root = await project(t);
+  const rules = await rulesFile(root, FRONTEND);
+  t.after(() => rm(rules, { force: true }));
+  const file = join(root, 'src', 'App.tsx');
+  const options = { env: env(rules), cwd: root, spawnImpl: noopSpawn };
+  const copilot = await runHook('pre-tool-use', JSON.stringify({ sessionId: 'cop', cwd: root, toolName: 'edit', toolArgs: JSON.stringify({ path: file }) }), { ...options, copilot: true });
+  assert.ok(copilot.stdout.includes(FRONTEND_TEXT), copilot.stdout);
+  const cursor = await runHook('pre-tool-use', JSON.stringify({ hook_event_name: 'preToolUse', conversation_id: 'cur', tool_name: 'Write', tool_input: { file_path: file }, cwd: root, workspace_roots: [root] }), { ...options, cursor: true });
+  assert.ok(cursor.stdout.includes(FRONTEND_TEXT), cursor.stdout);
+  assert.equal(JSON.parse(cursor.stdout).permission, 'allow');
+  const codex = await runHook('pre-tool-use', JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'cdx', cwd: root, tool_name: 'Edit', tool_input: { file_path: file } }), { ...options, codexUser: true });
+  assert.ok(codex.stdout.includes(FRONTEND_TEXT), codex.stdout);
+});
+
+test('a path outside the project root is ignored', async (t) => {
+  const root = await project(t);
+  const rules = await rulesFile(root, { all: { title: 'all', globs: ['**'], text: 'everything' } });
+  t.after(() => rm(rules, { force: true }));
+  const result = await runHook('pre-tool-use', claude(root, 'out', 'Read', join(root, '..', 'elsewhere', 'a.ts')), { env: env(rules), cwd: root, spawnImpl: noopSpawn });
+  assert.equal(context(result), '');
+});
