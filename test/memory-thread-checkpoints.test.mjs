@@ -212,3 +212,31 @@ test('no checkpoint is written into thread files that git tracks', async (t) => 
   await claudeTurn(root, dir, 'sess-codex-0030', 'more', 'd.mjs');
   assert.equal((await checkpoints(root)).events.length, before);
 });
+
+test('a session that never reached Stop shows as unfinished in the next catch-up, until its turn ends', async (t) => {
+  const { root, dir } = await project(t);
+  await prompt(root, 'sess-crash-0001', 'migrate the cache layout');
+  const first = context(await prompt(root, 'sess-next-0002', 'what happened here?'));
+  assert.match(first, /did not finish its turn \(still running, or closed mid-turn\): "migrate the cache layout"/);
+
+  const transcript = join(dir, 'crash.jsonl');
+  await writeFile(transcript, jsonl([]));
+  await stop(root, 'sess-crash-0001', transcript);
+  const later = context(await prompt(root, 'sess-next-0003', 'and now?'));
+  assert.doesNotMatch(later, /migrate the cache layout/);
+  // The asking session never stopped either, so it is the one listed now.
+  assert.match(later, /"what happened here\?"/);
+});
+
+test('an unfinished session newer than its checkpoint replaces it and keeps its changed files; other branches stay out', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir, 'sess-claude-0040', 'split the parser', 'parser.mjs');
+  await prompt(root, 'sess-claude-0040', 'now wire the parser into the CLI');
+  const note = context(await prompt(root, 'sess-other-0041', 'continue'));
+  assert.match(note, /Claude Code, 1 min ago, did not finish its turn .*"now wire the parser into the CLI"\. Earlier it changed: parser\.mjs\./);
+  assert.doesNotMatch(note, /"split the parser"/);
+
+  await execFile('git', ['checkout', '-q', '-b', 'feat/elsewhere'], { cwd: root });
+  const elsewhere = context(await prompt(root, 'sess-other-0042', 'start'));
+  assert.doesNotMatch(elsewhere, /did not finish/);
+});
