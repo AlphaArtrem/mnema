@@ -94,7 +94,7 @@ test('git and record patterns: only command-start git writes count; listing atte
   for (const command of ['git merge-base HEAD origin/main', 'grep -n "git commit" notes.txt', 'echo git commitish']) {
     assert.equal(material(claudeShell('g', command)).unrecorded, false, command);
   }
-  for (const command of ['git commit -qm x', 'cd repo && git commit -m x', 'git -c core.hooksPath=/dev/null commit -m x', 'git -C /r merge feat']) {
+  for (const command of ['git commit -qm x', 'cd repo && git commit -m x', 'git -c core.hooksPath=/dev/null commit -m x', 'git -C /r merge feat', 'git --no-pager commit -m x', 'git -P -C /r rebase main', 'git --git-dir=/r/.git --work-tree=/r commit -m x']) {
     assert.equal(material(claudeShell('g', command)).unrecorded, true, command);
   }
   assert.equal(material([...claudeEdit(), ...claudeShell('a', 'aw-memory attempt --thread x')]).unrecorded, true, 'listing attempts records nothing');
