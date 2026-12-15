@@ -172,3 +172,18 @@ test('cursor session-end: a headless edit is captured and flagged, and the hook 
   assert.equal(entry.event, 'session-end');
   assert.equal(entry.material_work_unrecorded, true);
 });
+
+// Interactive Cursor fires stop and then sessionEnd for the same session.
+test('cursor stop then session-end: the unchanged transcript is not captured twice', async () => {
+  const root = await repo();
+  const transcript = join(root, 'cursor2.jsonl');
+  await writeFile(transcript, jsonl([cursorUse('StrReplace', { path: join(root, 'a.js') })]));
+  const input = { session_id: 'c2', conversation_id: 'c2', transcript_path: transcript, workspace_roots: [root] };
+  assert.equal(hook(root, 'stop', { ...input, hook_event_name: 'stop' }, ['--cursor']).code, 0);
+  const before = Object.values((await readHookState(root)).sessions).find((s) => s.transcript_path === transcript);
+  const end = hook(root, 'session-end', { ...input, hook_event_name: 'sessionEnd' }, ['--cursor']);
+  assert.equal(end.code, 0);
+  assert.deepEqual(JSON.parse(end.stdout), {});
+  const after = Object.values((await readHookState(root)).sessions).find((s) => s.transcript_path === transcript);
+  assert.equal(after.captured_at, before.captured_at, 'session-end skipped the unchanged transcript');
+});
