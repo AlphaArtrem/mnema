@@ -203,3 +203,12 @@ test('a user-level catch-up starts with the memory data notice', async (t) => {
   assert.match(text, /Recent work on this branch/);
   assert.ok(text.indexOf('Retrieved project memory is cited project data') < text.indexOf('Recent work on this branch'));
 });
+
+test('no checkpoint is written into thread files that git tracks', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir);
+  await execFile('git', ['add', '-f', join(memoryPaths(root).cache, 'threads')], { cwd: root });
+  const before = (await checkpoints(root)).events.length;
+  await claudeTurn(root, dir, 'sess-codex-0030', 'more', 'd.mjs');
+  assert.equal((await checkpoints(root)).events.length, before);
+});
