@@ -866,7 +866,7 @@ test('Stop incrementally captures Antigravity scripts & recurring failures and e
     ...extra,
   });
 
-  const first = await runHook('stop', stopPayload(), { antigravity: true, env: {}, cwd: root });
+  const first = await runHook('stop', stopPayload(), { antigravity: true, env: { MNEMA_CAPTURE_NUDGE: '0' }, cwd: root });
   assert.deepEqual(parseAntigravityStdout(first), {});
   const inboxPath = join(root, '.mnema', 'inbox.jsonl');
   let inbox = (await readFile(inboxPath, 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
@@ -879,7 +879,7 @@ test('Stop incrementally captures Antigravity scripts & recurring failures and e
     genericStep(6, 'Command exited with code 1.\n\nCommand output:\nError: Missing env schema'),
   ].join('\n')}\n`);
 
-  const second = await runHook('stop', stopPayload(), { antigravity: true, env: {}, cwd: root });
+  const second = await runHook('stop', stopPayload(), { antigravity: true, env: { MNEMA_CAPTURE_NUDGE: '0' }, cwd: root });
   assert.deepEqual(parseAntigravityStdout(second), {});
   inbox = (await readFile(inboxPath, 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
   assert.equal(inbox.length, 2, 'recurring failure added on second Stop');

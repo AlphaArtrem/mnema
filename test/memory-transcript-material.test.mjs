@@ -1,0 +1,157 @@
+// Material work read from the transcript (Claude, Codex and Cursor install no
+// post-tool-use hook): parser tracking, Stop capture nudge and subagent-stop.
+import { spawnSync, execFile as execFileCallback } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fromRepoRoot } from './helpers/paths.mjs';
+import { parseTranscript } from '../lib/memory/transcript.mjs';
+import { initMemoryProject } from '../lib/memory/store.mjs';
+
+process.env.MNEMA_DISCOVERY = 'off';
+const execFile = promisify(execFileCallback);
+const cliPath = fromRepoRoot('bin', 'mnema.mjs');
+const dirs = [];
+test.after(async () => {
+  for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+});
+
+const jsonl = (lines) => `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`;
+const claudeUse = (id, name, input) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+const claudeResult = (id, isError = false) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: isError ? 'fatal: nope' : 'ok' }] } });
+const claudeEdit = (id = 'e1') => [claudeUse(id, 'Edit', { file_path: '/p/a.js' }), claudeResult(id)];
+const claudeShell = (id, command, isError = false) => [claudeUse(id, 'Bash', { command }), claudeResult(id, isError)];
+const material = (lines) => parseTranscript(jsonl(lines)).material;
+
+test('claude: edit is unrecorded; a later record clears it; a later edit sets it again', () => {
+  assert.deepEqual(material(claudeEdit()), { unrecorded: true, recorded: false, reasons: ['edit:edit'] });
+  const recorded = material([...claudeEdit(), ...claudeShell('r1', 'mnema record --kind note')]);
+  assert.equal(recorded.unrecorded, false);
+  assert.equal(recorded.recorded, true);
+  assert.equal(material([...claudeEdit(), ...claudeShell('r1', 'aw-memory attempt "idea" --thread x --verdict confirmed')]).recorded, true);
+  assert.equal(material([...claudeEdit(), claudeUse('t1', 'mcp__mnema__mnema_record', {})]).recorded, true);
+  assert.equal(material([...claudeEdit(), claudeUse('t1', 'mcp__aw-memory__aw_memory_record', {})]).recorded, true);
+  const after = material([claudeUse('t1', 'mcp__mnema__mnema_record', {}), ...claudeEdit()]);
+  assert.equal(after.unrecorded, true);
+  assert.equal(after.recorded, false);
+});
+
+test('claude: a successful git commit is material, a failed one and reads are not', () => {
+  assert.deepEqual(material(claudeShell('g1', 'git commit -m x')), { unrecorded: true, recorded: false, reasons: ['git:commit'] });
+  assert.deepEqual(material(claudeShell('g1', 'git commit -m x', true)), { unrecorded: false, recorded: false, reasons: [] });
+  const reads = material([claudeUse('r1', 'Read', { file_path: '/p/a.js' }), claudeResult('r1'), ...claudeShell('s1', 'git status')]);
+  assert.deepEqual(reads, { unrecorded: false, recorded: false, reasons: [] });
+});
+
+const codexLine = (payload) => ({ type: 'response_item', payload });
+const codexPatch = (id) => [
+  codexLine({ type: 'custom_tool_call', name: 'apply_patch', call_id: id, input: '*** Begin Patch\n*** Update File: a.js\n@@\n-a\n+b\n*** End Patch\n' }),
+  codexLine({ type: 'custom_tool_call_output', call_id: id, output: 'Exit code: 0\nok' }),
+];
+const codexExec = (id, cmd, code) => [
+  codexLine({ type: 'function_call', name: 'exec_command', call_id: id, arguments: JSON.stringify({ cmd }) }),
+  codexLine({ type: 'function_call_output', call_id: id, output: `Process exited with code ${code}\nout` }),
+];
+
+test('codex: apply_patch and git commit are material; record command clears; failed commit is not', () => {
+  assert.equal(material(codexPatch('p1')).unrecorded, true);
+  assert.equal(material(codexExec('c1', 'git commit -m x', 0)).unrecorded, true);
+  assert.equal(material(codexExec('c1', 'git commit -m x', 1)).unrecorded, false);
+  assert.equal(material([...codexPatch('p1'), ...codexExec('c2', 'mnema record --kind note', 0)]).recorded, true);
+  assert.equal(material([...codexExec('c2', 'mnema record --kind note', 0), ...codexPatch('p1')]).unrecorded, true);
+  assert.equal(material(codexExec('c1', 'ls', 0)).unrecorded, false);
+});
+
+const cursorUse = (name, input) => ({ role: 'assistant', message: { content: [{ type: 'tool_use', name, input }] } });
+
+test('cursor: calls without results count as made', () => {
+  assert.equal(material([cursorUse('StrReplace', { path: '/p/a.js' })]).unrecorded, true);
+  assert.equal(material([cursorUse('Shell', { command: 'git commit -m x' })]).unrecorded, true);
+  assert.equal(material([cursorUse('Read', { path: '/p/a.js' })]).unrecorded, false);
+  const done = material([cursorUse('Write', { path: '/p/a.js' }), cursorUse('Shell', { command: 'aw-memory record --kind note' })]);
+  assert.deepEqual([done.unrecorded, done.recorded], [false, true]);
+});
+
+test('git and record patterns: only command-start git writes count; listing attempts is not a record', () => {
+  for (const command of ['git merge-base HEAD origin/main', 'grep -n "git commit" notes.txt', 'echo git commitish']) {
+    assert.equal(material(claudeShell('g', command)).unrecorded, false, command);
+  }
+  for (const command of ['git commit -qm x', 'cd repo && git commit -m x', 'git -c core.hooksPath=/dev/null commit -m x', 'git -C /r merge feat']) {
+    assert.equal(material(claudeShell('g', command)).unrecorded, true, command);
+  }
+  assert.equal(material([...claudeEdit(), ...claudeShell('a', 'aw-memory attempt --thread x')]).unrecorded, true, 'listing attempts records nothing');
+  assert.equal(material([...claudeEdit(), ...claudeShell('a', 'aw-memory attempt "idea" --thread x --verdict confirmed --result n')]).unrecorded, false);
+});
+
+async function repo() {
+  const root = await mkdtemp(join(tmpdir(), 'mnema-material-'));
+  dirs.push(root);
+  const git = (...args) => execFile('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: root });
+  await git('init', '-q');
+  await writeFile(join(root, 'README.md'), 'hi\n');
+  await git('add', '.');
+  await git('commit', '-qm', 'init');
+  await initMemoryProject(root, { now: new Date('2026-12-15T10:00:00Z'), setup: false });
+  return root;
+}
+
+function hook(root, event, input) {
+  const env = { ...process.env, MNEMA_SCHEDULE: 'off', MNEMA_DISCOVERY: 'off' };
+  delete env.CLAUDE_PROJECT_DIR;
+  delete env.MNEMA_BIN;
+  delete env.MNEMA_CAPTURE_NUDGE;
+  const result = spawnSync(process.execPath, [cliPath, 'hook', event, '--root', root], { cwd: root, env, input: JSON.stringify(input), encoding: 'utf8' });
+  return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+test('stop: an edit with no record nudges once, without any post-tool-use call', async () => {
+  const root = await repo();
+  const transcript = join(root, 't.jsonl');
+  await writeFile(transcript, jsonl(claudeEdit()));
+  const input = { session_id: 's1', transcript_path: transcript, hook_event_name: 'Stop' };
+  const first = hook(root, 'stop', input);
+  assert.equal(first.code, 0);
+  assert.equal(JSON.parse(first.stdout).decision, 'block');
+  await writeFile(transcript, jsonl([...claudeEdit(), ...claudeEdit('e2')]));
+  const second = hook(root, 'stop', input);
+  assert.equal(second.stdout.includes('"decision":"block"'), false);
+});
+
+test('stop: an edit followed by a record does not nudge', async () => {
+  const root = await repo();
+  const transcript = join(root, 't.jsonl');
+  await writeFile(transcript, jsonl([...claudeEdit(), ...claudeShell('r1', 'mnema record --kind note')]));
+  const result = hook(root, 'stop', { session_id: 's2', transcript_path: transcript, hook_event_name: 'Stop' });
+  assert.equal(result.stdout.includes('"decision":"block"'), false);
+});
+
+test('stop: a record seen in the transcript clears a saved flag, so a later Stop does not nudge', async () => {
+  const root = await repo();
+  const transcript = join(root, 't.jsonl');
+  const input = { session_id: 's3', transcript_path: transcript, hook_event_name: 'Stop' };
+  await writeFile(transcript, jsonl(claudeEdit()));
+  // Another Stop hook already continued this run: the flag is saved, no nudge.
+  assert.equal(hook(root, 'stop', { ...input, stop_hook_active: true }).stdout.includes('"decision":"block"'), false);
+  await writeFile(transcript, jsonl([...claudeEdit(), ...claudeShell('r1', 'mnema record --kind note')]));
+  assert.equal(hook(root, 'stop', input).stdout.includes('"decision":"block"'), false);
+  await writeFile(transcript, jsonl([...claudeEdit(), ...claudeShell('r1', 'mnema record --kind note'), claudeUse('rd', 'Read', { file_path: '/p/a.js' }), claudeResult('rd')]));
+  assert.equal(hook(root, 'stop', input).stdout.includes('"decision":"block"'), false, 'no nudge after the agent recorded');
+});
+
+test('subagent-stop: transcript edit blocks once; reads, missing file and stop_hook_active stay silent', async () => {
+  const root = await repo();
+  const edited = join(root, 'agent-edit.jsonl');
+  const reads = join(root, 'agent-read.jsonl');
+  await writeFile(edited, jsonl(claudeEdit()));
+  await writeFile(reads, jsonl([claudeUse('r1', 'Read', { file_path: '/p/a.js' }), claudeResult('r1')]));
+  const stop = (agent, path, extra = {}) => hook(root, 'subagent-stop', { session_id: 's3', hook_event_name: 'SubagentStop', agent_id: agent, agent_transcript_path: path, ...extra });
+  assert.equal(stop('a1', reads).stdout, '');
+  assert.equal(stop('a2', join(root, 'missing.jsonl')).stdout, '');
+  assert.equal(stop('a3', edited, { stop_hook_active: true }).stdout, '');
+  const first = stop('a3', edited);
+  assert.equal(JSON.parse(first.stdout).decision, 'block');
+  assert.equal(stop('a3', edited).stdout, '');
+});

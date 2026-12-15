@@ -449,7 +449,7 @@ test('Stop never asks to update internal human docs (SSOT retired doc-update loo
   const root = await docsProject({ mode: 'block' });
   const transcript = join(root, 'session.jsonl');
   await writeFile(transcript, editTranscript(root, ['src/deploy.mjs']), 'utf8');
-  const stop = await runHook('stop', JSON.stringify({ session_id: 'stop-1', transcript_path: transcript }), { root, env: cleanEnv(), now: NOW });
+  const stop = await runHook('stop', JSON.stringify({ session_id: 'stop-1', transcript_path: transcript }), { root, env: cleanEnv({ MNEMA_CAPTURE_NUDGE: '0' }), now: NOW });
   assert.equal(stop.exitCode, 0);
   assert.equal(stop.stdout, '');
   assert.equal((await hook(root, 'pre-tool-use', read('stop-1', 'docs/runbook.md'))).exitCode, 2);
@@ -460,10 +460,10 @@ test('Stop does not ask when the session already touched the doc, or changed not
   const root = await docsProject();
   const touched = join(root, 'touched.jsonl');
   await writeFile(touched, editTranscript(root, ['src/deploy.mjs', 'docs/runbook.md']), 'utf8');
-  assert.equal((await runHook('stop', JSON.stringify({ session_id: 'stop-2', transcript_path: touched }), { root, env: cleanEnv(), now: NOW })).stdout, '');
+  assert.equal((await runHook('stop', JSON.stringify({ session_id: 'stop-2', transcript_path: touched }), { root, env: cleanEnv({ MNEMA_CAPTURE_NUDGE: '0' }), now: NOW })).stdout, '');
   const unrelated = join(root, 'unrelated.jsonl');
   await writeFile(unrelated, editTranscript(root, ['src/other.mjs', 'test/deploy.test.mjs']), 'utf8');
-  assert.equal((await runHook('stop', JSON.stringify({ session_id: 'stop-3', transcript_path: unrelated }), { root, env: cleanEnv(), now: NOW })).stdout, '');
+  assert.equal((await runHook('stop', JSON.stringify({ session_id: 'stop-3', transcript_path: unrelated }), { root, env: cleanEnv({ MNEMA_CAPTURE_NUDGE: '0' }), now: NOW })).stdout, '');
   const active = join(root, 'active.jsonl');
   await writeFile(active, editTranscript(root, ['src/deploy.mjs']), 'utf8');
   assert.equal((await runHook('stop', JSON.stringify({ session_id: 'stop-4', transcript_path: active, stop_hook_active: true }), { root, env: cleanEnv(), now: NOW })).stdout, '');
