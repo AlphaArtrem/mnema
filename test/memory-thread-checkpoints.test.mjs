@@ -240,3 +240,17 @@ test('an unfinished session newer than its checkpoint replaces it and keeps its 
   const elsewhere = context(await prompt(root, 'sess-other-0042', 'start'));
   assert.doesNotMatch(elsewhere, /did not finish/);
 });
+
+test('a user-level hook skips the catch-up when hook-state.json is tracked by git; a trusted one still lists it', async (t) => {
+  const { root } = await project(t);
+  await prompt(root, 'sess-crash-0050', 'planted or real, who knows');
+  await execFile('git', ['add', '-f', join(memoryPaths(root).cache, 'hook-state.json')], { cwd: root });
+  assert.doesNotMatch(context(await prompt(root, 'sess-codex-0051', 'hi', { codexUser: true })), /did not finish/);
+  assert.match(context(await prompt(root, 'sess-claude-0052', 'hi')), /did not finish/);
+});
+
+test('an unfinished session older than a day is not listed', async (t) => {
+  const { root } = await project(t);
+  await prompt(root, 'sess-crash-0060', 'old work', { now: new Date(Date.now() - 25 * 60 * 60 * 1000) });
+  assert.doesNotMatch(context(await prompt(root, 'sess-next-0061', 'hi')), /old work/);
+});
