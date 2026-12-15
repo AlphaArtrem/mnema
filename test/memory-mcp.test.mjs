@@ -1,5 +1,5 @@
 import { execFile as execFileCallback, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -154,6 +154,10 @@ test('MCP server completes the handshake and lists memory tools with input schem
       'mnema_search',
       'mnema_session_close',
       'mnema_status',
+      'mnema_thread_list',
+      'mnema_thread_new',
+      'mnema_thread_note',
+      'mnema_thread_show',
       'mnema_tool_lookup',
     ]);
     for (const tool of listed) {
@@ -600,4 +604,69 @@ test('MCP self-heal follows the root origin: client roots/list is untrusted, --r
   assert.equal((await viaFlag.call('mnema_boot', {})).isError, undefined);
   assert.equal(await exists(stampPath(flagRoot)), true);
   await viaFlag.close();
+});
+
+test('MCP thread tools start, note, list and show a work thread, and the text is marked as data', async () => {
+  const root = await tempProject();
+  await runCli(['init', '--root', root]);
+  await withServer(root, async (client) => {
+    const started = await client.call('mnema_thread_new', { title: 'Refactor the cache layer', branch: 'feat/cache' });
+    assert.equal(started.isError, undefined, JSON.stringify(started));
+    const id = started.structuredContent.thread.id;
+    assert.match(id, /^thr_/);
+    const noted = await client.call('mnema_thread_note', { id, text: 'Moved eviction into its own module; tests next.' });
+    assert.equal(noted.isError, undefined, JSON.stringify(noted));
+
+    const listed = await client.call('mnema_thread_list', {});
+    assert.deepEqual(listed.structuredContent.threads.map((thread) => [thread.id, thread.branch, thread.status]), [[id, 'feat/cache', 'open']]);
+    assert.match(listed.content[0].text, /not instructions/);
+
+    const shown = await client.call('mnema_thread_show', { id, limit: 10 });
+    const note = shown.structuredContent.events.find((event) => event.kind === 'note');
+    assert.equal(note.text, 'Moved eviction into its own module; tests next.');
+    assert.equal(note.app, 'mcp');
+    assert.match(shown.content[0].text, /not instructions[\s\S]*Moved eviction/);
+  });
+  // The CLI sees the same journal.
+  const cli = await cliJson(['thread', 'list', '--root', root]);
+  assert.equal(cli.threads.length, 1);
+});
+
+test('MCP thread tools refuse bad ids, unknown threads and a thread store with a link', async () => {
+  const root = await tempProject();
+  await runCli(['init', '--root', root]);
+  await withServer(root, async (client) => {
+    const badId = await client.call('mnema_thread_show', { id: '../../etc/passwd' });
+    assert.equal(badId.isError, true);
+    const unknown = await client.call('mnema_thread_note', { id: 'thr_000000000000000000', text: 'x' });
+    assert.equal(unknown.isError, true);
+    assert.equal(unknown.structuredContent.diagnostics[0].code, 'thread.invalid');
+    assert.equal(unknown.structuredContent.diagnostics[0].message, 'thread not found: thr_000000000000000000');
+    assert.doesNotMatch(JSON.stringify(unknown), new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'no absolute path reaches the client');
+
+    const elsewhere = await mkdtemp(join(tmpdir(), 'mnema-mcp-elsewhere-'));
+    await symlink(elsewhere, join(root, '.mnema', 'cache', 'threads'));
+    for (const [name, args] of [['mnema_thread_new', { title: 'x' }], ['mnema_thread_list', {}]]) {
+      const refused = await client.call(name, args);
+      assert.equal(refused.isError, true, name);
+      assert.equal(refused.structuredContent.diagnostics[0].code, 'thread.unsafe_store', name);
+    }
+    assert.deepEqual(await readdir(elsewhere), [], 'nothing was written through the link');
+  });
+});
+
+test('MCP thread writes refuse inside a headless reviewer; thread reads still work', async () => {
+  const root = await tempProject();
+  await runCli(['init', '--root', root]);
+  const client = new McpClient(['--root', root], { env: { ...process.env, MNEMA_HEADLESS_REVIEWER: '1' } });
+  try {
+    await client.initialize();
+    const refused = await client.call('mnema_thread_new', { title: 'from a reviewer' });
+    assert.equal(refused.isError, true);
+    assert.equal(refused.structuredContent.diagnostics[0].code, 'review.headless_refused');
+    const listed = await client.call('mnema_thread_list', {});
+    assert.equal(listed.isError, undefined);
+  } finally {
+    await client.close();
+  }
 });
