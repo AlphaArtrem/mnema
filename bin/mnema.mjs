@@ -96,6 +96,7 @@ import { buildBootCard } from '../lib/memory/boot-card.mjs';
 import { cliName } from '../lib/memory/layout.mjs';
 import { applyMcp, parseMcpClientList } from '../lib/memory/mcp-install.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
+import { appendThreadEvent, closeThread, createThread, forkThread, listThreads, readThread, sweepThreads } from '../lib/memory/threads.mjs';
 import { currentHandoff, currentStage, handoffCompleteness, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, resolveBranchOnlyBranches, writeAttempt } from '../lib/memory/attempts.mjs';
 import {
@@ -240,6 +241,18 @@ function usageBody() {
     '  mnema attempt [--thread <name>] [--all] [--root <dir>] [--json]',
     '                 with no idea prints the attempts card: threads active in the last 30 days, or every thread',
     '                 with --all (no size cap)',
+    '  mnema thread new --title "<title>" [--branch <b>] [--root <dir>] [--json]',
+    '                 starts a cross-app thread: a per-project journal of work in progress any app or swarm worker can append to',
+    '  mnema thread list [--all] [--root <dir>] [--json]',
+    '                 open threads, newest first; --all includes closed ones',
+    '  mnema thread show <id> [--limit <n>] [--root <dir>] [--json]',
+    '                 the thread and its events (unswept worker and spooled events included)',
+    '  mnema thread note <id> --text "<text>" [--worker <w>] [--root <dir>] [--json]',
+    '                 appends a note; with --worker it goes to that worker\'s lock-free shard',
+    '  mnema thread close <id> [--root <dir>] [--json]',
+    '  mnema thread fork <id> --title "<title>" [--root <dir>] [--json]',
+    '  mnema thread sweep [--root <dir>] [--json]',
+    '                 folds worker shards and spooled events into the thread journals and removes threads idle over 30 days',
     '  mnema close-session [--summary <file|->] [--decision <text>]... [--learned <text>]...',
     '                  [--trap <text>]... [--failed <text>]... [--invariant <text>]... [--script <text>]...',
     '                  [--artifact <text>]... [--next <text>]... [--changed <text>]... [--regenerate <text>]...',
@@ -484,6 +497,15 @@ function parseArgs(argv) {
       const value = rest[++index];
       if (value === undefined) throw new Error(`${arg} requires a value`);
       options[attemptOption] = value;
+      continue;
+    }
+
+    // `thread` options; each takes one value.
+    const threadOption = { '--title': 'title', '--text': 'text', '--worker': 'worker', '--branch': 'branch' }[arg];
+    if (threadOption) {
+      const value = rest[++index];
+      if (value === undefined) throw new Error(`${arg} requires a value`);
+      options[threadOption] = value;
       continue;
     }
 
@@ -1664,6 +1686,47 @@ function shortenField(name, value, limit) {
 
 // `attempt`: with an idea it records one tested idea and its verdict; bare,
 // it prints the attempts card (recent threads, or all with --all).
+// `thread`: the cross-app journal (lib/memory/threads.mjs). Bad ids and worker
+// ids throw a one-line error, which exits non-zero.
+async function commandThread(options) {
+  const [subcommand, id] = options.positional;
+  const app = process.env.MNEMA_APP || 'cli';
+  const print = (value, text) => process.stdout.write(options.json ? `${JSON.stringify({ ok: true, ...value }, null, 2)}\n` : `${text}\n`);
+  const needId = () => {
+    if (!id) throw new Error(`thread ${subcommand} needs a thread id`);
+    return id;
+  };
+  const line = (thread) => `${thread.id}  ${thread.status}  ${thread.events} event(s)  ${thread.title}`;
+  await withOneLineErrors(async () => {
+    if (subcommand === 'new') {
+      const { thread } = await createThread(options.root, { title: options.title, branch: options.branch, app });
+      print({ thread }, `Started thread ${line(thread)}`);
+    } else if (subcommand === 'list') {
+      const threads = await listThreads(options.root, { status: options.all ? undefined : 'open' });
+      print({ threads }, threads.length === 0 ? 'No threads.' : threads.map(line).join('\n'));
+    } else if (subcommand === 'show') {
+      const limit = options.limit;
+      const { thread, events } = await readThread(options.root, needId(), limit === undefined ? {} : { limit });
+      print({ thread, events }, [line(thread), ...events.map((event) => `  ${event.ts} ${event.kind} ${event.worker ?? event.app}${event.text ? `: ${event.text}` : ''}`)].join('\n'));
+    } else if (subcommand === 'note') {
+      if (!options.text) throw new Error('thread note needs --text');
+      const result = await appendThreadEvent(options.root, needId(), { kind: 'note', text: options.text, app }, { worker: options.worker });
+      print(result, `Noted ${result.id} (${result.via})`);
+    } else if (subcommand === 'close') {
+      const result = await closeThread(options.root, needId(), { app });
+      print(result, `Closed ${result.id}`);
+    } else if (subcommand === 'fork') {
+      const { thread } = await forkThread(options.root, needId(), { title: options.title, app });
+      print({ thread }, `Forked into ${line(thread)}`);
+    } else if (subcommand === 'sweep') {
+      const result = await sweepThreads(options.root);
+      print(result, `Swept ${result.swept} thread(s): folded ${result.folded} event(s), removed ${result.removed}`);
+    } else {
+      throw new Error('thread needs a subcommand: new, list, show, note, close, fork or sweep');
+    }
+  });
+}
+
 async function commandAttempt(options) {
   if (options.positional.length === 0) {
     const thread = options.thread === undefined ? null : String(options.thread).trim().toLowerCase();
@@ -2360,6 +2423,7 @@ function headlessWriteTarget(command, options) {
   if (command === 'stage' && options.positional.length > 0) return command;
   if (command === 'handoff' && (options.positional.length > 0 || options.file || options.stdin)) return command;
   if (command === 'attempt' && options.positional.length > 0) return command;
+  if (command === 'thread' && options.positional[0] !== undefined && !['list', 'show'].includes(options.positional[0])) return `thread ${options.positional[0]}`;
   if (command === 'migrate' && options.apply) return command;
   if (command === 'compact' && options.apply && !options.dryRun) return 'compact';
   if (command === 'retention' && !options.dryRun) return command;
@@ -2448,6 +2512,7 @@ async function main() {
   if (command === 'stage') return commandStageOrHandoff(options, 'state');
   if (command === 'handoff') return commandStageOrHandoff(options, 'handoff');
   if (command === 'attempt') return commandAttempt(options);
+  if (command === 'thread') return commandThread(options);
   if (command === 'close-session') return commandCloseSession(options);
   if (command === 'freshness') return commandFreshness(options);
   if (command === 'reconcile') return commandReconcile(options);
