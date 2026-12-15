@@ -2503,6 +2503,15 @@ if (argv[0] === 'merge-driver') {
 } else if (argv[0] === 'hook' && argv.slice(1).some((arg) => arg === '--help' || arg === '-h')) {
   process.stdout.write(`${commandUsage('hook')}\n`);
 } else if (argv[0] === 'hook') {
+  // A hook started detached (the OpenCode plugin's stop, which must outlive the
+  // app's shutdown) has no parent to stop it: MNEMA_HOOK_MAX_MS bounds its run.
+  const maxMs = Number.parseInt(process.env.MNEMA_HOOK_MAX_MS ?? '', 10);
+  if (Number.isInteger(maxMs) && maxMs > 0) {
+    setTimeout(() => {
+      process.stderr.write(`mnema hook: stopped after MNEMA_HOOK_MAX_MS=${maxMs}\n`);
+      process.exit(0);
+    }, maxMs).unref();
+  }
   try {
     await runHookCli(argv.slice(1));
   } catch (error) {

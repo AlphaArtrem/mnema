@@ -406,7 +406,14 @@ test('Codex user Stop captures once alongside a legacy Stop and keeps the projec
   const spawned = [];
   const opts = { cwd: root, env: cleanEnv(), spawnImpl: (...args) => { spawned.push(args); return {}; } };
   const first = await runHook('stop', JSON.stringify(input), { ...opts, codexUser: true });
-  assert.deepEqual(first, { exitCode: 0, stdout: '', stderr: '' });
+  assert.equal(first.exitCode, 0);
+  assert.equal(first.stderr, '');
+  // The once-per-session record reminder reaches verified user-level hooks and
+  // names the installed CLI, never the project's own shim.
+  const firstOut = JSON.parse(first.stdout);
+  assert.equal(firstOut.decision, 'block');
+  assert.match(firstOut.reason, /not in project memory/);
+  assert.equal(/\.mnema\/bin|\.aw\/bin/.test(firstOut.reason), false);
   // Scoped trust: the verified user-level Stop may start the policy's local
   // background review (the policy triggers on session-end, so none starts here).
   const spawnedAfterFirst = spawned.length;
@@ -524,7 +531,7 @@ test('Codex linked worktree routes card, guard, and captures to main memory whil
   const inbox = join(main, '.mnema', 'inbox.jsonl');
   const stop = await runHook('stop', JSON.stringify({ ...event, hook_event_name: 'Stop', transcript_path: transcriptPath }), options);
   assert.equal(stop.exitCode, 0);
-  assert.equal(stop.stdout, '');
+  assert.equal(JSON.parse(stop.stdout).decision, 'block', 'one record reminder for the unrecorded script');
   const inboxLines = (await readFile(inbox, 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
   assert.equal(inboxLines.length, 1);
   assert.match(inboxLines[0].origin_worktree, /linked$/);

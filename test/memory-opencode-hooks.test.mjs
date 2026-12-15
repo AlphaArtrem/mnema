@@ -1045,3 +1045,73 @@ test('OpenCode pre-tool-use enforces docs_access block across read/write/edit/mu
   });
   assert.ok(!ocNormalized.tool_input.path.startsWith('~'), 'OpenCode tool_input.path expands ~');
 });
+
+// OpenCode 2.5 ends a turn with session.execution.succeeded (no session.idle),
+// and a headless `opencode run` kills the plugin's children right after it, so
+// the plugin starts stop detached and the hook ends itself (MNEMA_HOOK_MAX_MS).
+test('OpenCode plugin: session.execution.succeeded starts a detached stop that captures', async (t) => {
+  const dir = await fixture(t);
+  const root = join(dir, 'repo');
+  await mkdir(root, { recursive: true });
+  await execFile('git', ['init', '-q'], { cwd: root });
+  await initMemoryProject(root);
+  const pluginDir = join(dir, 'plugin');
+  await mkdir(pluginDir, { recursive: true });
+  await writeFile(join(pluginDir, 'package.json'), renderOpenCodePluginPackageJson(), 'utf8');
+  await writeFile(join(pluginDir, 'index.mjs'), renderOpenCodePluginIndex({ bin: cli, user: false, env: process.env }), 'utf8');
+  const prevAllowTmp = process.env.AW_MEMORY_AUTO_INIT_ALLOW_TMP;
+  process.env.AW_MEMORY_AUTO_INIT_ALLOW_TMP = '1';
+  t.after(() => {
+    if (prevAllowTmp === undefined) delete process.env.AW_MEMORY_AUTO_INIT_ALLOW_TMP;
+    else process.env.AW_MEMORY_AUTO_INIT_ALLOW_TMP = prevAllowTmp;
+  });
+  const mod = await import(`${pathToFileURL(join(pluginDir, 'index.mjs')).href}?t=${Date.now()}`);
+  let subscribedTypes = null;
+  const ctx = {
+    location: { directory: root },
+    session: { hook() {}, async get() { return { directory: root }; } },
+    tool: { hook() {} },
+    shell: { hook() {} },
+    event: {
+      async subscribe({ types, signal }) {
+        subscribedTypes = types;
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: 'session.execution.succeeded', data: { sessionID: 'ses-exec-1' } };
+            await new Promise((resolve) => {
+              if (signal.aborted) resolve();
+              else signal.addEventListener('abort', resolve, { once: true });
+            });
+          },
+        };
+      },
+    },
+  };
+  const cleanup = await mod.default.setup(ctx);
+  t.after(() => cleanup());
+  const logPath = join(memoryPaths(root).cache, 'hook.log');
+  let logText = '';
+  for (let i = 0; i < 100 && !/ stop /.test(logText); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    logText = await readFile(logPath, 'utf8').catch(() => '');
+  }
+  assert.ok(subscribedTypes.includes('session.execution.succeeded'));
+  assert.ok(subscribedTypes.includes('session.idle'), 'older OpenCode still works');
+  assert.match(logText, / stop /, 'the detached stop hook ran');
+});
+
+test('mnema hook ends itself after MNEMA_HOOK_MAX_MS when its input never closes', async () => {
+  const started = Date.now();
+  const child = spawn(process.execPath, [cli, 'hook', 'stop', '--opencode-user'], {
+    env: { ...process.env, MNEMA_HOOK_MAX_MS: '300', MNEMA_DISCOVERY: 'off' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const killer = setTimeout(() => child.kill('SIGKILL'), 10000);
+  const code = await new Promise((resolve) => child.on('close', (exitCode) => resolve(exitCode)));
+  clearTimeout(killer);
+  assert.equal(code, 0);
+  assert.ok(Date.now() - started < 9000, 'exited on its own, not by the test');
+  assert.match(stderr, /MNEMA_HOOK_MAX_MS=300/);
+});
