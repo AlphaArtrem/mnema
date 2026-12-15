@@ -11,6 +11,7 @@ import { fromRepoRoot } from './helpers/paths.mjs';
 import { parseTranscript } from '../lib/memory/transcript.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { readHookState } from '../lib/memory/hook-state.mjs';
+import { ensureShim } from '../lib/memory/hook-install.mjs';
 
 process.env.MNEMA_DISCOVERY = 'off';
 const execFile = promisify(execFileCallback);
@@ -168,6 +169,21 @@ test('subagent-stop: transcript edit blocks once; reads, missing file and stop_h
   const first = stop('a3', edited);
   assert.equal(JSON.parse(first.stdout).decision, 'block');
   assert.equal(stop('a3', edited).stdout, '');
+});
+
+test('subagent-stop from a user-level hook names the installed CLI, never the project shim', async () => {
+  const root = await repo();
+  // A project shim exists: trusted hooks would name it; user-level hooks must not.
+  await ensureShim(root);
+  // Copilot CLI (the user-level app with SubagentStop) sends no agent transcript:
+  // its postToolUse flags the subagent's own work.
+  const post = hook(root, 'post-tool-use', { sessionId: 's9', agentId: 'u1', agentType: 'general-purpose', cwd: root, toolName: 'create', toolArgs: JSON.stringify({ path: join(root, 'scripts', 'x.sh') }), toolResult: { resultType: 'success' } }, ['--copilot-user']);
+  assert.equal(post.code, 0);
+  const result = hook(root, 'subagent-stop', { session_id: 's9', hook_event_name: 'SubagentStop', agent_id: 'u1', agent_type: 'general-purpose', cwd: root }, ['--copilot-user']);
+  assert.equal(result.code, 0);
+  const out = JSON.parse(result.stdout);
+  assert.equal(out.decision, 'block');
+  assert.equal(out.reason.includes(root) || /\.mnema\/bin|\.aw\/bin/.test(out.reason), false);
 });
 
 // cursor-agent -p fires sessionEnd but never stop, so session-end must capture.

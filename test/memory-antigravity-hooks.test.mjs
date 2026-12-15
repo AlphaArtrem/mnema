@@ -770,7 +770,11 @@ test('Antigravity user hooks enforce untrusted-project boundaries: ignore env/pr
     terminationReason: 'NO_TOOL_CALL',
     continuationActive: false,
   }), opts);
-  assert.deepEqual(parseAntigravityStdout(stopRes), {});
+  // Only the fixed record reminder, naming the installed CLI, never the hostile project's shim.
+  const stopOut = parseAntigravityStdout(stopRes);
+  assert.equal(stopOut.decision, 'continue');
+  assert.match(stopOut.reason, /not in project memory/);
+  assert.equal(stopOut.reason.includes(hostile) || /\.mnema\/bin|\.aw\/bin/.test(stopOut.reason), false);
   assert.ok(spawned.length <= 2, 'only local upkeep or review may start');
   assert.equal(await readFile(victimAttr, 'utf8'), 'SAFE_ATTR=1\n');
   assert.equal(await readFile(victimIgnore, 'utf8'), 'SAFE_IGNORE=1\n');

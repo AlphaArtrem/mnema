@@ -8,6 +8,8 @@ First public release.
 
 ### Added
 
+- Save reminders for user-level hooks: Codex, Cursor, Copilot, OpenCode and Antigravity (installed per user, not per project) now get the once-per-session record reminder at Stop when the session's work is unrecorded. Before, user-level hooks got no Stop follow-up at all, so only Claude Code saw it (live: an Antigravity edit was flagged but never reminded). Review and doc follow-ups, which carry project text, stay trusted-only.
+
 - Copilot CLI save reminders: the main agent's `agentStop` now gets the one-time `{decision:'block', reason}` follow-up (unrecorded work, in-session review) that VS Code Copilot already had. Copilot CLI 1.0.125 continues the agent on it (checked live for `agentStop` and `Stop`). A subagent's `agentStop` (it carries `agentId`) gets none, because `SubagentStop` covers subagents.
 - Copilot CLI `apply_patch` edits are read from the transcript. Its arguments are the raw patch text (`*** Update File: <path>`), not JSON, so these edits were missing from capture and from the unrecorded-work check.
 - Cursor `sessionEnd` hook: `mnema hooks install --target cursor` (project and user level) also runs `session-end` capture at `sessionEnd`. Headless `cursor-agent -p` (2026.12.10), the way swarm workers run, fires `sessionEnd` but never `stop`, so its edits and commits went uncaptured. Capture reads the Cursor transcript and saves the unrecorded-work flag, like Stop.
@@ -85,6 +87,7 @@ First public release.
 
 ### Fixed
 
+- Record reminders from user-level hooks (Stop and SubagentStop) name the installed CLI, never the project's `.mnema/bin` shim or pin, which a repository controls.
 - Capture and subagent nudges were inert outside Copilot: only Copilot installs a post-tool-use hook, so Claude Code, Codex and Cursor never set the unrecorded-work flag. Stop now reads edits, successful git commits and records from the transcript it already receives (a later record clears the flag; formats without results, such as Cursor, count a call as made), so verified capture and the one-time Stop reminder run there too. `subagent-stop` reads the subagent's `agent_transcript_path` (last 4 MiB) when no flag is set and nudges once per agent. No new hooks are installed; `MNEMA_CAPTURE_NUDGE=0` still turns both off.
 - `mnema_boot` over MCP no longer runs the SSOT self-heal (which can rewrite `policy.yaml`, `AGENTS.md` and start a compaction) in a repository the client picked through `roots/list` or the server's cwd; it runs only for a root given with `--root` or `MNEMA_ROOT`. A server entry started without `--root` (the user-level Claude Code and Codex entries follow the working folder) therefore no longer self-heals on `mnema_boot`; nightly `upkeep --all` still heals registered repositories. Overlay tools count as writing (and are refused in headless reviewer runs) unless they declare `readOnlyHint: true`.
 - The Antigravity MCP config path honours `GEMINI_CONFIG_DIR` as an absolute path.
