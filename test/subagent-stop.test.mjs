@@ -33,12 +33,12 @@ async function repo() {
   return root;
 }
 
-function hook(root, event, input) {
+function hook(root, event, input, flags = []) {
   const env = { ...process.env, MNEMA_SCHEDULE: 'off', MNEMA_DISCOVERY: 'off' };
   delete env.CLAUDE_PROJECT_DIR;
   delete env.MNEMA_BIN;
   delete env.MNEMA_CAPTURE_NUDGE;
-  const result = spawnSync(process.execPath, [cliPath, 'hook', event, '--root', root], { cwd: root, env, input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [cliPath, 'hook', event, '--root', root, ...flags], { cwd: root, env, input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8' });
   return { code: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -67,6 +67,18 @@ test('a subagent that edited without recording is nudged once, others stay silen
   assert.equal(hook(root, 'subagent-stop', stopInput(null)).stdout.trim(), '');
   // The session-level flag (for the main Stop) is untouched by the subagent nudge.
   assert.equal((await readHookState(root)).sessions.s1.material_work_unrecorded, true);
+});
+
+test('Copilot: a subagent edit (camelCase agentId) is nudged at its Claude-named SubagentStop', async () => {
+  const root = await repo();
+  // Copilot CLI: tool calls made by a subagent carry agentId (camelCase events);
+  // Claude-named events such as SubagentStop carry snake_case agent_id.
+  const post = { sessionId: 'c1', toolName: 'edit', toolArgs: JSON.stringify({ path: 'a.js' }), agentId: 'sub1' };
+  assert.equal(hook(root, 'post-tool-use', post, ['--copilot']).code, 0);
+  const stop = hook(root, 'subagent-stop', { session_id: 'c1', hookEventName: 'SubagentStop', agent_id: 'sub1' }, ['--copilot']);
+  assert.equal(stop.code, 0);
+  assert.equal(JSON.parse(stop.stdout).decision, 'block');
+  assert.equal(hook(root, 'subagent-stop', { session_id: 'c1', hookEventName: 'SubagentStop', agent_id: 'sub1' }, ['--copilot']).stdout.trim(), '{}');
 });
 
 test('a record made inside the subagent clears its flag', async () => {
