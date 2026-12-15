@@ -587,7 +587,7 @@ test('MCP self-heal follows the root origin: client roots/list is untrusted, --r
   clients.push(viaClient);
   await viaClient.initialize({ roots: {} });
   const booted = await viaClient.call('mnema_boot', {});
-  assert.equal(booted.isError, undefined);
+  assert.equal(booted.isError, undefined, JSON.stringify(booted).slice(0, 1500));
   assert.equal(await readFile(join(clientRoot, '.mnema', 'policy.yaml'), 'utf8'), policyBefore);
   assert.equal(await exists(stampPath(clientRoot)), false);
   await viaClient.close();
