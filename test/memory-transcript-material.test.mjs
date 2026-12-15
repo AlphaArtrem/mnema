@@ -31,7 +31,7 @@ test('claude: edit is unrecorded; a later record clears it; a later edit sets it
   const recorded = material([...claudeEdit(), ...claudeShell('r1', 'mnema record --kind note')]);
   assert.equal(recorded.unrecorded, false);
   assert.equal(recorded.recorded, true);
-  assert.equal(material([...claudeEdit(), ...claudeShell('r1', 'aw-memory attempt --thread x')]).recorded, true);
+  assert.equal(material([...claudeEdit(), ...claudeShell('r1', 'aw-memory attempt "idea" --thread x --verdict confirmed')]).recorded, true);
   assert.equal(material([...claudeEdit(), claudeUse('t1', 'mcp__mnema__mnema_record', {})]).recorded, true);
   assert.equal(material([...claudeEdit(), claudeUse('t1', 'mcp__aw-memory__aw_memory_record', {})]).recorded, true);
   const after = material([claudeUse('t1', 'mcp__mnema__mnema_record', {}), ...claudeEdit()]);
@@ -75,6 +75,17 @@ test('cursor: calls without results count as made', () => {
   assert.deepEqual([done.unrecorded, done.recorded], [false, true]);
 });
 
+test('git and record patterns: only command-start git writes count; listing attempts is not a record', () => {
+  for (const command of ['git merge-base HEAD origin/main', 'grep -n "git commit" notes.txt', 'echo git commitish']) {
+    assert.equal(material(claudeShell('g', command)).unrecorded, false, command);
+  }
+  for (const command of ['git commit -qm x', 'cd repo && git commit -m x', 'git -c core.hooksPath=/dev/null commit -m x', 'git -C /r merge feat']) {
+    assert.equal(material(claudeShell('g', command)).unrecorded, true, command);
+  }
+  assert.equal(material([...claudeEdit(), ...claudeShell('a', 'aw-memory attempt --thread x')]).unrecorded, true, 'listing attempts records nothing');
+  assert.equal(material([...claudeEdit(), ...claudeShell('a', 'aw-memory attempt "idea" --thread x --verdict confirmed --result n')]).unrecorded, false);
+});
+
 async function repo() {
   const root = await mkdtemp(join(tmpdir(), 'mnema-material-'));
   dirs.push(root);
@@ -115,6 +126,19 @@ test('stop: an edit followed by a record does not nudge', async () => {
   await writeFile(transcript, jsonl([...claudeEdit(), ...claudeShell('r1', 'mnema record --kind note')]));
   const result = hook(root, 'stop', { session_id: 's2', transcript_path: transcript, hook_event_name: 'Stop' });
   assert.equal(result.stdout.includes('"decision":"block"'), false);
+});
+
+test('stop: a record seen in the transcript clears a saved flag, so a later Stop does not nudge', async () => {
+  const root = await repo();
+  const transcript = join(root, 't.jsonl');
+  const input = { session_id: 's3', transcript_path: transcript, hook_event_name: 'Stop' };
+  await writeFile(transcript, jsonl(claudeEdit()));
+  // Another Stop hook already continued this run: the flag is saved, no nudge.
+  assert.equal(hook(root, 'stop', { ...input, stop_hook_active: true }).stdout.includes('"decision":"block"'), false);
+  await writeFile(transcript, jsonl([...claudeEdit(), ...claudeShell('r1', 'mnema record --kind note')]));
+  assert.equal(hook(root, 'stop', input).stdout.includes('"decision":"block"'), false);
+  await writeFile(transcript, jsonl([...claudeEdit(), ...claudeShell('r1', 'mnema record --kind note'), claudeUse('rd', 'Read', { file_path: '/p/a.js' }), claudeResult('rd')]));
+  assert.equal(hook(root, 'stop', input).stdout.includes('"decision":"block"'), false, 'no nudge after the agent recorded');
 });
 
 test('subagent-stop: transcript edit blocks once; reads, missing file and stop_hook_active stay silent', async () => {
