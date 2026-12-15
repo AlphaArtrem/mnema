@@ -8,6 +8,7 @@ First public release.
 
 ### Added
 
+- `startMcpServer({ argv, overlay, input, output })` in `lib/memory/mcp-server.mjs`: the stdio server loop `bin/mnema-mcp.mjs` now calls, so a host app can add MCP tools and resources (an object or an async `({ getRoot, getOrigin })` function) without copying the loop. The overlay registers once before the first message; a failure exits non-zero.
 - MCP resources (SEP-1865): the server answers `resources/list` and `resources/read` (unknown URI: error `-32002`, the URI is not echoed), passes `_meta` through on tool definitions, tool results and resources, and `handler.registerOverlay({ tools, resources })` lets a host add tools and resources (`ui://` app pages) on top of the memory tools. Name or URI clashes throw and register nothing; overlay tools get the same argument validation. The `resources` capability is advertised only once a resource is registered.
 - Opt-in MCP clients: `mnema setup --mcp-clients cursor,opencode,copilot-cli` (and `--remove-mcp-clients`) writes the server to `~/.cursor/mcp.json`, OpenCode's `opencode.json` (`mcp`, `type: local`) or `~/.copilot/mcp-config.json`. Nothing is written by default. Every MCP install, including the setup wizard's Cursor entry, is recorded in `mcp-clients.json` under the memory home.
 - `doctor` gives an advisory notice (never a failure) `unmanaged_mcp` for a memory MCP entry the installer did not record, and `invalid_mcp_record` for an unreadable record, across Claude Code, Codex, Cursor, Copilot CLI, Antigravity, OpenCode and VS Code.
