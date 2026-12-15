@@ -274,9 +274,9 @@ test('formatCopilotResponse formats CLI vs VS Code schemas for all events', () =
   const vsAdv = JSON.parse(formatCopilotResponse('pre-tool-use', { exitCode: 0, stdout: advOut, stderr: '', outcome: 'needs_human' }, 'vscode').stdout);
   assert.deepEqual(vsAdv, { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'be careful', additionalContext: 'be careful' } });
 
-  // stop block only for vscode
+  // stop block for both shapes (Copilot CLI agentStop continues on decision:block)
   const stopBlock = { exitCode: 0, stdout: JSON.stringify({ decision: 'block', reason: 'review' }), stderr: '' };
-  assert.deepEqual(JSON.parse(formatCopilotResponse('stop', stopBlock, 'cli').stdout), {});
+  assert.deepEqual(JSON.parse(formatCopilotResponse('stop', stopBlock, 'cli').stdout), { decision: 'block', reason: 'review' });
   assert.deepEqual(JSON.parse(formatCopilotResponse('stop', stopBlock, 'vscode').stdout), { decision: 'block', reason: 'review' });
 
   // pre-compact always {}
@@ -426,7 +426,10 @@ test('Copilot runtime: sessionStart, resume budget, userPromptSubmitted, preTool
     cwd: root,
     transcriptPath,
   }), { copilot: true, env: cleanEnv(), spawnImpl: noopSpawn });
-  assert.deepEqual(JSON.parse(stopRes.stdout), {});
+  // The edit is material and unrecorded: the main agent's agentStop asks once.
+  const stopOut = JSON.parse(stopRes.stdout);
+  assert.equal(stopOut.decision, 'block');
+  assert.match(stopOut.reason, /not in project memory/);
   const inboxText = await readFile(memoryPaths(root).inbox, 'utf8');
   assert.match(inboxText, /scripts\/build-check\.sh/);
 
@@ -586,7 +589,7 @@ test('Regression: Copilot user bash gate passes .aw/memory-only git repos and em
   assert.deepEqual(JSON.parse(preRes.stdout).ran, ['hook', 'pre-tool-use', '--copilot-user']);
 });
 
-test('Regression: Copilot CLI agentStop never triggers or mutates stop-request state, while VS Code Stop still emits block', async (t) => {
+test('Copilot CLI subagent agentStop never triggers or mutates stop-request state; the main agentStop and VS Code Stop emit block', async (t) => {
   const root = await fixture(t);
   await execFile('git', ['init', '-q'], { cwd: root });
   await initMemoryProject(root);
@@ -638,9 +641,11 @@ test('Regression: Copilot CLI agentStop never triggers or mutates stop-request s
     data: { toolCallId: 'c1', success: true, result: { content: 'ok' } },
   })}\n`, 'utf8');
 
-  // Copilot CLI agentStop (_copilotShape: 'cli') -> does NOT mutate in_session_offers or doc_update_at
+  // A subagent's agentStop (agentId set) -> does NOT mutate in_session_offers or doc_update_at
   const cliStop = await runHook('stop', JSON.stringify({
     sessionId: 'cop-cli-stop',
+    agentId: 'sub-1',
+    agentType: 'general-purpose',
     cwd: root,
     transcriptPath,
   }), { copilot: true, env: cleanEnv(), spawnImpl: noopSpawn });
@@ -650,6 +655,14 @@ test('Regression: Copilot CLI agentStop never triggers or mutates stop-request s
   assert.equal(Object.keys(stateAfterCli.in_session_offers).length, 0);
   assert.equal(stateAfterCli.sessions['cop-cli-stop']?.in_session_review_at, undefined);
   assert.equal(stateAfterCli.sessions['cop-cli-stop']?.doc_update_at, undefined);
+
+  // The main agent's Copilot CLI agentStop (no agentId) -> emits block (checked live on Copilot CLI 1.0.125)
+  const mainStop = await runHook('stop', JSON.stringify({
+    sessionId: 'cop-cli-main',
+    cwd: root,
+    transcriptPath,
+  }), { copilot: true, env: cleanEnv(), spawnImpl: noopSpawn });
+  assert.equal(JSON.parse(mainStop.stdout).decision, 'block');
 
   // VS Code Stop (_copilotShape: 'vscode') -> emits { decision: 'block', reason } and records in_session_offers
   const vsStop = await runHook('stop', JSON.stringify({

@@ -76,6 +76,19 @@ test('cursor: calls without results count as made', () => {
   assert.deepEqual([done.unrecorded, done.recorded], [false, true]);
 });
 
+// Copilot CLI's apply_patch sends the raw patch text as its arguments.
+const copilotStart = (id, toolName, args) => ({ type: 'tool.execution_start', data: { toolCallId: id, toolName, arguments: args } });
+const copilotDone = (id, success = true) => ({ type: 'tool.execution_complete', data: { toolCallId: id, success, result: { content: success ? 'ok' : '' } } });
+test('copilot: apply_patch with raw patch text is an edit; a failed patch is not', () => {
+  const patch = '*** Begin Patch\n*** Update File: /p/a.txt\n@@\n-alpha\n+delta\n*** End Patch\n';
+  const parsed = parseTranscript(jsonl([copilotStart('c1', 'apply_patch', patch), copilotDone('c1')]));
+  assert.equal(parsed.material.unrecorded, true);
+  assert.deepEqual(parsed.material.reasons, ['edit:apply_patch']);
+  assert.deepEqual(parsed.files, ['/p/a.txt']);
+  const failed = parseTranscript(jsonl([copilotStart('c2', 'apply_patch', patch), copilotDone('c2', false)]));
+  assert.equal(failed.material.unrecorded, false);
+});
+
 test('git and record patterns: only command-start git writes count; listing attempts is not a record', () => {
   for (const command of ['git merge-base HEAD origin/main', 'grep -n "git commit" notes.txt', 'echo git commitish']) {
     assert.equal(material(claudeShell('g', command)).unrecorded, false, command);
