@@ -663,6 +663,15 @@ test('Copilot CLI subagent agentStop never triggers or mutates stop-request stat
     transcriptPath,
   }), { copilot: true, env: cleanEnv(), spawnImpl: noopSpawn });
   assert.equal(JSON.parse(mainStop.stdout).decision, 'block');
+  // Asked once per session: the next agentStop lets the agent stop.
+  const mainStopAgain = await runHook('stop', JSON.stringify({ sessionId: 'cop-cli-main', cwd: root, transcriptPath }), { copilot: true, env: cleanEnv(), spawnImpl: noopSpawn });
+  assert.deepEqual(JSON.parse(mainStopAgain.stdout), {});
+  // sessionEnd never blocks (Copilot cannot continue a session that ended).
+  const cliEnd = await runHook('session-end', JSON.stringify({ sessionId: 'cop-cli-end', cwd: root, transcriptPath, reason: 'complete' }), { copilot: true, env: cleanEnv(), spawnImpl: noopSpawn });
+  assert.deepEqual(JSON.parse(cliEnd.stdout), {});
+  // A subagent id outside the usual character set still counts as a subagent.
+  const oddSub = await runHook('stop', JSON.stringify({ sessionId: 'cop-cli-odd', agentId: 'task/sub 1', cwd: root, transcriptPath }), { copilot: true, env: cleanEnv(), spawnImpl: noopSpawn });
+  assert.deepEqual(JSON.parse(oddSub.stdout), {});
 
   // VS Code Stop (_copilotShape: 'vscode') -> emits { decision: 'block', reason } and records in_session_offers
   const vsStop = await runHook('stop', JSON.stringify({
