@@ -89,6 +89,8 @@ First public release.
 
 ### Fixed
 
+- MCP: a tool call made right after the client answered `roots/list` could run against the old root (the server's working folder) while the answer was still being applied, failing with `ledger.missing`. Tool calls now wait until the client's root is in place.
+
 - OpenCode end-of-turn capture now runs. OpenCode 2.5 ends a turn with `session.execution.succeeded`/`failed`, not `session.idle`, and a headless `opencode run` stops the plugin's child processes right after the turn, so the plugin's stop hook never finished. The plugin now listens for both event names and starts the stop hook in its own process; a new `MNEMA_HOOK_MAX_MS` setting makes such a hook end itself (the plugin sets 30 s). Reinstall the OpenCode plugin (`mnema hooks install --target opencode`) to pick it up. Checked live on macOS; on Windows the hook is not detached and headless `opencode run` there is not verified.
 - Unrecorded-work detection counts `git` commits, merges and rebases written with global options such as `--no-pager`, `-P` or `--git-dir=<dir>` before the subcommand.
 
