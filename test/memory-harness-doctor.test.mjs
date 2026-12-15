@@ -2342,3 +2342,96 @@ test('harness-doctor flags stale/legacy git hooks (aw-stable, missing baked path
   assert.equal(cleanReport.checks.hooks.ok, true, JSON.stringify(cleanReport.issues));
   assert.equal(cleanReport.checks.hooks.git_hooks.stale.length, 0);
 });
+
+// ---------------------------------------------------------------------------
+// Unmanaged MCP entries
+
+async function mcpDoctorHome(t) {
+  const base = await tempDir('mnema-doctor-mcp-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  await mkdir(join(home, '.cursor'), { recursive: true });
+  await mkdir(join(home, '.copilot'), { recursive: true });
+  await mkdir(join(home, '.codex'), { recursive: true });
+  const env = { HOME: home, AW_HOME: home, CODEX_HOME: join(home, '.codex'), GEMINI_CONFIG_DIR: '', XDG_CONFIG_HOME: join(home, '.config'), MNEMA_DISCOVERY: 'off' };
+  return { base, home, env };
+}
+
+test('inspectUnmanagedMcp gives advisory notices for unrecorded entries and accepts recorded ones', async (t) => {
+  const { inspectUnmanagedMcp } = await import('../lib/memory/harness-doctor.mjs');
+  const { applyMcp } = await import('../lib/memory/mcp-install.mjs');
+  const { home, env, base } = await mcpDoctorHome(t);
+  const cursorFile = join(home, '.cursor', 'mcp.json');
+  const claudeFile = join(home, '.claude.json');
+  await writeFile(cursorFile, JSON.stringify({ mcpServers: { mnema: { command: 'mnema-mcp' } } }));
+  await writeFile(claudeFile, JSON.stringify({ mcpServers: { x: { command: 'aw-memory-mcp' } } }));
+  const cursor = await inspectUnmanagedMcp({ app: 'cursor', file: cursorFile, env, home });
+  assert.equal(cursor[0].kind, 'unmanaged_mcp');
+  assert.match(cursor[0].message, /configured in Cursor .*but not recorded by mnema setup.*nothing to do.*setup --mcp-clients cursor/);
+  const claude = await inspectUnmanagedMcp({ app: 'claude-code', file: claudeFile, env, home });
+  assert.match(claude[0].message, /claude mcp/);
+  assert.doesNotMatch(claude[0].message, /--mcp-clients/);
+  await applyMcp(join(base, 'p'), { action: 'install', clients: ['cursor'], scope: 'user', env, home });
+  assert.deepEqual(await inspectUnmanagedMcp({ app: 'cursor', file: cursorFile, env, home }), []);
+});
+
+test('runCursorDoctor reports an unmanaged MCP entry as a notice and stays healthy', async (t) => {
+  const base = await tempDir('mnema-doctor-cursor-mcp-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const cur = await createCursorFixture(base);
+  await writeFile(join(cur.cursorDir, 'mcp.json'), JSON.stringify({ mcpServers: { mnema: { command: 'mnema-mcp' } } }));
+  const report = await runHarnessDoctor({ harness: 'cursor', root: cur.projectRoot, env: cur.env, home: cur.home, now: cur.now, scheduleStatusFn: cur.scheduleStatusFn });
+  const gf = report.checks.global_files;
+  assert.equal(gf.ok, true);
+  assert.equal(gf.findings.some((f) => f.kind === 'unmanaged_mcp'), false);
+  assert.equal(gf.problems.length, 0);
+  const hit = gf.notices.find((f) => f.kind === 'unmanaged_mcp');
+  assert.equal(hit.app, 'cursor');
+  assert.equal(hit.file, join(cur.cursorDir, 'mcp.json'));
+  assert.equal(report.healthy, true, JSON.stringify(report.issues));
+  assert.match(renderHarnessDoctorText(report), /Notices \(advisory\):/);
+});
+
+test('a hand-added Claude Code user entry is a notice, not a problem', async (t) => {
+  const base = await tempDir('mnema-doctor-claude-mcp-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const cl = await createHealthyFixture(base);
+  await writeFile(join(cl.home, '.claude.json'), JSON.stringify({ mcpServers: { mnema: { command: 'mnema-mcp' } } }));
+  const report = await runClaudeDoctor({ root: cl.projectRoot, env: cl.env, home: cl.home, claudeDir: cl.claudeDir, settingsPath: cl.settingsPath, now: cl.now, hookStatusFn: cl.hookStatusFn, scheduleStatusFn: cl.scheduleStatusFn, importClaudeAutoFn: cl.importClaudeAutoFn });
+  const gf = report.checks.global_files;
+  assert.equal(gf.ok, true);
+  assert.equal(gf.problems.length, 0);
+  assert.equal(gf.notices[0].app, 'claude-code');
+});
+
+test('a corrupt mcp-clients.json gives one notice naming the file and does not flag entries', async (t) => {
+  const base = await tempDir('mnema-doctor-cursor-badrec-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const cur = await createCursorFixture(base);
+  await writeFile(join(cur.cursorDir, 'mcp.json'), JSON.stringify({ mcpServers: { mnema: { command: 'mnema-mcp' } } }));
+  const recordFile = join(cur.home, '.mnema', 'mcp-clients.json');
+  await mkdir(dirname(recordFile), { recursive: true });
+  await writeFile(recordFile, 'nope');
+  const report = await runHarnessDoctor({ harness: 'cursor', root: cur.projectRoot, env: cur.env, home: cur.home, now: cur.now, scheduleStatusFn: cur.scheduleStatusFn });
+  const notices = report.checks.global_files.notices;
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].kind, 'invalid_mcp_record');
+  assert.equal(notices[0].file, recordFile);
+  assert.equal(report.checks.global_files.ok, true);
+});
+
+test('a recorded OpenCode MCP entry is not reported as stale; an unrecorded one still is', async (t) => {
+  const base = await tempDir('mnema-doctor-oc-mcp-');
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const oc = await createOpenCodeFixture(base);
+  const env = { ...oc.env, AW_HOME: oc.home };
+  const cfg = join(oc.opencodeDir, 'opencode.json');
+  await writeFile(cfg, JSON.stringify({ mcp: { mnema: { type: 'local', command: ['mnema-mcp'] } } }));
+  const run = () => runOpenCodeDoctor({ root: oc.projectRoot, opencodeDir: oc.opencodeDir, env, home: oc.home, now: oc.now, scheduleStatusFn: oc.scheduleStatusFn });
+  const stale = (report) => report.checks.global_files.findings.some((f) => f.kind === 'stale_opencode_mcp');
+  assert.equal(stale(await run()), true, 'unrecorded entry stays stale');
+  const recordDir = join(oc.home, '.mnema');
+  await mkdir(recordDir, { recursive: true });
+  await writeFile(join(recordDir, 'mcp-clients.json'), JSON.stringify({ version: 1, clients: { opencode: { user: { path: cfg } } } }));
+  assert.equal(stale(await run()), false, 'recorded entry is wanted');
+});

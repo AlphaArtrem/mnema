@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, posix, resolve, win32 } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MCP_CLIENTS, applyCopilotInstructions, applyMcp, genericMcpSnippet, mcpConfigPath } from '../lib/memory/mcp-install.mjs';
+import { ALL_MCP_CLIENTS, MCP_CLIENTS, OPT_IN_MCP_CLIENTS, applyCopilotInstructions, applyMcp, genericMcpSnippet, isRecordedMcpFile, mcpClientsRecordPath, mcpConfigPath, parseMcpClientList, readMcpClientsRecord } from '../lib/memory/mcp-install.mjs';
 import { mcpLaunchCommand, applyCursorExtras, stableNodePath } from '../lib/memory/hook-install.mjs';
 
 // Resolved for the host so expectations hold on POSIX and on Windows.
@@ -425,4 +425,154 @@ test('Cursor user-level MCP follows the open folder through ${workspaceFolder}',
   await applyCursorExtras(s.root, { mcpBin: DEV_BIN, env: s.env, user: true, rules: false });
   const config = await readJson(join(s.home, '.cursor', 'mcp.json'));
   assert.deepEqual(config.mcpServers.mnema.args, [DEV_BIN, '--root', '${workspaceFolder}']);
+});
+
+// ---------------------------------------------------------------------------
+// Opt-in clients (cursor, opencode, copilot-cli) and the managed-client record
+
+const optInEnv = (s) => ({ HOME: s.home, AW_HOME: s.home, CODEX_HOME: join(s.home, '.codex'), GEMINI_CONFIG_DIR: '', XDG_CONFIG_HOME: join(s.home, '.config') });
+
+test('opt-in clients are not part of the default client list', () => {
+  for (const client of ['cursor', 'opencode', 'copilot-cli']) {
+    assert.ok(!MCP_CLIENTS.includes(client), `${client} must stay opt-in`);
+    assert.ok(ALL_MCP_CLIENTS.includes(client));
+    assert.ok(OPT_IN_MCP_CLIENTS.includes(client));
+  }
+});
+
+test('mcpConfigPath locates the opt-in client files', async (t) => {
+  const s = await sandbox(t);
+  const env = optInEnv(s);
+  const at = (client, scope) => mcpConfigPath(client, { root: s.root, scope, env, platform: 'darwin', home: s.home });
+  assert.deepEqual(at('cursor', 'user'), { path: join(s.home, '.cursor', 'mcp.json'), format: 'json', key: 'mcpServers' });
+  assert.equal(at('cursor', 'project').path, join(s.root, '.cursor', 'mcp.json'));
+  assert.deepEqual(at('opencode', 'user'), { path: join(s.home, '.config', 'opencode', 'opencode.json'), format: 'json', key: 'mcp' });
+  assert.equal(at('opencode', 'project').path, join(s.root, 'opencode.json'));
+  assert.deepEqual(at('copilot-cli', 'user'), { path: join(s.home, '.copilot', 'mcp-config.json'), format: 'json', key: 'mcpServers' });
+  assert.equal(at('copilot-cli', 'project').path, null, 'Copilot CLI has no project-level MCP file');
+});
+
+test('opencode keeps to a hand-written opencode.jsonc instead of adding a second file', async (t) => {
+  const s = await sandbox(t);
+  const dir = join(s.home, '.config', 'opencode');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'opencode.jsonc'), '{ // comment\n}\n');
+  const where = mcpConfigPath('opencode', { root: s.root, scope: 'user', env: optInEnv(s), platform: 'darwin', home: s.home });
+  assert.equal(where.path, null);
+  assert.match(where.note, /opencode\.jsonc/);
+});
+
+test('antigravity honours GEMINI_CONFIG_DIR as an absolute path', async (t) => {
+  const s = await sandbox(t);
+  const dir = join(s.base, 'gemini-config');
+  const env = { ...optInEnv(s), GEMINI_CONFIG_DIR: dir };
+  const where = mcpConfigPath('antigravity', { root: s.root, scope: 'user', env, platform: 'darwin', home: s.home });
+  assert.equal(where.path, join(dir, 'mcp_config.json'));
+  const rel = mcpConfigPath('antigravity', { root: s.root, scope: 'user', env: { ...env, GEMINI_CONFIG_DIR: 'rel-gemini' }, platform: 'darwin', home: s.home });
+  assert.equal(rel.path, resolve('rel-gemini', 'mcp_config.json'));
+  const unset = mcpConfigPath('antigravity', { root: s.root, scope: 'user', env: optInEnv(s), platform: 'darwin', home: s.home });
+  assert.equal(unset.path, join(s.home, '.gemini', 'config', 'mcp_config.json'));
+});
+
+test('installing opt-in clients writes their own entry shape, keeps other servers, and backs up first', async (t) => {
+  const s = await sandbox(t);
+  const env = optInEnv(s);
+  const cursorFile = join(s.home, '.cursor', 'mcp.json');
+  const ocFile = join(s.home, '.config', 'opencode', 'opencode.json');
+  await mkdir(join(s.home, '.cursor'), { recursive: true });
+  await mkdir(join(s.home, '.config', 'opencode'), { recursive: true });
+  await writeFile(cursorFile, JSON.stringify({ mcpServers: { other: { command: 'x' } } }));
+  await writeFile(ocFile, JSON.stringify({ $schema: 'https://opencode.ai/config.json', mcp: { other: { type: 'local', command: ['x'] } } }));
+  const r = await applyMcp(s.root, { ...s, env, scope: 'user', clients: ['cursor', 'opencode', 'copilot-cli'], action: 'install' });
+  assert.deepEqual(r.changes.map((c) => [c.client, c.result]), [['cursor', 'updated'], ['opencode', 'updated'], ['copilot-cli', 'created']]);
+  const cursor = await readJson(cursorFile);
+  assert.deepEqual(cursor.mcpServers.other, { command: 'x' });
+  assert.deepEqual(cursor.mcpServers.mnema.args.slice(-2), ['--root', '${workspaceFolder}'], 'user-level Cursor entry follows the open folder');
+  const oc = await readJson(ocFile);
+  assert.equal(oc.$schema, 'https://opencode.ai/config.json');
+  assert.equal(oc.mcp.mnema.type, 'local');
+  assert.ok(Array.isArray(oc.mcp.mnema.command) && oc.mcp.mnema.command.length >= 1);
+  const copilot = await readJson(join(s.home, '.copilot', 'mcp-config.json'));
+  assert.equal(copilot.mcpServers.mnema.type, 'local');
+  assert.deepEqual(copilot.mcpServers.mnema.tools, ['*']);
+  assert.ok(await exists(`${cursorFile}.mnema-backup`));
+  assert.deepEqual(JSON.parse(await readFile(`${ocFile}.mnema-backup`, 'utf8')).mcp.other, { type: 'local', command: ['x'] });
+});
+
+test('install records opt-in clients in mcp-clients.json and uninstall removes the entry and the record', async (t) => {
+  const s = await sandbox(t);
+  const env = optInEnv(s);
+  const recordPath = mcpClientsRecordPath({ env, home: s.home });
+  assert.equal(recordPath, join(s.home, '.mnema', 'mcp-clients.json'));
+  await applyMcp(s.root, { ...s, env, scope: 'user', clients: ['cursor', 'copilot-cli'], action: 'install' });
+  const record = await readJson(recordPath);
+  assert.equal(record.version, 1);
+  assert.equal(record.clients.cursor.user.path, join(s.home, '.cursor', 'mcp.json'));
+  assert.ok(record.clients['copilot-cli'].user.path.endsWith('mcp-config.json'));
+  const loaded = await readMcpClientsRecord({ env, home: s.home });
+  assert.ok(isRecordedMcpFile(loaded, 'cursor', join(s.home, '.cursor', 'mcp.json')));
+  assert.ok(!isRecordedMcpFile(loaded, 'cursor', join(s.home, 'elsewhere.json')));
+
+  const r = await applyMcp(s.root, { ...s, env, scope: 'user', clients: ['cursor'], action: 'uninstall' });
+  assert.equal(r.changes[0].result, 'removed');
+  const after = await readJson(recordPath);
+  assert.equal(after.clients.cursor, undefined);
+  assert.ok(after.clients['copilot-cli']);
+  assert.equal((await readJson(join(s.home, '.cursor', 'mcp.json'))).mcpServers, undefined);
+});
+
+test('dry runs and status do not touch the record', async (t) => {
+  const s = await sandbox(t);
+  const env = optInEnv(s);
+  await applyMcp(s.root, { ...s, env, scope: 'user', clients: ['cursor'], action: 'install', dryRun: true });
+  await applyMcp(s.root, { ...s, env, scope: 'user', clients: ['cursor'], action: 'status' });
+  assert.equal(await exists(mcpClientsRecordPath({ env, home: s.home })), false);
+  assert.equal(await exists(join(s.home, '.cursor', 'mcp.json')), false);
+});
+
+test('a skipped install (invalid JSON) is not recorded', async (t) => {
+  const s = await sandbox(t);
+  const env = optInEnv(s);
+  await mkdir(join(s.home, '.cursor'), { recursive: true });
+  await writeFile(join(s.home, '.cursor', 'mcp.json'), '{bad');
+  const r = await applyMcp(s.root, { ...s, env, scope: 'user', clients: ['cursor'], action: 'install' });
+  assert.equal(r.changes[0].result, 'skipped');
+  assert.equal(await exists(mcpClientsRecordPath({ env, home: s.home })), false);
+});
+
+test('a corrupt record is left alone and reported', async (t) => {
+  const s = await sandbox(t);
+  const env = optInEnv(s);
+  const recordPath = mcpClientsRecordPath({ env, home: s.home });
+  await mkdir(join(s.home, '.mnema'), { recursive: true });
+  await writeFile(recordPath, 'not json');
+  const r = await applyMcp(s.root, { ...s, env, scope: 'user', clients: ['cursor'], action: 'install' });
+  assert.equal(await readFile(recordPath, 'utf8'), 'not json');
+  assert.ok(r.warnings.some((w) => /mcp-clients\.json/.test(w)));
+});
+
+test('parseMcpClientList validates names and rejects retired or unknown clients', () => {
+  assert.deepEqual(parseMcpClientList('cursor, opencode,cursor'), ['cursor', 'opencode']);
+  assert.throws(() => parseMcpClientList('cursor,nope'), /unknown MCP client "nope"/);
+  assert.throws(() => parseMcpClientList('gemini-cli'), /retired/);
+  assert.throws(() => parseMcpClientList(''), /at least one/);
+});
+
+test('re-running install back-fills the record for an existing legacy entry, once, and never on a dry run', async (t) => {
+  const s = await sandbox(t);
+  const env = optInEnv(s);
+  const codexFile = join(s.home, '.codex', 'config.toml');
+  await mkdir(join(s.home, '.codex'), { recursive: true });
+  const legacy = await applyMcp(s.root, { ...s, env, scope: 'user', clients: ['codex'], action: 'install', dryRun: false });
+  const recordPath = mcpClientsRecordPath({ env, home: s.home });
+  await rm(recordPath, { force: true }); // as if written before records existed
+  await applyMcp(s.root, { ...s, env, scope: 'user', clients: ['codex'], action: 'install', dryRun: true });
+  assert.equal(await exists(recordPath), false, 'dry run does not back-fill');
+  const again = await applyMcp(s.root, { ...s, env, scope: 'user', clients: ['codex'], action: 'install' });
+  assert.equal(again.changes[0].result, 'unchanged');
+  assert.equal(legacy.changes[0].path, codexFile);
+  assert.ok(isRecordedMcpFile(await readMcpClientsRecord({ env, home: s.home }), 'codex', codexFile));
+  const first = await readFile(recordPath, 'utf8');
+  await applyMcp(s.root, { ...s, env, scope: 'user', clients: ['codex'], action: 'install' });
+  assert.equal(await readFile(recordPath, 'utf8'), first, 'idempotent: record is not rewritten');
 });

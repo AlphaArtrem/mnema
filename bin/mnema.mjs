@@ -94,6 +94,7 @@ import { findArchived, runRetention } from '../lib/memory/retention.mjs';
 import { markSsotCompactDone } from '../lib/memory/ssot-migration.mjs';
 import { buildBootCard } from '../lib/memory/boot-card.mjs';
 import { cliName } from '../lib/memory/layout.mjs';
+import { applyMcp, parseMcpClientList } from '../lib/memory/mcp-install.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
 import { currentHandoff, currentStage, handoffCompleteness, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, resolveBranchOnlyBranches, writeAttempt } from '../lib/memory/attempts.mjs';
@@ -330,6 +331,7 @@ function usageBody() {
     '  mnema retention [--dry-run] [--root <dir>] [--json]',
     '                 archives long-inactive records, compacts freshness.jsonl and prunes old caches; safe to repeat',
     '  mnema setup [--yes | --interactive] [--apps <app[,app]>] [--scope project|user] [--no-hooks] [--mcp | --no-mcp] [--mcp-scope user|project] [--no-git]',
+    '                 [--mcp-clients <cursor,opencode,copilot-cli,...> | --remove-mcp-clients <list>]',
     '                 [--schedule] [--ai <provider>] [--embeddings <provider>] [--status] [--dry-run] [--verbose] [--root <dir>] [--json]',
     '                 guided setup: finds your AI apps, shows what is connected, and lets you change it. At a terminal it',
     '                 asks questions; --yes accepts what it found; --apps claude-code,cursor,... names apps directly',
@@ -338,6 +340,9 @@ function usageBody() {
     '                 --mcp also adds it for hook apps, and an existing MCP entry is kept. MCP is global by default',
     '                 (--mcp-scope project: this project only); --scope covers hooks. --status only reports and writes',
     '                 nothing; --dry-run shows the plan; run it again any time to change things',
+    '                 --mcp-clients a,b writes exactly those MCP entries (opt-in; nothing by default) and records them in',
+    '                 ~/.mnema/mcp-clients.json so the doctor can tell them from entries somebody else added;',
+    '                 --remove-mcp-clients a,b removes the entry and the record; --mcp-scope picks user (default) or project',
     '  mnema setup <claude|codex|cursor|copilot|antigravity|opencode|git|pre-commit|all>... [--user] [--dry-run] [--root <dir>] [--json]',
     '                 direct setup of agent hooks (and the Cursor rule; --mcp adds Cursor MCP); "all" covers claude,codex,cursor,copilot,antigravity,opencode,git',
   ];
@@ -428,6 +433,13 @@ function parseArgs(argv) {
     // something else for other commands, so they are only read here.
     if (command === 'setup') {
       options.setup ??= {};
+      // Opt-in MCP targets (cursor, opencode, copilot-cli, ...): written only when named.
+      if (arg === '--mcp-clients' || arg === '--remove-mcp-clients') {
+        if (rest[index + 1] === undefined) throw new Error(`${arg} requires a list, like cursor,opencode`);
+        options.mcpClients = { action: arg === '--mcp-clients' ? 'install' : 'uninstall', clients: parseMcpClientList(rest[index + 1]) };
+        index += 1;
+        continue;
+      }
       const used = parseSetupFlag(options.setup, arg, rest[index + 1]);
       if (used !== null) {
         index += used;
@@ -2079,7 +2091,22 @@ async function commandSetupWizard(options, { tty }) {
   if (!result.ok) process.exitCode = 1;
 }
 
+// `setup --mcp-clients a,b` writes exactly those MCP entries (and records them);
+// `--remove-mcp-clients a,b` removes them. Nothing else runs.
+async function commandSetupMcpClients(options) {
+  const { action, clients } = options.mcpClients;
+  const scope = options.setup?.mcpScope ?? 'user';
+  if (!['user', 'project'].includes(scope)) throw new Error('--mcp-scope must be user or project');
+  const result = await applyMcp(options.root, { action, clients, scope, dryRun: Boolean(options.dryRun), env: process.env });
+  if (options.json) writeStructured({ ok: true, action, dry_run: Boolean(options.dryRun), ...result });
+  else {
+    for (const change of result.changes) process.stdout.write(`${change.client}: ${change.result}${change.path ? ` (${change.path})` : ''} - ${change.reason}\n`);
+    for (const warning of result.warnings) process.stderr.write(`warning: ${warning}\n`);
+  }
+}
+
 async function commandSetup(options) {
+  if (options.mcpClients) return commandSetupMcpClients(options);
   const hasTargets = options.positional.length > 0;
   const tty = atFullTerminal();
   if (!hasTargets) {
