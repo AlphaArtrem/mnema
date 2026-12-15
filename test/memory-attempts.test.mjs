@@ -222,7 +222,7 @@ test('session-start shows the attempts card after compaction, in lite and full b
 
   await attempt(root, 'Jito bundle', 'speed', 'disproved', ['--result', '412 vs 398 ms']);
   const lite = sessionContext((await run(['hook', 'session-start', '--root', root], { input: JSON.stringify({ source: 'compact' }) })).stdout);
-  assert.match(lite, /re-injected after context compaction/);
+  assert.doesNotMatch(lite, /re-injected after/);
   assert.match(lite, /Attempts \(agent-recorded[\s\S]*speed \(1: 1 ruled out\):\n- \[ruled out\] \d{4}-\d\d-\d\d Jito bundle — 412 vs 398 ms/);
   assert.ok(lite.indexOf('Stage:') < lite.indexOf('Attempts (agent-recorded'), 'the card follows the boot card');
 
@@ -232,7 +232,7 @@ test('session-start shows the attempts card after compaction, in lite and full b
   const policy = JSON.parse(policyText.split('\n').filter((line) => !line.startsWith('#')).join('\n'));
   await writeFile(policyPath, `${[...comments, JSON.stringify({ ...policy, context: { ...(policy.context ?? {}), boot: 'full' } }, null, 2)].join('\n')}\n`);
   const full = sessionContext((await run(['hook', 'session-start', '--root', root], { input: JSON.stringify({ source: 'clear' }) })).stdout);
-  assert.match(full, /re-injected after the conversation was cleared/);
+  assert.doesNotMatch(full, /re-injected after/);
   assert.match(full, /- \[ruled out\] \d{4}-\d\d-\d\d Jito bundle/);
 });
 

@@ -177,11 +177,15 @@ test('session-start injects the small card and re-injects it after compaction', 
   const compact = runHook('session-start', { session_id: 's', hook_event_name: 'SessionStart', source: 'compact', cwd: join(root, 'src', 'deep') });
   assert.equal(compact.code, 0, compact.stderr);
   const reinjected = additionalContext(compact.stdout, 'SessionStart');
-  assert.match(reinjected, /re-injected after context compaction/);
+  // The card is identical for every source (prompt-cache stable); compaction
+  // appends only its reminder, since the agent continues without a new prompt.
+  assert.ok(reinjected.startsWith(context.trimEnd()), 'compact payload starts with the same card');
+  assert.match(reinjected.slice(context.trimEnd().length), /"Not yet in memory" section/);
   assert.match(reinjected, /mem hooks export trap/);
+  assert.doesNotMatch(reinjected, /re-injected after/);
 
   const cleared = additionalContext(runHook('session-start', { source: 'clear', cwd: root }).stdout, 'SessionStart');
-  assert.match(cleared, /re-injected after the conversation was cleared/);
+  assert.equal(cleared, context);
 });
 
 test('session-start resume delta skips repeating unchanged card and re-emits on memory change or startup/clear/compact', async () => {
@@ -1093,6 +1097,7 @@ test('git hooks honour core.hooksPath and the pre-commit guard blocks with exit 
   assert.equal(install.code, 0, install.stderr);
   assert.deepEqual(JSON.parse(install.stdout).changes.map((change) => [change.path, change.result]), [
     ['.githooks/post-commit', 'created'],
+    ['.githooks/post-merge', 'created'],
     ['.githooks/pre-commit', 'created'],
   ]);
 
@@ -1123,7 +1128,7 @@ test('scaffold installs hooks by default, reports them, and skips them with --ho
   const result = await runCli(['scaffold', 'adopt-existing', '--import', 'none', '--root', withHooks, '--json']);
   assert.equal(result.code, 0, result.stderr);
   const body = JSON.parse(result.stdout);
-  assert.deepEqual(body.hooks.changes.map((change) => [change.target, change.result]), [['claude', 'created'], ['git', 'created']]);
+  assert.deepEqual(body.hooks.changes.map((change) => [change.target, change.result]), [['claude', 'created'], ['git', 'created'], ['git', 'created']]);
   assert.ok(JSON.parse(await readFile(join(withHooks, '.claude', 'settings.json'), 'utf8')).hooks.SessionStart);
 
   const text = await runCli(['scaffold', 'adopt-existing', '--import', 'none', '--root', withHooks]);
@@ -1295,7 +1300,10 @@ test('hooks and helpers honor MNEMA_CLI_NAME across session-start, prompts, guar
     const sFull = await runHookDirect('session-start', JSON.stringify({ session_id: 'cli-name-full', source: 'startup', cwd: root }), { root });
     const sFullText = additionalContext(sFull.stdout, 'SessionStart');
     assert.match(sFullText, /Hooks: the aw-memory guard/);
-    assert.match(sFullText, /`aw-memory freshness recheck` rechecks them/);
+    const sFullPrompt = additionalContext((await runHookDirect('user-prompt-submit', JSON.stringify({ session_id: 'cli-name-full', prompt: 'continue', cwd: root }), { root })).stdout, 'UserPromptSubmit');
+    // The stale count moved from SessionStart to the first prompt (turn 0).
+    assert.match(sFullPrompt, /possibly stale \(`aw-memory freshness recheck`\)/);
+    assert.doesNotMatch(sFullText, /possibly stale/);
     assert.match(staleNote(2), /`aw-memory freshness recheck`/);
 
     // >3 guard findings, evaluateGuard notes, writeStageOrHandoff, compact search footer, and isBenignRun

@@ -1035,7 +1035,14 @@ test('session-start starts a background catch-up run only when upkeep is overdue
 test('session-start boot adds the review note when the last upkeep left escalations', async () => {
   const root = await fixture({ policy: { ...POLICY, upkeep: { catch_up_hours: 0 } } });
   const env = cleanEnv();
-  const context = async () => JSON.parse((await runHook('session-start', '{}', { root, env })).stdout).hookSpecificOutput.additionalContext;
+  // The note is volatile: it rides the first prompt of a session, never the cached SessionStart card.
+  let n = 0;
+  const context = async () => {
+    const start = JSON.parse((await runHook('session-start', '{}', { root, env })).stdout).hookSpecificOutput.additionalContext;
+    assert.doesNotMatch(start, /need you/, 'SessionStart carries no review note');
+    const prompt = await runHook('user-prompt-submit', JSON.stringify({ session_id: `upkeep-review-${n++}`, prompt: 'go' }), { root, env });
+    return prompt.stdout ? JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext : '';
+  };
 
   assert.doesNotMatch(await context(), /need you/);
   await writeRunRecord(root, { finishedAt: '2026-09-10T00:00:00Z', needsReview: 2 });

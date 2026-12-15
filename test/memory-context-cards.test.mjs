@@ -132,14 +132,14 @@ test('a handoff older than the stage is marked stale; a newer one is not', () =>
   assert.doesNotMatch(fresh, /older than stage/);
 });
 
-test('card dates use the local day, not the UTC slice', () => {
+test('card dates use the UTC day', () => {
   const script = "import { localDay } from '../lib/memory/boot-card.mjs'; console.log(localDay('2026-12-03T20:00:00Z'));";
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
     cwd: new URL('.', import.meta.url).pathname, env: { ...process.env, TZ: 'Asia/Kolkata' }, encoding: 'utf8',
   });
-  assert.equal(out.trim(), '2026-12-04');
+  assert.equal(out.trim(), '2026-12-03', 'the UTC day, whatever the timezone');
   assert.equal(localDay('not a date'), '');
-  assert.match(localDay('2026-12-03T12:00:00Z'), /^2026-12-0[234]$/);
+  assert.equal(localDay('2026-12-03T12:00:00Z'), '2026-12-03');
 });
 
 test('the boot card carries one short line with the write syntax', () => {

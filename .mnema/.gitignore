@@ -9,3 +9,4 @@ upkeep-last.json
 upkeep-attempt.json
 retention-last.json
 .DS_Store
+freshness.jsonl

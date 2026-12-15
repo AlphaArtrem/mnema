@@ -9,6 +9,7 @@ import { fromRepoRoot } from './helpers/paths.mjs';
 import { withAiOff } from './helpers/policy.mjs';
 import { applyCursorExtras, applyHooks, applyUserHooks, CURSOR_HOOKS_PATH, CURSOR_MCP_PATH, cursorProjectCommand, renderHookChanges } from '../lib/memory/hook-install.mjs';
 import { runHook, SESSION_START_DELTA_LINE } from '../lib/memory/hooks.mjs';
+import { recordMemoryCandidate } from '../lib/memory/operations.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { MEMORY_DATA_NOTICE } from '../lib/memory/projections.mjs';
 import { writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
@@ -122,6 +123,9 @@ test('Cursor runtime formats sessionStart, beforeSubmitPrompt, preToolUse, preCo
     upkeep: { catch_up_hours: 0 },
   })), 'utf8');
 
+  // One pending candidate gives the volatile status line something to say.
+  const queued = await recordMemoryCandidate(root, { type: 'trap', subject: 'cursor pending trap', statement: 'A queued candidate for the status line.', evidence: [{ kind: 'command', ref: 'npm test' }] }, { createdBy: 'agent', candidate: true });
+  assert.ok(queued.ok, JSON.stringify(queued.diagnostics));
   const start = await runHook('session-start', JSON.stringify({
     hook_event_name: 'sessionStart',
     conversation_id: 'cursor-conv-1',
@@ -131,6 +135,9 @@ test('Cursor runtime formats sessionStart, beforeSubmitPrompt, preToolUse, preCo
   const startOut = JSON.parse(start.stdout);
   assertValidCursorSchema('sessionStart', startOut);
   assert.match(startOut.additional_context, /cursor stage active/);
+  // Cursor's prompt hook cannot add context: the first-prompt status line
+  // rides sessionStart instead.
+  assert.match(startOut.additional_context, /^Memory: /m);
 
   const prompt = await runHook('user-prompt-submit', JSON.stringify({
     hook_event_name: 'beforeSubmitPrompt',

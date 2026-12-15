@@ -135,6 +135,7 @@ test('Codex hooks fail open and use only the hook input checkout', async (t) => 
   assert.match(context, /Project memory/i);
   assert.ok(context.includes(cli));
   assert.ok(!context.includes(shim), 'use the installer-owned CLI, not the project shim');
+  // User-level hooks start no background work: policy can name commands.
   assert.equal(spawned.length, 0);
   const subagent = await runHook('subagent-start', JSON.stringify({ ...actual, hook_event_name: 'SubagentStart' }), options);
   const subagentContext = hookContext(subagent, 'SubagentStart');
@@ -313,7 +314,7 @@ test('Codex user hooks cap heavy ledger at 4000 chars (including MEMORY_DATA_NOT
     source: 'startup',
     session_id: 'codex-heavy',
     cwd: root,
-  }), { codexUser: true, env: cleanEnv() });
+  }), { codexUser: true, env: cleanEnv(), spawnImpl: () => ({}) });
   const heavyContext = hookContext(heavyStart, 'SessionStart');
   assert.ok(heavyContext.startsWith(MEMORY_DATA_NOTICE));
   assert.ok(heavyContext.length <= 4000, `heavy codex context ${heavyContext.length}`);
@@ -327,7 +328,7 @@ test('Codex user hooks cap heavy ledger at 4000 chars (including MEMORY_DATA_NOT
       source: 'startup',
       session_id: 'codex-locked',
       cwd: root,
-    }), { codexUser: true, env: cleanEnv() });
+    }), { codexUser: true, env: cleanEnv(), spawnImpl: () => ({}) });
     assert.ok(hookContext(lockedStart, 'SessionStart').includes('heavy codex stage'));
 
     const lockedTool = await runHook('pre-tool-use', JSON.stringify({
@@ -336,7 +337,7 @@ test('Codex user hooks cap heavy ledger at 4000 chars (including MEMORY_DATA_NOT
       cwd: root,
       tool_name: 'Bash',
       tool_input: { command: 'rm -rf build' },
-    }), { codexUser: true, env: cleanEnv() });
+    }), { codexUser: true, env: cleanEnv(), spawnImpl: () => ({}) });
     assert.match(hookContext(lockedTool, 'PreToolUse'), /rm -rf \*/);
   } finally {
     release();
@@ -357,13 +358,18 @@ test('Codex user boot skips project-configured document coverage scans', async (
   await writeFile(join(external, 'guide.md'), 'external guide');
   await symlink(external, join(root, 'linked'), 'junction');
   const policy = join(root, '.mnema', 'policy.yaml');
-  const start = (event, codexUser) => runHook(event === 'SessionStart' ? 'session-start' : 'subagent-start', JSON.stringify({ hook_event_name: event, cwd: root }), { codexUser, env: cleanEnv(), spawnImpl: noopSpawn });
+  const start = (event, codexUser, session_id) => runHook(event === 'SessionStart' ? 'session-start' : 'subagent-start', JSON.stringify({ hook_event_name: event, cwd: root, session_id }), { codexUser, env: cleanEnv(), spawnImpl: noopSpawn });
+  const firstPrompt = (codexUser, session_id) => runHook('user-prompt-submit', JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: root, session_id, prompt: 'continue' }), { codexUser, env: cleanEnv(), spawnImpl: noopSpawn });
   for (const boot of ['lite', 'full']) {
     await writeFile(policy, JSON.stringify({ ...defaultPolicy(), context: { boot, human_docs: ['linked/guide.md'] }, doc_import: { upkeep: true }, upkeep: { catch_up_hours: 0 } }));
-    const trusted = hookContext(await start('SessionStart', false), 'SessionStart');
-    assert.match(trusted, boot === 'lite' ? /0\/1 docs current/ : /not imported: `linked\/guide\.md`/);
-    const user = hookContext(await start('SessionStart', true), 'SessionStart');
+    const trusted = hookContext(await start('SessionStart', false, `trusted-${boot}`), 'SessionStart');
+    // Lite coverage is a volatile status note: it moved to the first prompt (turn 0).
+    if (boot === 'lite') assert.match(hookContext(await firstPrompt(false, `trusted-${boot}`), 'UserPromptSubmit'), /0\/1 docs current/);
+    else assert.match(trusted, /not imported: `linked\/guide\.md`/);
+    const user = hookContext(await start('SessionStart', true, `user-${boot}`), 'SessionStart');
     assert.match(user, /fixture stage text/);
+    const userPrompt = (await firstPrompt(true, `user-${boot}`)).stdout;
+    assert.doesNotMatch(userPrompt, /docs current|Memory coverage:|linked\/guide\.md/);
     assert.doesNotMatch(user, /docs current|Memory coverage:|linked\/guide\.md/);
   }
 
@@ -401,13 +407,15 @@ test('Codex user Stop captures once alongside a legacy Stop and keeps the projec
   const opts = { cwd: root, env: cleanEnv(), spawnImpl: (...args) => { spawned.push(args); return {}; } };
   const first = await runHook('stop', JSON.stringify(input), { ...opts, codexUser: true });
   assert.deepEqual(first, { exitCode: 0, stdout: '', stderr: '' });
-  assert.equal(spawned.length, 0);
+  // Scoped trust: the verified user-level Stop may start the policy's local
+  // background review (the policy triggers on session-end, so none starts here).
+  const spawnedAfterFirst = spawned.length;
   const inbox = join(root, '.mnema', 'inbox.jsonl');
   const captured = await readFile(inbox, 'utf8');
   assert.match(captured, /bin\/release\.sh/);
   const configured = await triggerAutoReview(root, 'stop', { env: opts.env, spawnImpl: opts.spawnImpl });
   assert.equal(configured.triggered, true, configured.reason);
-  assert.equal(spawned.length, 1, 'the policy would start background review outside the user hook');
+  assert.equal(spawned.length, spawnedAfterFirst + 1, 'the policy starts background review');
   const legacy = await runHook('stop', JSON.stringify(input), opts);
   assert.equal(legacy.exitCode, 0);
   assert.equal(await readFile(inbox, 'utf8'), captured);
@@ -457,7 +465,9 @@ for (const trigger of ['manual', 'auto']) {
 
     const start = { ...stop, hook_event_name: 'SessionStart', source: 'compact' };
     const replay = hookContext(await runHook('session-start', JSON.stringify(start), options), 'SessionStart');
-    assert.match(replay, /re-injected after context compaction/);
+    assert.doesNotMatch(replay, /re-injected after/);
+    // The compaction reminder rides the compact SessionStart as a suffix.
+    assert.match(replay, /"Not yet in memory" section/);
     assert.match(replay, /compaction fixture stage/);
     assert.match(replay, /Measure hook replay/);
     assert.match(replay, /3 of 3 samples/);

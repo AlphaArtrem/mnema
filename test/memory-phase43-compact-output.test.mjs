@@ -47,7 +47,9 @@ Measured on 2025-12-14. With four workers the queue reached 395 jobs per second,
 async function project() {
   const root = await mkdtemp(join(tmpdir(), 'mnema-p43-compact-'));
   await initMemoryProject(root, { now: NOW });
-  const policy = { ...defaultPolicy(), doc_import: { upkeep: true, classes: { archive: ['docs/reports/**'], transient: ['**/handoff*.md'] } } };
+  const policy = { ...defaultPolicy(), doc_import: { upkeep: true, classes: { archive: ['docs/reports/**'], transient: ['**/handoff*.md'] } },
+    // The hook runs below must not start background upkeep: it races the status line.
+    upkeep: { catch_up_hours: 0 } };
   await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(policy, null, 2)}\n`, 'utf8');
   await markSsotCompactDone(root, { now: NOW });
   const files = { 'docs/guide.md': '# Guide\n\nRun the build first.\n', 'docs/handoff-next.md': '# Handoff\n\nTransient notes.\n' };
@@ -100,8 +102,14 @@ test('the session card is compact: one shim mention, 3 steps, one status line, n
   assert.match(card, /full: `mnema handoff`/);
   assert.doesNotMatch(card, /handoff-next|docs\/reports|not imported: /);
   // Archive and transient docs leave the denominator: only guide.md is importable.
-  const status = card.split('\n').filter((line) => line.startsWith('Memory: '));
-  assert.equal(status.length, 1, card);
+  // The status line is volatile: it rides the first user prompt, not the card.
+  assert.doesNotMatch(card, /^Memory: /m);
+  // Session start hands the first prompt its trust level (coverage included).
+  spawnSync(process.execPath, [cliPath, 'hook', 'session-start', '--root', root], { input: JSON.stringify({ session_id: 'phase43' }), encoding: 'utf8', env: cleanEnv() });
+  const prompt = spawnSync(process.execPath, [cliPath, 'hook', 'user-prompt-submit', '--root', root], { input: JSON.stringify({ session_id: 'phase43', prompt: 'go' }), encoding: 'utf8', env: cleanEnv() });
+  assert.equal(prompt.status, 0, prompt.stderr);
+  const status = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext.split('\n').filter((line) => line.startsWith('Memory: '));
+  assert.equal(status.length, 1, prompt.stdout);
   assert.match(status[0], /^Memory: 0\/1 docs current \(4 archive, searchable as dated chunks\), 1 not imported; 3 candidates\./);
   assert.match(status[0], /Memory may be incomplete: say so, do not guess\./);
   assert.match(card, /internal docs are for humans: read or write them only when the user asks/);
