@@ -107,6 +107,34 @@ test('a denied guarded edit stays denied with no rules text', async (t) => {
   assert.ok(!denied.stderr.includes(FRONTEND_TEXT));
 });
 
+test('a guard-blocked call does not use up the domain, and many matched domains are never cut', async (t) => {
+  const root = await project(t, { policy: { mode: 'block-capable', blocked_commands: ['sed -i*'] } });
+  const big = (name) => ({ title: name, globs: [`${name}/**`], text: `${name}:${'r'.repeat(990)}` });
+  const rules = await rulesFile(root, { ...FRONTEND, ...Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((name) => [name, big(name)])) });
+  t.after(() => rm(rules, { force: true }));
+  const options = { env: env(rules), cwd: root, spawnImpl: noopSpawn };
+  const bash = (command) => JSON.stringify({ session_id: 'g1', cwd: root, tool_name: 'Bash', tool_input: { command } });
+
+  const blocked = await runHook('pre-tool-use', bash('sed -i s/a/b/ src/App.tsx'), options);
+  assert.equal(blocked.exitCode, 2);
+  assert.ok(!blocked.stderr.includes(FRONTEND_TEXT));
+  assert.ok(context(await runHook('pre-tool-use', claude(root, 'g1', 'Read', join(root, 'src', 'App.tsx')), options)).includes(FRONTEND_TEXT));
+
+  // Five ~1,000-character domains exceed one hook's 4,000-character note: the
+  // ones that fit come now, whole, and the rest on the next matching call.
+  const patch = ['*** Begin Patch', ...['a', 'b', 'c', 'd', 'e'].map((name) => `*** Add File: ${name}/x.ts\n+x`), '*** End Patch'].join('\n');
+  const multi = (session) => JSON.stringify({ session_id: session, cwd: root, tool_name: 'apply_patch', tool_input: { command: patch } });
+  const seen = [];
+  for (let round = 0; round < 3; round += 1) {
+    const text = context(await runHook('pre-tool-use', multi('g2'), options));
+    for (const name of ['a', 'b', 'c', 'd', 'e']) {
+      if (text.includes(`${name}:${'r'.repeat(990)}`)) seen.push(name);
+      else assert.ok(!text.includes(`${name}:`), `${name} cut`);
+    }
+  }
+  assert.deepEqual([...seen].sort(), ['a', 'b', 'c', 'd', 'e']);
+});
+
 test('user-hook output shapes carry the rules text', async (t) => {
   const root = await project(t);
   const rules = await rulesFile(root, FRONTEND);
