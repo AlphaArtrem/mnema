@@ -1,5 +1,5 @@
 import { execFile as execFileCallback, spawn } from 'node:child_process';
-import { mkdtemp, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -28,8 +28,13 @@ await startMcpServer({ overlay: { tools: [tool] } });
 `;
 }
 
+const tempDirs = [];
+test.after(() => Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+
 async function tempDir() {
-  return mkdtemp(join(tmpdir(), 'mnema-overlay-'));
+  const dir = await mkdtemp(join(tmpdir(), 'mnema-overlay-'));
+  tempDirs.push(dir);
+  return dir;
 }
 
 async function writeHost(toolName) {
@@ -98,4 +103,17 @@ test('root origin still flows through the overlay server: --root self-heals', as
   const booted = (await host.request('tools/call', { name: 'mnema_boot', arguments: {} })).result;
   assert.equal(booted.isError, undefined, JSON.stringify(booted).slice(0, 1500));
   await stat(join(root, '.mnema', 'cache', 'ssot-migration.json'));
+});
+
+test('the plain bin keeps its help and argument-error exit codes', async () => {
+  const bin = fromRepoRoot('bin', 'mnema-mcp.mjs');
+  const help = await execFile(process.execPath, [bin, '--help']);
+  assert.match(help.stdout, /--root/);
+  for (const args of [['--bogus'], ['--root']]) {
+    await assert.rejects(execFile(process.execPath, [bin, ...args]), (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /--root/);
+      return true;
+    });
+  }
 });
