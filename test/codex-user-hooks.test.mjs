@@ -135,19 +135,16 @@ test('Codex hooks fail open and use only the hook input checkout', async (t) => 
   assert.match(context, /Project memory/i);
   assert.ok(context.includes(cli));
   assert.ok(!context.includes(shim), 'use the installer-owned CLI, not the project shim');
-  // Scoped trust: a verified user-level start may run local background upkeep
-  // catch-up, but never the project shim.
-  assert.ok(spawned.every((args) => !JSON.stringify(args).includes(shim)), 'background work never runs the project shim');
+  // User-level hooks start no background work: policy can name commands.
+  assert.equal(spawned.length, 0);
   const subagent = await runHook('subagent-start', JSON.stringify({ ...actual, hook_event_name: 'SubagentStart' }), options);
   const subagentContext = hookContext(subagent, 'SubagentStart');
   assert.ok(subagentContext.startsWith(MEMORY_DATA_NOTICE));
   assert.match(subagentContext, /fixture stage text/);
   const legacy = await runHook('session-start', JSON.stringify(actual), { env, cwd: memoryProject, spawnImpl });
   assert.deepEqual(legacy, { exitCode: 0, stdout: '', stderr: '' });
-  // Scoped trust: the verified user-level start above already ran upkeep
-  // catch-up once; the legacy hook starts it again with its card suppressed.
-  assert.equal(spawned.length, 2, 'the legacy hook still starts configured upkeep when its card is suppressed');
-  assert.ok(spawned.every((args) => args[1].includes('upkeep')));
+  assert.equal(spawned.length, 1, 'the legacy hook still starts configured upkeep when its card is suppressed');
+  assert.ok(spawned[0][1].includes('upkeep'));
   const unpaired = await runHook('session-start', JSON.stringify({ ...actual, session_id: 'legacy-session' }), { env, cwd: memoryProject, spawnImpl });
   assert.ok(!hookContext(unpaired, 'SessionStart').includes(MEMORY_DATA_NOTICE));
 

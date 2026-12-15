@@ -47,7 +47,9 @@ Measured on 2025-12-14. With four workers the queue reached 395 jobs per second,
 async function project() {
   const root = await mkdtemp(join(tmpdir(), 'mnema-p43-compact-'));
   await initMemoryProject(root, { now: NOW });
-  const policy = { ...defaultPolicy(), doc_import: { upkeep: true, classes: { archive: ['docs/reports/**'], transient: ['**/handoff*.md'] } } };
+  const policy = { ...defaultPolicy(), doc_import: { upkeep: true, classes: { archive: ['docs/reports/**'], transient: ['**/handoff*.md'] } },
+    // The hook runs below must not start background upkeep: it races the status line.
+    upkeep: { catch_up_hours: 0 } };
   await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(policy, null, 2)}\n`, 'utf8');
   await markSsotCompactDone(root, { now: NOW });
   const files = { 'docs/guide.md': '# Guide\n\nRun the build first.\n', 'docs/handoff-next.md': '# Handoff\n\nTransient notes.\n' };

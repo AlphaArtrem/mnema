@@ -55,7 +55,7 @@ function tool(session, toolName, toolInput, extra = {}) {
 }
 
 async function stop(root, session, path, options = {}) {
-  return sessionCaptureHook(root, { session_id: session, transcript_path: path, cwd: root }, 'stop', { now, collectGitState: false, recover: false, evidenceDir: root, ...options });
+  return sessionCaptureHook(root, { session_id: session, transcript_path: path, cwd: root }, 'stop', { now, collectGitState: true, recover: false, evidenceDir: root, ...options });
 }
 
 async function failFixTranscript(root, session) {
@@ -115,6 +115,18 @@ test('a failure that passes after edits is accepted directly with file evidence'
   assert.match(accepted[0].subject, /^fix: node check\.mjs/);
   assert.ok(accepted[0].evidence.some((entry) => entry.kind === 'file' && entry.ref === 'app.js'));
   assert.equal((await sessionState(root, 'ff')).material_work_unrecorded, false);
+});
+
+test('without git state (untrusted user-level hooks) nothing is accepted directly: captures are queued', async () => {
+  const root = await repo();
+  const path = await failFixTranscript(root, 'ug');
+  await postToolUseHook(root, tool('ug', 'Edit', { file_path: join(root, 'app.js') }), { now, gitState: false });
+  await postToolUseHook(root, tool('ug', 'Bash', { command: 'git commit -m x' }), { now, gitState: false });
+  assert.equal((await sessionState(root, 'ug')).session_base_head, undefined, 'no git runs for an untrusted caller');
+  await stop(root, 'ug', path, { requestFollowUp: false, collectGitState: false });
+  const accepted = (await records(root, 'events.jsonl')).filter((record) => record.tags?.includes('session-verified'));
+  assert.equal(accepted.length, 0);
+  assert.match(await read(root, 'inbox.jsonl'), /fix: node check\.mjs/);
 });
 
 test('commits made after the base head become one accepted result citing the commit', async () => {
@@ -195,7 +207,7 @@ test('pre-compact with material work captures, exits 0, and never nudges', async
   const root = await repo();
   const path = await failFixTranscript(root, 'pc');
   await postToolUseHook(root, tool('pc', 'Edit', { file_path: join(root, 'app.js') }), { now });
-  const response = await preCompactHook(root, { session_id: 'pc', transcript_path: path, cwd: root }, { now, evidenceDir: root, instructions: false, backgroundLocal: false, recover: false });
+  const response = await preCompactHook(root, { session_id: 'pc', transcript_path: path, cwd: root }, { now, evidenceDir: root, instructions: false, backgroundLocal: true, recover: false });
   assert.equal(response.exitCode, 0);
   assert.equal(response.stdout, '');
   assert.equal((await records(root, 'events.jsonl')).filter((record) => record.tags?.includes('session-verified')).length, 1);

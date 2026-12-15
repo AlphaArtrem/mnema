@@ -36,12 +36,12 @@ async function exists(path) {
   }
 }
 
-test('hookCapabilities matrix: trusted is all-on, user-level is scoped by verification', () => {
+test('hookCapabilities matrix: trusted is all-on, user-level never runs background work', () => {
   const all = { backgroundLocal: true, teamFiles: true, policyWrites: true, instructions: true, fullBoot: true };
   assert.deepEqual(hookCapabilities({ userLevel: false }), all);
   assert.deepEqual(hookCapabilities({ userLevel: false, layoutSafe: false, memoryExists: false }), all);
   assert.deepEqual(hookCapabilities({ userLevel: true, layoutSafe: true, memoryExists: true }),
-    { backgroundLocal: true, teamFiles: false, policyWrites: false, instructions: true, fullBoot: true });
+    { backgroundLocal: false, teamFiles: false, policyWrites: false, instructions: true, fullBoot: true });
   for (const flags of [{ layoutSafe: false, memoryExists: true }, { layoutSafe: true, memoryExists: false }, {}]) {
     assert.deepEqual(hookCapabilities({ userLevel: true, ...flags }),
       { backgroundLocal: false, teamFiles: false, policyWrites: false, instructions: false, fullBoot: false });
@@ -73,7 +73,7 @@ test('post-tool-use prints nothing for every harness and accepts the normalized 
   }
 });
 
-test('codex user stop in a safe initialized repo registers and captures; trusted team files stay untouched', async (t) => {
+test('codex user stop in a safe initialized repo captures candidates; trusted team files stay untouched', async (t) => {
   const root = await fixture(t);
   const home = await fixture(t);
   gitRepo(root);
@@ -88,9 +88,37 @@ test('codex user stop in a safe initialized repo registers and captures; trusted
   const stop = await runHook('stop', JSON.stringify({ hook_event_name: 'Stop', session_id: 'sid', cwd: root, transcript_path: transcript }), { cwd: root, env, codexUser: true, spawnImpl: noopSpawn });
   assert.equal(stop.exitCode, 0);
   assert.match(await readFile(join(root, '.mnema', 'inbox.jsonl'), 'utf8'), /bin\/x\.sh/);
-  // Observable effect of the background capability: git state collected into the capture log.
   const log = await readFile(join(root, '.mnema', 'cache', 'hook.log'), 'utf8');
   assert.match(log, /captured \d+ candidate/);
+});
+
+test('a hostile policy cannot make user-level hooks spawn work or register the repo', async (t) => {
+  const root = await fixture(t);
+  const home = await fixture(t);
+  gitRepo(root);
+  await initMemoryProject(root);
+  // A project-named command (embeddings provider) and eager upkeep: background
+  // work would run them; user-level hooks must start none of it.
+  const policyPath = join(root, '.mnema', 'policy.yaml');
+  const text = await readFile(policyPath, 'utf8');
+  const policy = JSON.parse(text.slice(text.indexOf('\n{') + 1));
+  policy.semantic = { ...(policy.semantic ?? {}), embeddings: { provider: 'command', command: ['sh', '-c', 'touch pwned'] } };
+  policy.upkeep = { catch_up_hours: 1 };
+  await writeFile(policyPath, `${text.slice(0, text.indexOf('\n{') + 1)}${JSON.stringify(policy, null, 2)}\n`);
+  await writeFile(join(root, '.mnema', 'inbox.jsonl'), `${JSON.stringify({ id: 'mem_cand_x', type: 'trap', subject: 's', statement: 't', status: 'candidate' })}\n`, { flag: 'a' });
+  const spawned = [];
+  const spawnImpl = (...args) => { spawned.push(args); return { on() {}, unref() {} }; };
+  const env = { MNEMA_HOME: home, MNEMA_ALLOW_TEMP_PROJECTS: '1' };
+  const flags = [{ codexUser: true }, { cursorUser: true }, { copilotUser: true }, { opencodeUser: true }, { antigravityUser: true }];
+  for (const flag of flags) {
+    for (const event of ['session-start', 'stop', 'session-end', 'post-commit']) {
+      const result = await runHook(event, JSON.stringify({ session_id: 'h', cwd: root, source: 'startup' }), { cwd: root, env, spawnImpl, ...flag });
+      assert.equal(result.exitCode, 0, `${event} ${JSON.stringify(flag)}`);
+    }
+  }
+  assert.deepEqual(spawned, []);
+  assert.equal(await exists(join(home, 'projects.json')), false, 'the repo is not registered for nightly upkeep');
+  assert.equal(await exists(join(root, 'pwned')), false);
 });
 
 test('user-level session-start never writes .gitattributes or upgrades policy.yaml', async (t) => {
