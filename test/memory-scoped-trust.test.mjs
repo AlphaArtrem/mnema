@@ -50,7 +50,7 @@ test('hookCapabilities matrix: trusted is all-on, user-level never runs backgrou
 
 test('normalizeToolEvent gives one shape for every harness', () => {
   const event = normalizeToolEvent({ session_id: 's1', tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: { exit_code: 2 } }, 'cursor');
-  assert.deepEqual(event, { harness: 'cursor', sessionKey: 's1', toolName: 'Bash', toolInput: { command: 'ls' }, toolResponse: { exit_code: 2 }, exitCode: 2 });
+  assert.deepEqual(event, { harness: 'cursor', sessionKey: 's1', agentId: null, toolName: 'Bash', toolInput: { command: 'ls' }, toolResponse: { exit_code: 2 }, exitCode: 2 });
   const bare = normalizeToolEvent({}, 'codex');
   assert.equal(bare.sessionKey, null);
   assert.equal(bare.toolName, null);

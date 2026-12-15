@@ -33,6 +33,7 @@ const CLAUDE_HOOK_EVENTS = [
   'SessionEnd',
   'PreCompact',
   'SubagentStart',
+  'SubagentStop',
 ];
 
 async function tempDir(prefix = 'mnema-harness-doctor-') {
@@ -111,6 +112,7 @@ async function createHealthyFixture(base, { now = new Date('2026-12-13T12:00:00Z
     ['SessionEnd', 'session-end'],
     ['PreCompact', 'pre-compact'],
     ['SubagentStart', 'subagent-start'],
+    ['SubagentStop', 'subagent-stop'],
   ];
   for (const [eventName, hookEvent] of eventMap) {
     hooks[eventName] = [{ hooks: [{ type: 'command', command: hookCommand(hookEvent, binScript, { gate: true }) }] }];
@@ -1976,6 +1978,7 @@ async function createAllHarnessesFixture(base, {
     ['SessionEnd', 'session-end'],
     ['PreCompact', 'pre-compact'],
     ['SubagentStart', 'subagent-start'],
+    ['SubagentStop', 'subagent-stop'],
   ]) {
     claudeHooks[eventName] = [{ hooks: [{ type: 'command', command: hookCommand(hookEvent, binScript, { gate: true }) }] }];
   }

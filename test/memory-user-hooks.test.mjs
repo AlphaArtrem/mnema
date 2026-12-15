@@ -37,7 +37,7 @@ test('user install creates the file with gated commands and is idempotent', asyn
   const first = await applyUserHooks({ settingsPath: settings });
   assert.equal(first.changes[0].result, 'created');
   const json = await readJson(settings);
-  assert.deepEqual(Object.keys(json.hooks).sort(), ['PreCompact', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'UserPromptSubmit', 'PreToolUse'].sort());
+  assert.deepEqual(Object.keys(json.hooks).sort(), ['PreCompact', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit', 'PreToolUse'].sort());
   assert.equal('matcher' in json.hooks.SessionStart[0], false, 'SessionStart omits matcher');
   for (const [eventName, groups] of Object.entries(json.hooks)) {
     for (const hook of groups.flatMap((group) => group.hooks)) {

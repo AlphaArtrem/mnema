@@ -79,7 +79,7 @@ test('Copilot project hooks install/uninstall in .github/hooks/aw-hooks.json is 
   const installedBytes = await readFile(hooksFile, 'utf8');
   const parsed = JSON.parse(installedBytes);
   assert.equal(parsed.version, 1);
-  assert.deepEqual(Object.keys(parsed.hooks), ['preToolUse', 'sessionStart', 'userPromptSubmitted', 'postToolUse', 'agentStop', 'sessionEnd']);
+  assert.deepEqual(Object.keys(parsed.hooks), ['preToolUse', 'sessionStart', 'userPromptSubmitted', 'postToolUse', 'agentStop', 'sessionEnd', 'SubagentStart', 'SubagentStop', 'PreCompact']);
   assert.equal(parsed.hooks.preToolUse.length, 2);
   assert.equal(parsed.hooks.preToolUse[0].bash, './scripts/other-guard.sh');
 
@@ -90,6 +90,9 @@ test('Copilot project hooks install/uninstall in .github/hooks/aw-hooks.json is 
     ['postToolUse', 'post-tool-use', 10],
     ['agentStop', 'stop', 30],
     ['sessionEnd', 'session-end', 30],
+    ['SubagentStart', 'subagent-start', 10],
+    ['SubagentStop', 'subagent-stop', 10],
+    ['PreCompact', 'pre-compact', 30],
   ]) {
     const entry = parsed.hooks[eventName].at(-1);
     assert.equal(entry.type, 'command');

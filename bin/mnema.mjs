@@ -322,7 +322,7 @@ function usageBody() {
     '  mnema hooks status [--root <dir>] [--json]',
     '                 merges hooks into .claude/settings.json, .codex/hooks.json, .cursor/hooks.json, .github/hooks/aw-hooks.json, .agents/hooks.json, or .opencode/plugins/mnema/, keeping user hooks;',
     '                 git hooks honour core.hooksPath and chain an existing hook',
-    '  mnema hook session-start|user-prompt-submit|pre-tool-use|post-tool-use|post-invocation|stop|session-end|pre-compact|subagent-start|pre-commit|post-commit [--root <dir>]',
+    '  mnema hook session-start|user-prompt-submit|pre-tool-use|post-tool-use|post-invocation|stop|session-end|pre-compact|subagent-start|subagent-stop|pre-commit|post-commit [--root <dir>]',
     '                 harness hook entrypoint: reads hook JSON on stdin; fails open (exit 0) on errors;',
     '                 exit 2 only when the guard blocks',
     '  mnema merge-driver <base> <ours> <theirs> [<pathname>]',
