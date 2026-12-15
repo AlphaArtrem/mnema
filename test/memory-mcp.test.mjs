@@ -641,6 +641,8 @@ test('MCP thread tools refuse bad ids, unknown threads and a thread store with a
     const unknown = await client.call('mnema_thread_note', { id: 'thr_000000000000000000', text: 'x' });
     assert.equal(unknown.isError, true);
     assert.equal(unknown.structuredContent.diagnostics[0].code, 'thread.invalid');
+    assert.equal(unknown.structuredContent.diagnostics[0].message, 'thread not found: thr_000000000000000000');
+    assert.doesNotMatch(JSON.stringify(unknown), new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'no absolute path reaches the client');
 
     const elsewhere = await mkdtemp(join(tmpdir(), 'mnema-mcp-elsewhere-'));
     await symlink(elsewhere, join(root, '.mnema', 'cache', 'threads'));
