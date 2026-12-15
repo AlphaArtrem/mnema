@@ -672,3 +672,27 @@ test('user-level hooks report connected (user-level) in status and askApps witho
   assert.equal(current.hooks.claude, false);
   assert.equal(current.userHooks.claude, true);
 });
+
+test('a Cursor MCP entry set up by the wizard is recorded, so doctor does not call it unmanaged', async (t) => {
+  const { readMcpClientsRecord, isRecordedMcpFile } = await import('../lib/memory/mcp-install.mjs');
+  const base = await mkdtemp(join(tmpdir(), 'mnema-wizard-cursor-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const root = join(base, 'repo');
+  await mkdir(home, { recursive: true });
+  await mkdir(root, { recursive: true });
+  const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH };
+  const ctx = { env, home, platform: process.platform, dryRun: false };
+  const action = { kind: 'mcp', op: 'install', client: 'cursor', scope: 'user', app: 'cursor', label: 'Cursor: MCP server' };
+
+  await applyActions(root, [{ ...action }], { ...ctx, dryRun: true });
+  assert.deepEqual((await readMcpClientsRecord({ env, home })).clients, {}, 'a dry run records nothing');
+
+  const rows = await applyActions(root, [{ ...action }], ctx);
+  assert.ok(!rows.some((row) => row.problem), JSON.stringify(rows));
+  const cursorFile = join(home, '.cursor', 'mcp.json');
+  assert.ok(isRecordedMcpFile(await readMcpClientsRecord({ env, home }), 'cursor', cursorFile));
+
+  await applyActions(root, [{ ...action, op: 'remove' }], ctx);
+  assert.equal(isRecordedMcpFile(await readMcpClientsRecord({ env, home }), 'cursor', cursorFile), false, 'removal drops the record');
+});

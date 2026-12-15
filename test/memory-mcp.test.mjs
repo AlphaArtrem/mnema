@@ -401,7 +401,10 @@ test('MCP validates tool input at the boundary and reports protocol errors', asy
     assert.equal((await client.request('tools/call', { name: 'mnema_guard_pre_action', arguments: {} })).error.code, -32602);
 
     assert.equal((await client.request('tools/call', { name: 'mnema_nope', arguments: {} })).error.code, -32602);
-    assert.equal((await client.request('resources/list')).error.code, -32601);
+    // resources/* is served (empty without overlays); other unknown methods stay -32601.
+    assert.deepEqual((await client.request('resources/list')).result, { resources: [] });
+    assert.equal((await client.request('resources/read', { uri: 'ui://none' })).error.code, -32002);
+    assert.equal((await client.request('prompts/list')).error.code, -32601);
 
     const parseError = new Promise((resolveMessage) => {
       const timer = setInterval(() => {
@@ -558,4 +561,43 @@ test('MCP mnema_boot auto-initializes git repo when allowed and mnema_bootstrap_
   } finally {
     await bsClient.close();
   }
+});
+
+test('MCP self-heal follows the root origin: client roots/list is untrusted, --root is operator-chosen', async (t) => {
+  const fakeHome = await tempProject();
+  const env = { ...process.env, HOME: fakeHome, MNEMA_HOME: fakeHome, MNEMA_DISCOVERY: 'off', MNEMA_AUTO_INIT_ALLOW_TMP: '1' };
+  delete env.MNEMA_ROOT;
+  const clients = [];
+  t.after(() => { for (const client of clients) client.child.kill('SIGKILL'); });
+  const stampPath = (root) => join(root, '.mnema', 'cache', 'ssot-migration.json');
+  const exists = (path) => stat(path).then(() => true, () => false);
+
+  const freshRepo = async () => {
+    const root = await tempProject();
+    await execFile('git', ['init', '-q'], { cwd: root });
+    await runCli(['init', '--root', root]);
+    return root;
+  };
+
+  // No --root, no MNEMA_ROOT: the root comes from the client, so no self-heal.
+  const clientRoot = await freshRepo();
+  const policyBefore = await readFile(join(clientRoot, '.mnema', 'policy.yaml'), 'utf8');
+  const cwd = await tempProject();
+  const viaClient = new McpClient([], { env, cwd, roots: [pathToFileURL(clientRoot).href] });
+  clients.push(viaClient);
+  await viaClient.initialize({ roots: {} });
+  const booted = await viaClient.call('mnema_boot', {});
+  assert.equal(booted.isError, undefined, JSON.stringify(booted).slice(0, 1500));
+  assert.equal(await readFile(join(clientRoot, '.mnema', 'policy.yaml'), 'utf8'), policyBefore);
+  assert.equal(await exists(stampPath(clientRoot)), false);
+  await viaClient.close();
+
+  // --root: operator-chosen, so self-heal runs.
+  const flagRoot = await freshRepo();
+  const viaFlag = new McpClient(['--root', flagRoot], { env });
+  clients.push(viaFlag);
+  await viaFlag.initialize();
+  assert.equal((await viaFlag.call('mnema_boot', {})).isError, undefined);
+  assert.equal(await exists(stampPath(flagRoot)), true);
+  await viaFlag.close();
 });

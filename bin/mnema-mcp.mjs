@@ -55,6 +55,7 @@ function usage() {
 function parseServerArgs(argv) {
   let root = process.env.MNEMA_ROOT || process.cwd();
   let explicit = Boolean(process.env.MNEMA_ROOT);
+  let origin = process.env.MNEMA_ROOT ? 'env' : 'cwd';
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--root') {
@@ -62,12 +63,13 @@ function parseServerArgs(argv) {
       if (!value) throw new Error('--root requires a directory');
       root = value;
       explicit = true;
+      origin = 'flag';
       continue;
     }
     if (arg === '--help' || arg === '-h') return { help: true };
     throw new Error(`Unknown option: ${arg}`);
   }
-  return { root: resolve(root), explicit };
+  return { root: resolve(root), explicit, origin };
 }
 
 function log(message) {
@@ -121,7 +123,7 @@ async function pickRoot(roots, fallback) {
 
 // Follows the client's roots when the root was not fixed by --root or MNEMA_ROOT.
 function createRootTracker(options) {
-  const state = { root: options.root, clientRoots: false, pending: null, nextId: 1, requestId: null };
+  const state = { root: options.root, origin: options.origin, clientRoots: false, pending: null, nextId: 1, requestId: null };
   const request = () => {
     if (options.explicit || !state.clientRoots) return;
     state.requestId = `mnema-roots-${state.nextId++}`;
@@ -130,6 +132,8 @@ function createRootTracker(options) {
   };
   return {
     getRoot: () => state.root,
+    // How the current root was chosen; a root from the client is untrusted.
+    getOrigin: () => state.origin,
     // Looks at a message before the protocol handler; true when it was consumed.
     async observe(message) {
       if (message?.method === 'initialize') state.clientRoots = Boolean(message.params?.capabilities?.roots);
@@ -139,6 +143,7 @@ function createRootTracker(options) {
       const picked = message.result ? await pickRoot(message.result.roots, options.root) : null;
       if (message.error) log(`mnema-mcp: roots/list failed (${message.error.message}); keeping ${state.root}`);
       state.root = picked ?? options.root;
+      state.origin = picked ? 'client' : options.origin;
       state.finish();
       return true;
     },
@@ -181,7 +186,7 @@ async function main() {
 
   await warnIfUninitialized(options.root);
   const tracker = createRootTracker(options);
-  const handleMessage = createMcpHandler({ root: tracker.getRoot, log });
+  const handleMessage = createMcpHandler({ root: tracker.getRoot, rootOrigin: tracker.getOrigin, log });
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
   // Serialize handling: each line waits for the previous one to finish. The
