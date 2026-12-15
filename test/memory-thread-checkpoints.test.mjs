@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { composePromptContext, runHook } from '../lib/memory/hooks.mjs';
+import { composePromptContext, formatOpenCodeResponse, runHook, sessionTitleText } from '../lib/memory/hooks.mjs';
 import { initMemoryProject, memoryPaths } from '../lib/memory/store.mjs';
 import { defaultPolicy, policyPath } from '../lib/memory/policy.mjs';
 import { listThreads, readThread } from '../lib/memory/threads.mjs';
@@ -269,4 +269,57 @@ test('the branch is saved again at Stop, so a session that switched branches is 
   await execFile('git', ['checkout', '-q', '-'], { cwd: root });
   const onMain = context(await prompt(root, 'sess-peer-0052', 'and here?'));
   assert.doesNotMatch(onMain, /migrate the moved branch/);
+});
+
+const titleOf = (res) => (res.stdout ? JSON.parse(res.stdout).hookSpecificOutput?.sessionTitle : undefined);
+
+test('a Claude session that picks up the branch thread takes its title; one with nothing to pick up does not', async (t) => {
+  const { root, dir } = await project(t);
+  assert.equal(titleOf(await prompt(root, 'sess-solo-0060', 'fix the parser bug')), undefined, 'no catch-up, no title');
+  const transcript = join(dir, 'solo.jsonl');
+  await writeFile(transcript, jsonl(editLines(root)));
+  await stop(root, 'sess-solo-0060', transcript);
+  const joined = await prompt(root, 'sess-join-0061', 'carry on');
+  assert.match(context(joined), /Recent work on this branch/);
+  assert.equal(titleOf(joined), 'fix the parser bug');
+  assert.equal(titleOf(await prompt(root, 'sess-join-0061', 'next step')), undefined, 'first prompt only');
+});
+
+test('title sync skips apps without a title field and stops with context.title_sync: false', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir);
+  const codex = await prompt(root, 'sess-codex-0070', 'continue', { codexUser: true });
+  assert.match(context(codex), /Recent work on this branch/);
+  assert.equal(titleOf(codex), undefined, 'Codex hooks have no title field');
+  const policy = defaultPolicy();
+  await writeFile(policyPath(root), `${JSON.stringify({ ...policy, context: { ...(policy.context ?? {}), title_sync: false } }, null, 2)}\n`);
+  const off = await prompt(root, 'sess-claude-0071', 'continue');
+  assert.match(context(off), /Recent work on this branch/, 'the catch-up stays');
+  assert.equal(titleOf(off), undefined);
+});
+
+test('a SessionStart card is byte-identical whether or not other sessions left work on the branch', async (t) => {
+  const { root, dir } = await project(t);
+  const start = async (id) => (await runHook('session-start', JSON.stringify({ session_id: id, cwd: root, source: 'startup' }), { root, env: env(), spawnImpl: noopSpawn })).stdout;
+  const before = await start('sess-cache-0080');
+  await claudeTurn(root, dir, 'sess-other-0081', 'refactor the cache layer', 'cache.mjs');
+  const after = await start('sess-cache-0082');
+  assert.equal(after, before, 'thread activity reached SessionStart and would break the prompt cache');
+  assert.doesNotMatch(after, /Recent work on this branch/);
+  assert.match(context(await prompt(root, 'sess-cache-0082', 'go')), /refactor the cache layer/, 'the catch-up comes with the first prompt');
+});
+
+test('OpenCode prompt output carries the session title next to the context', () => {
+  const stdout = `${JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'ctx', sessionTitle: 'fix it' } })}\n`;
+  assert.deepEqual(JSON.parse(formatOpenCodeResponse('user-prompt-submit', { exitCode: 0, stdout, stderr: '' }).stdout), { additionalContext: 'ctx', sessionTitle: 'fix it' });
+  assert.deepEqual(JSON.parse(formatOpenCodeResponse('session-start', { exitCode: 0, stdout, stderr: '' }).stdout), { additionalContext: 'ctx' });
+});
+
+test('sessionTitleText keeps one clean line of at most 80 characters', () => {
+  assert.equal(sessionTitleText('fix\nthe\u0007 parser​ bug'), 'fix the parser bug');
+  const long = sessionTitleText('x'.repeat(200));
+  assert.equal(long.length, 80);
+  assert.ok(long.endsWith('…'));
+  assert.equal(sessionTitleText('\u0000​ '), '');
+  assert.equal(sessionTitleText(null), '');
 });
