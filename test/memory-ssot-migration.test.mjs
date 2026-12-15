@@ -341,9 +341,9 @@ test('ensureSsotMigration heals legacy repo synchronously, spawns background com
   assert.equal(second.reason, 'already migrated');
 });
 
-test('SessionStart triggers ensureSsotMigration across all 6 harness adapters', async (t) => {
+test('SessionStart heals from trusted Claude hooks; user-level adapters leave tracked files alone', async (t) => {
   const harnesses = [
-    { name: 'claude', options: {}, payload: { hook_event_name: 'SessionStart', source: 'startup' } },
+    { name: 'claude', trusted: true, options: {}, payload: { hook_event_name: 'SessionStart', source: 'startup' } },
     { name: 'codexUser', options: { codexUser: true }, payload: { hook_event_name: 'SessionStart', source: 'startup' } },
     { name: 'antigravityUser', options: { antigravityUser: true }, payload: { agent_action_name: 'session_start' } },
     { name: 'cursorUser', options: { cursorUser: true }, payload: { hook_event_name: 'sessionStart' } },
@@ -354,6 +354,8 @@ test('SessionStart triggers ensureSsotMigration across all 6 harness adapters', 
   for (const harness of harnesses) {
     const root = await createLegacyBloatedRepo(t);
     const paths = memoryPaths(root);
+    const policyBefore = await readFile(paths.policy, 'utf8');
+    const agentsBefore = await readFile(join(root, 'AGENTS.md'), 'utf8');
     const spawned = [];
     const env = cleanEnv({ MNEMA_AUTO_INIT_ALLOW_TMP: '1' });
     const res = await runHook('session-start', JSON.stringify({ ...harness.payload, cwd: root }), {
@@ -368,6 +370,14 @@ test('SessionStart triggers ensureSsotMigration across all 6 harness adapters', 
       },
     });
     assert.equal(res.exitCode, 0, `${harness.name} failed: ${res.stderr}`);
+    if (!harness.trusted) {
+      // A user-level hook may be running in an untrusted repo: self-healing
+      // writes tracked files and spawns compaction, so it is trusted-only.
+      assert.equal(await readFile(paths.policy, 'utf8'), policyBefore, `${harness.name} must not rewrite policy.yaml`);
+      assert.equal(await readFile(join(root, 'AGENTS.md'), 'utf8'), agentsBefore, `${harness.name} must not patch AGENTS.md`);
+      assert.ok(!spawned.some((call) => Array.isArray(call[1]) && call[1].includes('compact')), `${harness.name} must not spawn compaction`);
+      continue;
+    }
     const policyJson = JSON.parse((await readFile(paths.policy, 'utf8')).split('\n').filter((l) => !l.startsWith('#')).join('\n'));
     assert.equal(policyJson.doc_sync_mode, 'explicit-only', `${harness.name} should heal policy`);
     assert.equal(policyJson.doc_import.upkeep, false, `${harness.name} should disable doc_import.upkeep`);
