@@ -163,6 +163,12 @@ Once connected, your agent receives strict JSON-schema tools backed by `lib/memo
 | `mnema_review_digest` | Summarize queued/escalated items awaiting human review | Read |
 | `mnema_review_auto_preview` | Preview dry-run auto-review verdicts without writing | Read |
 | `mnema_report` | Generate structured health and coverage metrics | Read |
+| `mnema_thread_list` | List cross-app work threads (open ones, or all with `all: true`) | Read |
+| `mnema_thread_show` | Show one work thread and its latest events | Read |
+| `mnema_thread_new` | Start a work thread, optionally tied to a git branch | Write (thread journal) |
+| `mnema_thread_note` | Append a note to a work thread | Write (thread journal) |
+| `mnema_status` | Check memory initialization, store path, git state and record counts | Read |
+| `mnema_bootstrap_repo` | Turn a non-git folder into a git repo with memory, or record that memory was declined | Write (new repo or decline marker) |
 
 See [MCP Tool Reference](../memory-mcp-tools.md) and [Project Memory MCP Details](../project-memory-mcp.md) for every field schema.
 
