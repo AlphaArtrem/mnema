@@ -11,6 +11,7 @@ import { composePromptContext, formatOpenCodeResponse, runHook, sessionTitleText
 import { initMemoryProject, memoryPaths } from '../lib/memory/store.mjs';
 import { defaultPolicy, policyPath } from '../lib/memory/policy.mjs';
 import { closeThread, listThreads, readThread } from '../lib/memory/threads.mjs';
+import { updateHookSession } from '../lib/memory/hook-state.mjs';
 
 process.env.MNEMA_DISCOVERY = 'off';
 const execFile = promisify(execFileCallback);
@@ -519,4 +520,44 @@ test('a bare resume prompt lists the threads to resume, newest work first, in an
   assert.doesNotMatch(context(await prompt(root, 'sess-codex-0203', 'please resume the work', { codexUser: true })), /which threads they can resume/);
   await execFile('git', ['add', '-f', join(memoryPaths(root).cache, 'threads')], { cwd: root });
   assert.doesNotMatch(context(await prompt(root, 'sess-codex-0204', 'resume', { codexUser: true })), /which threads they can resume/, 'tracked thread files are not listed by a user-level hook');
+});
+
+test('a resume prompt still binds when the app already showed its turn-0 notes at SessionStart (Copilot)', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir);
+  const id = await latestThread(root);
+  await updateHookSession(root, 'copilot-sess-0101', (entry) => ({ ...(entry ?? {}), turn0_notes_shown: true }));
+  await prompt(root, 'copilot-sess-0101', resumeText(id), { copilot: true, copilotUser: true });
+  const transcript = join(dir, 'copilot-0101.jsonl');
+  await writeFile(transcript, jsonl(editLines(root, 'b.mjs')));
+  await stop(root, 'copilot-sess-0101', transcript, { opts: { copilot: true, copilotUser: true } });
+  const { events } = await readThread(root, id);
+  assert.ok(events.some((event) => event.kind === 'checkpoint' && event.files?.includes('b.mjs')), 'the checkpoint joined the resumed thread');
+  assert.equal((await listThreads(root, { status: 'open' })).length, 1, 'no second thread was started');
+  // Only the first prompt binds.
+  await updateHookSession(root, 'copilot-sess-0102', (entry) => ({ ...(entry ?? {}), turn0_notes_shown: true }));
+  await prompt(root, 'copilot-sess-0102', 'something else first', { copilot: true, copilotUser: true });
+  await prompt(root, 'copilot-sess-0102', resumeText(id), { copilot: true, copilotUser: true });
+  const transcript2 = join(dir, 'copilot-0102.jsonl');
+  await writeFile(transcript2, jsonl(editLines(root, 'c.mjs')));
+  await stop(root, 'copilot-sess-0102', transcript2, { opts: { copilot: true, copilotUser: true } });
+  assert.equal((await listThreads(root, { status: 'open' })).length, 2, 'a later resume prompt does not bind');
+});
+
+test('a one-prompt Copilot session is renamed at end of turn, when its store first exists', async (t) => {
+  const { root, dir } = await project(t);
+  const home = join(dir, 'home');
+  const savedHome = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => { process.env.HOME = savedHome; });
+  await claudeTurn(root, dir);
+  const id = await latestThread(root);
+  await prompt(root, 'copilot-sess-0103', resumeText(id), { copilot: true, copilotUser: true });
+  const copilotDir = join(home, '.copilot', 'session-state', 'copilot-sess-0103');
+  await mkdir(copilotDir, { recursive: true });
+  await writeFile(join(copilotDir, 'workspace.yaml'), 'id: copilot-sess-0103\nname: resume\nuser_named: false\nbranch: feat/x\n');
+  const transcript = join(dir, 'copilot-0103.jsonl');
+  await writeFile(transcript, jsonl(editLines(root, 'd.mjs')));
+  await stop(root, 'copilot-sess-0103', transcript, { opts: { copilot: true, copilotUser: true } });
+  assert.match(await readFile(join(copilotDir, 'workspace.yaml'), 'utf8'), /name: "fix the parser bug"\nuser_named: true/);
 });
