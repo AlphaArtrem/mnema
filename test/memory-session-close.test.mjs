@@ -1,5 +1,5 @@
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -9,7 +9,7 @@ import { fromRepoRoot } from './helpers/paths.mjs';
 import { createMcpHandler } from '../lib/memory/mcp-protocol.mjs';
 import { PLANNED_TOOLS } from '../lib/memory/mcp-tools.mjs';
 import { closeSession } from '../lib/memory/operations.mjs';
-import { findAnsweredOpenQuestions, isCodeChange, planSessionClose } from '../lib/memory/session-close.mjs';
+import { findAnsweredOpenQuestions, isCodeChange, planSessionClose, readSessionGitState } from '../lib/memory/session-close.mjs';
 
 // Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
 // on the machine running the tests (ai-config.mjs). Tests that exercise
@@ -552,4 +552,32 @@ test('closeSession dry_run previews events.jsonl and fails closed on unverified 
   assert.match(candidateDry.text, /would be added to \.mnema\/inbox\.jsonl\. Nothing was written\./);
   assert.equal(await readFile(memoryFile(root, 'events.jsonl'), 'utf8'), eventsBefore);
   assert.equal(await readFile(memoryFile(root, 'inbox.jsonl'), 'utf8'), inboxBefore);
+});
+
+test('readSessionGitState never runs a repo-controlled core.fsmonitor command', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mnema-fsmon-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = join(dir, 'repo');
+  await mkdir(root);
+  const marker = join(dir, 'fsmonitor-ran');
+  const script = join(dir, 'fsmonitor.sh');
+  await writeFile(script, `#!/bin/sh\necho ran >> '${marker}'\nprintf 'x\\0'\n`, { mode: 0o755 });
+  const globalConfig = join(dir, 'gitconfig');
+  await writeFile(globalConfig, '');
+  const saved = { nosys: process.env.GIT_CONFIG_NOSYSTEM, global: process.env.GIT_CONFIG_GLOBAL };
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  process.env.GIT_CONFIG_GLOBAL = globalConfig;
+  t.after(() => {
+    for (const [name, value] of [['GIT_CONFIG_NOSYSTEM', saved.nosys], ['GIT_CONFIG_GLOBAL', saved.global]]) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+  await execFile('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  await execFile('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: root });
+  await writeFile(join(root, 'a.txt'), 'x\n');
+  await execFile('git', ['config', 'core.fsmonitor', script], { cwd: root });
+  const state = await readSessionGitState(root);
+  assert.equal(state.available, true);
+  assert.deepEqual(state.changed_files, ['a.txt']);
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
 });
