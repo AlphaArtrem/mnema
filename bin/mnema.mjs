@@ -96,6 +96,7 @@ import { buildBootCard } from '../lib/memory/boot-card.mjs';
 import { cliName } from '../lib/memory/layout.mjs';
 import { applyMcp, parseMcpClientList } from '../lib/memory/mcp-install.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
+import { buildResumeBrief, ageLabel, appDisplayName, listResumable } from '../lib/memory/resume.mjs';
 import { appendThreadEvent, closeThread, createThread, forkThread, listThreads, readThread, sweepThreads } from '../lib/memory/threads.mjs';
 import { currentHandoff, currentStage, handoffCompleteness, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, resolveBranchOnlyBranches, writeAttempt } from '../lib/memory/attempts.mjs';
@@ -253,6 +254,9 @@ function usageBody() {
     '  mnema thread fork <id> --title "<title>" [--root <dir>] [--json]',
     '  mnema thread sweep [--root <dir>] [--json]',
     '                 folds worker shards and spooled events into the thread journals and removes threads idle over 30 days',
+    '  mnema resume [<id>] [--limit <n>] [--root <dir>] [--json]',
+    '                 no id lists open threads, newest activity first; with an id prints that thread\'s brief.',
+    '                 To continue in another app, send "resume <id>" as its first prompt',
     '  mnema close-session [--summary <file|->] [--decision <text>]... [--learned <text>]...',
     '                  [--trap <text>]... [--failed <text>]... [--invariant <text>]... [--script <text>]...',
     '                  [--artifact <text>]... [--next <text>]... [--changed <text>]... [--regenerate <text>]...',
@@ -1727,6 +1731,27 @@ async function commandThread(options) {
   });
 }
 
+// `resume`: lists resumable threads, or prints one thread's brief.
+async function commandResume(options) {
+  const [id] = options.positional;
+  const now = new Date();
+  await withOneLineErrors(async () => {
+    if (options.limit !== undefined && !(options.limit > 0)) throw new Error('--limit requires a positive integer');
+    if (id) {
+      const brief = await buildResumeBrief(options.root, id, { now });
+      process.stdout.write(options.json ? `${JSON.stringify({ ok: true, thread: brief.thread, brief: brief.text }, null, 2)}\n` : `${brief.text}\n`);
+      return;
+    }
+    const threads = await listResumable(options.root, { now, ...(options.limit ? { limit: options.limit } : {}) });
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify({ ok: true, threads }, null, 2)}\n`);
+      return;
+    }
+    const rows = threads.map((t, i) => `${i + 1}. ${t.id}  ${ageLabel(t.last_ts, now)}  ${appDisplayName(t.app)}  ${t.title}`);
+    process.stdout.write(`${[...(rows.length === 0 ? ['No open threads.'] : rows), 'Pick one: mnema resume <id> prints its brief; in another app send "resume <id>" as the first prompt.'].join('\n')}\n`);
+  });
+}
+
 async function commandAttempt(options) {
   if (options.positional.length === 0) {
     const thread = options.thread === undefined ? null : String(options.thread).trim().toLowerCase();
@@ -2513,6 +2538,7 @@ async function main() {
   if (command === 'handoff') return commandStageOrHandoff(options, 'handoff');
   if (command === 'attempt') return commandAttempt(options);
   if (command === 'thread') return commandThread(options);
+  if (command === 'resume') return commandResume(options);
   if (command === 'close-session') return commandCloseSession(options);
   if (command === 'freshness') return commandFreshness(options);
   if (command === 'reconcile') return commandReconcile(options);
