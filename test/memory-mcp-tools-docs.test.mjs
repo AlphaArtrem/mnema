@@ -11,8 +11,9 @@ import { MEMORY_TOOLS } from '../lib/memory/mcp-tools.mjs';
 const toolNames = MEMORY_TOOLS.map((tool) => tool.name);
 const readOnly = new Map(MEMORY_TOOLS.map((tool) => [tool.name, tool.annotations?.readOnlyHint === true]));
 
-const toolsPage = (await readFile(fromRepoRoot('docs', 'memory-mcp-tools.md'), 'utf8'));
-const indexPage = (await readFile(fromRepoRoot('docs', 'mcp', 'index.md'), 'utf8'));
+// Normalize line endings so a CRLF checkout (Windows autocrlf) reads the same as LF.
+const toolsPage = (await readFile(fromRepoRoot('docs', 'memory-mcp-tools.md'), 'utf8')).replace(/\r\n/g, '\n');
+const indexPage = (await readFile(fromRepoRoot('docs', 'mcp', 'index.md'), 'utf8')).replace(/\r\n/g, '\n');
 
 const sorted = (list) => [...list].sort();
 
@@ -57,7 +58,7 @@ test('the checks catch drift in scratch copies of the pages', () => {
   const missingRow = indexPage.split('\n').filter((line) => !line.startsWith('| `mnema_report`')).join('\n');
   assert.notDeepEqual(sorted(indexRows(missingRow).map((row) => row.name)), sorted(toolNames));
 
-  assert.notEqual(statedCount(toolsPage.replace('The 18 tools', 'The 17 tools')), toolNames.length);
+  assert.notEqual(statedCount(toolsPage.replace(`The ${toolNames.length} tools`, `The ${toolNames.length - 1} tools`)), toolNames.length);
 
   const wrongLabel = indexPage.replace(/(\| `mnema_boot` \|.*\| )Read/, '$1Write');
   assert.notDeepEqual(indexRows(wrongLabel).find((row) => row.name === 'mnema_boot'), { name: 'mnema_boot', label: 'Read' });
