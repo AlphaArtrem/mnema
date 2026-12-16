@@ -95,6 +95,8 @@ First public release.
 
 ### Fixed
 
+- `resume <thread id>` now joins the thread in Copilot CLI: its SessionStart already showed the turn-0 notes, which the resume check read as "not the first prompt". The check now compares the prompt with the session's stored first prompt. A session whose own store does not exist yet at its first prompt (a one-prompt run) is renamed at end of turn. Cursor's headless mode fires no prompt hook, so it cannot join this way.
+
 - Hook git calls run with `core.fsmonitor=` and `core.hooksPath` set to the null device, so a repository-controlled fsmonitor command or git hook cannot run from a Mnema hook (checkpoint branch read, tracked-file checks, commit-file reads, git provenance reads). Nothing to run: it applies to every installed hook. A test plants a marker-writing fsmonitor and asserts it never runs.
 
 - MCP: a tool call made right after the client answered `roots/list` could run against the old root (the server's working folder) while the answer was still being applied, failing with `ledger.missing`. Tool calls now wait until the client's root is in place.
