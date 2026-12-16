@@ -164,6 +164,7 @@ Once connected, your agent receives strict JSON-schema tools backed by `lib/memo
 | `mnema_review_auto_preview` | Preview dry-run auto-review verdicts without writing | Read |
 | `mnema_report` | Generate structured health and coverage metrics | Read |
 | `mnema_thread_list` | List cross-app work threads (open ones, or all with `all: true`) | Read |
+| `mnema_resume` | List resumable work threads, or give a short brief of one thread | Read |
 | `mnema_thread_show` | Show one work thread and its latest events | Read |
 | `mnema_thread_new` | Start a work thread, optionally tied to a git branch | Write (thread journal) |
 | `mnema_thread_note` | Append a note to a work thread | Write (thread journal) |
