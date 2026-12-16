@@ -332,3 +332,29 @@ test('context.title_sync must be a boolean', async () => {
   assert.match(JSON.stringify(validateContextConfig({ title_sync: 'no' }, 'context')), /context\.title_sync/);
   assert.deepEqual(validateContextConfig({ title_sync: false }, 'context'), []);
 });
+
+test('a repo-controlled core.fsmonitor command never runs from the checkpoint hook, and the branch is still read', async (t) => {
+  const { root, dir } = await project(t);
+  const marker = join(dir, 'fsmonitor-ran');
+  const script = join(dir, 'fsmonitor.sh');
+  await writeFile(script, `#!/bin/sh\necho ran >> '${marker}'\nprintf 'x\\0'\n`, { mode: 0o755 });
+  await execFile('git', ['config', 'core.fsmonitor', script], { cwd: root });
+  await execFile('git', ['config', 'core.hooksPath', join(dir, 'hooks')], { cwd: root });
+  // Isolate git from the machine's own config for the whole test.
+  const globalConfig = join(dir, 'gitconfig');
+  await writeFile(globalConfig, '');
+  const saved = { nosys: process.env.GIT_CONFIG_NOSYSTEM, global: process.env.GIT_CONFIG_GLOBAL };
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  process.env.GIT_CONFIG_GLOBAL = globalConfig;
+  t.after(() => {
+    for (const [name, value] of [['GIT_CONFIG_NOSYSTEM', saved.nosys], ['GIT_CONFIG_GLOBAL', saved.global]]) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+  await claudeTurn(root, dir);
+  const { events } = await checkpoints(root);
+  assert.equal(events.length, 1);
+  const { thread } = await checkpoints(root);
+  assert.equal(thread.branch, 'feat/x');
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+});
