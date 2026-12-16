@@ -561,3 +561,56 @@ test('a one-prompt Copilot session is renamed at end of turn, when its store fir
   await stop(root, 'copilot-sess-0103', transcript, { opts: { copilot: true, copilotUser: true } });
   assert.match(await readFile(join(copilotDir, 'workspace.yaml'), 'utf8'), /name: "fix the parser bug"\nuser_named: true/);
 });
+
+// Cursor's headless runs fire no prompt hook; the first prompt is read from the
+// session transcript when the session ends.
+const cursorUser = (text, wrapped = true) => ({ role: 'user', message: { content: [{ type: 'text', text: wrapped ? `<timestamp>Wednesday, Dec 16, 2026, 9:21 PM (UTC+5:30)</timestamp>\n<user_query>\n${text}\n</user_query>` : text }] } });
+const cursorShell = (command) => ({ role: 'assistant', message: { content: [{ type: 'tool_use', name: 'Shell', input: { command } }] } });
+async function cursorSessionEnd(root, dir, id, firstText, { wrapped = true } = {}) {
+  const transcript = join(dir, `${id}.jsonl`);
+  await writeFile(transcript, jsonl([cursorUser(firstText, wrapped), cursorShell('npm test')]));
+  return runHook('session-end', JSON.stringify({ conversation_id: id, session_id: id, transcript_path: transcript }), { root, env: env(), spawnImpl: noopSpawn, cursor: true, cursorUser: true });
+}
+
+test('a headless Cursor session with no prompt hook joins the thread its transcript says to resume', async (t) => {
+  const { root, dir } = await project(t);
+  const home = join(dir, 'home');
+  const savedHome = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => { process.env.HOME = savedHome; });
+  await claudeTurn(root, dir);
+  const id = await latestThread(root);
+  await cursorSessionEnd(root, dir, 'cursor-sess-0301', resumeText(id));
+  const { events } = await readThread(root, id);
+  assert.ok(events.some((event) => event.kind === 'checkpoint' && event.app === 'cursor' && event.commands?.includes('npm test')), 'the checkpoint joined the resumed thread');
+  assert.equal((await listThreads(root, { status: 'open' })).length, 1, 'no second thread was started');
+});
+
+test('a headless Cursor session is named for its first prompt, not for the branch', async (t) => {
+  const { root, dir } = await project(t);
+  await cursorSessionEnd(root, dir, 'cursor-sess-0302', 'rename the cache keys');
+  const [thread] = await listThreads(root, { status: 'open' });
+  assert.equal(thread.title, 'rename the cache keys');
+});
+
+test('the transcript fallback reads a plain, unwrapped first message too, and ignores an unknown thread id', async (t) => {
+  const { root, dir } = await project(t);
+  await cursorSessionEnd(root, dir, 'cursor-sess-0303', 'resume thr_01NOSUCHTHREADXXXXXX', { wrapped: false });
+  const threads = await listThreads(root, { status: 'open' });
+  assert.equal(threads.length, 1);
+  assert.doesNotMatch(threads[0].title, /resume thr_/, 'a resume prompt never becomes a thread title');
+});
+
+test('the transcript fallback never overrides a first prompt the prompt hook already saw, or runs for other apps', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir);
+  const id = await latestThread(root);
+  await prompt(root, 'cursor-sess-0304', 'something else first', { cursor: true, cursorUser: true });
+  await cursorSessionEnd(root, dir, 'cursor-sess-0304', resumeText(id));
+  assert.equal((await listThreads(root, { status: 'open' })).length, 2, 'the hook-seen first prompt stands: no bind');
+  const transcript = join(dir, 'copilot-0305.jsonl');
+  await writeFile(transcript, jsonl([cursorUser(resumeText(id)), cursorShell('npm test')]));
+  await runHook('session-end', JSON.stringify({ session_id: 'copilot-sess-0305', transcript_path: transcript }), { root, env: env(), spawnImpl: noopSpawn, copilot: true, copilotUser: true });
+  const { events } = await readThread(root, id);
+  assert.ok(!events.some((event) => event.app === 'copilot'), 'only Cursor reads its first prompt from the transcript');
+});

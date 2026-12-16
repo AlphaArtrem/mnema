@@ -8,6 +8,7 @@ First public release.
 
 ### Added
 
+- Headless Cursor sessions (`cursor-agent -p`, which fires no prompt hook) are named for their first prompt and join the thread a `resume <thread id>` first prompt names: at `sessionEnd` mnema reads the first user message from the session transcript (the `<user_query>` block), binds the thread, writes the checkpoint to it and renames the Cursor chat. A session the prompt hook already saw is left alone.
 - Tests: `test/memory-mcp-tools-docs.test.mjs` keeps docs/memory-mcp-tools.md and docs/mcp/index.md in step with the tool definitions (now 19, with `mnema_resume` documented) (sections, table rows, stated count, Read/Write labels). The footers of docs/memory-mcp-tools.md and docs/memory-cli.md no longer claim a generator that mnema does not have.
 - Docs: the four thread MCP tools, `mnema_status` and `mnema_bootstrap_repo` in docs/memory-mcp-tools.md and docs/mcp/index.md
 - Thread tools in the MCP server: `mnema_thread_list` and `mnema_thread_show` (read-only) and `mnema_thread_new` and `mnema_thread_note` (append-only) expose the cross-app work threads to MCP-only clients (for example Claude Desktop) that have no hooks or CLI. Listed and shown text starts with the memory data notice; events written here carry `app: mcp`. Every call first checks that the thread store has no symlink or hard link (`thread.unsafe_store`), bad ids and unknown threads are tool errors (`thread.invalid`), and a headless reviewer is refused the two writes. The coding apps keep using hooks and the CLI; the MCP server stays opt-in.
