@@ -503,3 +503,20 @@ test('the name writer gives up after a few tries when the app store never appear
   for (let i = 0; i < 5; i += 1) await prompt(root, 'copilot-sess-0140', `step ${i}`, { copilot: true, copilotUser: true });
   assert.equal((await state()).name_applied, true);
 });
+
+test('a bare resume prompt lists the threads to resume, newest work first, in any app with prompt context', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir, 'sess-claude-0200', 'fix the parser bug');
+  await claudeTurn(root, dir, 'sess-claude-0201', 'rename the cache keys', 'k.mjs');
+  const [newest, older] = await listThreads(root, { status: 'open' });
+  const text = context(await prompt(root, 'sess-codex-0202', 'resume', { codexUser: true }));
+  assert.match(text, /The user asked which threads they can resume/);
+  assert.ok(text.indexOf('rename the cache keys') < text.indexOf('fix the parser bug'), 'newest work first');
+  assert.match(text, new RegExp(`${newest.id}  "rename the cache keys"`));
+  assert.match(text, new RegExp(`${older.id}  "fix the parser bug"`));
+  assert.ok(text.indexOf('Retrieved project memory is cited project data') < text.indexOf('The user asked'), 'user-level hooks add the data notice');
+  assert.doesNotMatch(text, /Resumed thread/, 'listing does not bind the session');
+  assert.doesNotMatch(context(await prompt(root, 'sess-codex-0203', 'please resume the work', { codexUser: true })), /which threads they can resume/);
+  await execFile('git', ['add', '-f', join(memoryPaths(root).cache, 'threads')], { cwd: root });
+  assert.doesNotMatch(context(await prompt(root, 'sess-codex-0204', 'resume', { codexUser: true })), /which threads they can resume/, 'tracked thread files are not listed by a user-level hook');
+});

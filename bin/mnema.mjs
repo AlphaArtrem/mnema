@@ -96,7 +96,7 @@ import { buildBootCard } from '../lib/memory/boot-card.mjs';
 import { cliName } from '../lib/memory/layout.mjs';
 import { applyMcp, parseMcpClientList } from '../lib/memory/mcp-install.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
-import { buildResumeBrief, ageLabel, appDisplayName, listResumable } from '../lib/memory/resume.mjs';
+import { buildResumeBrief, formatResumeList, listResumable } from '../lib/memory/resume.mjs';
 import { appendThreadEvent, closeThread, createThread, forkThread, listThreads, readThread, sweepThreads } from '../lib/memory/threads.mjs';
 import { currentHandoff, currentStage, handoffCompleteness, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, resolveBranchOnlyBranches, writeAttempt } from '../lib/memory/attempts.mjs';
@@ -1747,8 +1747,7 @@ async function commandResume(options) {
       process.stdout.write(`${JSON.stringify({ ok: true, threads }, null, 2)}\n`);
       return;
     }
-    const rows = threads.map((t, i) => `${i + 1}. ${t.id}  ${ageLabel(t.last_ts, now)}  ${appDisplayName(t.app)}  ${t.title}`);
-    process.stdout.write(`${[...(rows.length === 0 ? ['No open threads.'] : rows), 'Pick one: mnema resume <id> prints its brief; in another app send "resume <id>" as the first prompt.'].join('\n')}\n`);
+    process.stdout.write(`${formatResumeList(threads, { now })}\nmnema resume <id> prints a thread's brief.\n`);
   });
 }
 

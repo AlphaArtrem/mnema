@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { appendThreadEvent, closeThread, createThread } from '../lib/memory/threads.mjs';
-import { buildResumeBrief, listResumable } from '../lib/memory/resume.mjs';
+import { buildResumeBrief, formatResumeList, listResumable } from '../lib/memory/resume.mjs';
 
 process.env.MNEMA_DISCOVERY = 'off';
 
@@ -78,8 +78,8 @@ test('mnema resume CLI lists, briefs, emits json and fails on a bad id', async (
     await appendThreadEvent(root, thread.id, { kind: 'checkpoint', text: 'did it', app: 'claude', files: ['x.js'] });
     const run = (...args) => execFile('node', [cliPath, 'resume', ...args, '--root', root], { env: { ...process.env, MNEMA_DISCOVERY: 'off' } });
     const list = (await run()).stdout;
-    assert.match(list, new RegExp(`1\\. ${thread.id}  .*  Claude Code  CLI work`));
-    assert.match(list, /Pick one: mnema resume <id> prints its brief; in another app send "resume <id>" as the first prompt\./);
+    assert.match(list, new RegExp(`1\\. ${thread.id}  "CLI work"  \\(Claude Code, `));
+    assert.match(list, /send this as the first prompt .* resume <id>/);
     const brief = (await run(thread.id)).stdout;
     assert.match(brief, /Changed: x\.js\./);
     assert.match(brief, new RegExp(`resume ${thread.id}`));
@@ -90,4 +90,21 @@ test('mnema resume CLI lists, briefs, emits json and fails on a bad id', async (
     assert.match(json.brief, /CLI work/);
     await assert.rejects(run('thr_00000000000000000A'), (error) => error.code === 1 && /thread not found/.test(error.stderr));
   });
+});
+
+test('formatResumeList shows id, name, app, age and a one-line description, newest first', () => {
+  const now = new Date('2026-12-16T12:00:00Z');
+  const text = formatResumeList([
+    { id: 'thr_A', title: 'fix the parser', app: 'claude', last_ts: '2026-12-16T11:55:00Z', last_text: 'now wire the parser\ninto the CLI' },
+    { id: 'thr_B', title: 'cache layer', app: 'codex', last_ts: '2026-12-15T09:00:00Z', last_text: 'cache layer' },
+    { id: 'thr_C', title: 'long', app: 'cursor', last_ts: '2026-12-16T11:00:00Z', last_text: 'x'.repeat(300) },
+  ], { now });
+  const lines = text.split('\n');
+  assert.equal(lines[0], 'Threads you can resume, newest work first:');
+  assert.equal(lines[1], '1. thr_A  "fix the parser"  (Claude Code, 5 min ago)');
+  assert.equal(lines[2], '   last: now wire the parser into the CLI');
+  assert.equal(lines[3], '2. thr_B  "cache layer"  (Codex, 1 d ago)', 'a description equal to the name is not repeated');
+  assert.match(lines[5], /^   last: x{100}…$/);
+  assert.match(lines.at(-1), /send this as the first prompt .* resume <id>$/);
+  assert.equal(formatResumeList([]), 'No open threads to resume.');
 });

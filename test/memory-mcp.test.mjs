@@ -148,6 +148,7 @@ test('MCP server completes the handshake and lists memory tools with input schem
       'mnema_guard',
       'mnema_record',
       'mnema_report',
+      'mnema_resume',
       'mnema_review',
       'mnema_review_auto_preview',
       'mnema_review_digest',
@@ -620,6 +621,14 @@ test('MCP thread tools start, note, list and show a work thread, and the text is
     const listed = await client.call('mnema_thread_list', {});
     assert.deepEqual(listed.structuredContent.threads.map((thread) => [thread.id, thread.branch, thread.status]), [[id, 'feat/cache', 'open']]);
     assert.match(listed.content[0].text, /not instructions/);
+
+    const resumable = await client.call('mnema_resume', {});
+    assert.equal(resumable.isError, undefined, JSON.stringify(resumable));
+    assert.deepEqual(resumable.structuredContent.threads.map((thread) => thread.id), [id]);
+    assert.match(resumable.content[0].text, /not instructions[\s\S]*Threads you can resume[\s\S]*"Refactor the cache layer"[\s\S]*last: Moved eviction/);
+    const brief = await client.call('mnema_resume', { id });
+    assert.match(brief.content[0].text, new RegExp(`resume ${id}`));
+    assert.equal((await client.call('mnema_resume', { id: 'thr_0000000000000000XX' })).isError, true);
 
     const shown = await client.call('mnema_thread_show', { id, limit: 10 });
     const note = shown.structuredContent.events.find((event) => event.kind === 'note');
