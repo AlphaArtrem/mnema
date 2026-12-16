@@ -271,10 +271,16 @@ test('the branch is saved again at Stop, so a session that switched branches is 
   assert.doesNotMatch(onMain, /migrate the moved branch/);
 });
 
+async function setTitleSync(root, value) {
+  const policy = defaultPolicy();
+  await writeFile(policyPath(root), `${JSON.stringify({ ...policy, context: { ...(policy.context ?? {}), title_sync: value } }, null, 2)}\n`);
+}
+
 const titleOf = (res) => (res.stdout ? JSON.parse(res.stdout).hookSpecificOutput?.sessionTitle : undefined);
 
-test('a Claude session that picks up the branch thread takes its title; one with nothing to pick up does not', async (t) => {
+test('with context.title_sync: true a Claude session that picks up the branch thread takes its title; one with nothing to pick up does not', async (t) => {
   const { root, dir } = await project(t);
+  await setTitleSync(root, true);
   assert.equal(titleOf(await prompt(root, 'sess-solo-0060', 'fix the parser bug')), undefined, 'no catch-up, no title');
   const transcript = join(dir, 'solo.jsonl');
   await writeFile(transcript, jsonl(editLines(root)));
@@ -285,17 +291,17 @@ test('a Claude session that picks up the branch thread takes its title; one with
   assert.equal(titleOf(await prompt(root, 'sess-join-0061', 'next step')), undefined, 'first prompt only');
 });
 
-test('title sync skips apps without a title field and stops with context.title_sync: false', async (t) => {
+test('title sync is off by default; when on it skips apps without a title field', async (t) => {
   const { root, dir } = await project(t);
   await claudeTurn(root, dir);
+  const byDefault = await prompt(root, 'sess-claude-0068', 'continue');
+  assert.match(context(byDefault), /Recent work on this branch/, 'the catch-up stays');
+  assert.equal(titleOf(byDefault), undefined, 'sessions keep their own titles by default');
+  await setTitleSync(root, true);
   const codex = await prompt(root, 'sess-codex-0070', 'continue', { codexUser: true });
   assert.match(context(codex), /Recent work on this branch/);
   assert.equal(titleOf(codex), undefined, 'Codex hooks have no title field');
-  const policy = defaultPolicy();
-  await writeFile(policyPath(root), `${JSON.stringify({ ...policy, context: { ...(policy.context ?? {}), title_sync: false } }, null, 2)}\n`);
-  const off = await prompt(root, 'sess-claude-0071', 'continue');
-  assert.match(context(off), /Recent work on this branch/, 'the catch-up stays');
-  assert.equal(titleOf(off), undefined);
+  assert.equal(titleOf(await prompt(root, 'sess-claude-0071', 'continue')), 'fix the parser bug', 'opted in: a Claude session takes the thread title');
 });
 
 test('a SessionStart card is byte-identical whether or not other sessions left work on the branch', async (t) => {
