@@ -459,8 +459,12 @@ test('embeddings warm exits non-zero with the provider error and hint when the p
 const FAKE_LAUNCHCTL = `#!/bin/sh
 echo "launchctl $*" >> "$MNEMA_FAKE_LOG"
 case "$1" in
-  print) [ -f "$MNEMA_FAKE_STATE/loaded-$(basename "$2")" ] ;;
-  bootstrap) touch "$MNEMA_FAKE_STATE/loaded-$(basename "$3" .plist)" ;;
+  print)
+    file="$MNEMA_FAKE_STATE/loaded-$(basename "$2")"
+    [ -f "$file" ] || exit 1
+    printf 'path = %s\n' "$(cat "$file")"
+    ;;
+  bootstrap) printf '%s\n' "$3" > "$MNEMA_FAKE_STATE/loaded-$(basename "$3" .plist)" ;;
   bootout) rm -f "$MNEMA_FAKE_STATE/loaded-$(basename "$2")" ;;
 esac
 `;
@@ -578,6 +582,15 @@ test('launchd schedule: single global agent is idempotent, registers project, ke
   assert.equal(status.installed, true);
   assert.deepEqual(status.schedulers.map((entry) => [entry.scheduler, entry.installed, entry.current, entry.loaded]), [['launchd', true, true, true]]);
   assert.deepEqual(status.projects.map((entry) => entry.root), [root]);
+
+  const otherContext = { ...context, home: join(user.home, 'independent-installation') };
+  const occupied = await installSchedule(null, { context: otherContext });
+  assert.match(occupied.error, /belongs to a different or unknown plist/);
+  assert.equal((await scheduleStatus(null, { context: otherContext })).schedulers[0].loaded, false);
+  const callsBeforeOtherUninstall = (await user.calls()).length;
+  await uninstallSchedule(null, { context: otherContext });
+  assert.doesNotMatch((await user.calls()).slice(callsBeforeOtherUninstall).join('\n'), /launchctl bootout/);
+  assert.equal((await scheduleStatus(root, { context })).schedulers[0].loaded, true);
 
   const removed = await uninstallSchedule(root, { context });
   assert.deepEqual(removed.changes.map((change) => change.result), ['removed', 'removed']);
