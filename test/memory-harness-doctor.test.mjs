@@ -1156,7 +1156,8 @@ test('runCodexDoctor detects missing/broken hooks, missing RTK hook, Cellar Node
 
   assert.equal(report.checks.hook_errors.ok, false);
   assert.equal(report.checks.hook_errors.hook_log_errors.length, 1);
-  assert.match(report.checks.hook_errors.hook_log_errors[0].message, /codex hook failed/);
+  assert.equal(report.checks.hook_errors.hook_log_errors[0].message, 'unattributed legacy hook error');
+  assert.equal(report.checks.hook_errors.hook_log_errors[0].harness, 'unknown');
 });
 
 test('runAntigravityDoctor detects Cellar Node paths in sibling bundles, missing/broken RTK, and invalid agents/rules/references/skills.json', async (t) => {

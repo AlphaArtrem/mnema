@@ -39,7 +39,7 @@ test('Codex project hooks install full parity events and guard exec_command / ap
   const codex = JSON.parse(await readFile(join(root, '.codex', 'hooks.json'), 'utf8'));
   assert.deepEqual(
     Object.keys(codex.hooks).sort(),
-    ['PreCompact', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStart', 'UserPromptSubmit'],
+    ['PreCompact', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit'],
   );
   assert.match(codex.hooks.SessionStart[0].matcher, /\bfork\b/);
   assert.equal(codex.hooks.PreCompact[0].matcher, 'manual|auto');

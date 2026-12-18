@@ -93,7 +93,7 @@ import { foldSupersession, readJsonlFile } from '../lib/memory/store.mjs';
 import { findArchived, runRetention } from '../lib/memory/retention.mjs';
 import { markSsotCompactDone } from '../lib/memory/ssot-migration.mjs';
 import { buildBootCard } from '../lib/memory/boot-card.mjs';
-import { cliName } from '../lib/memory/layout.mjs';
+import { cliName, resolveBrand, resolveStoreLayout } from '../lib/memory/layout.mjs';
 import { applyMcp, parseMcpClientList } from '../lib/memory/mcp-install.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
 import { buildResumeBrief, formatResumeList, listResumable } from '../lib/memory/resume.mjs';
@@ -120,6 +120,19 @@ const USAGE_HEADER = [
   'Usage:',
   '  mnema <command> --help       that command\'s usage only (also: mnema help <command>)',
 ];
+
+// The command index uses canonical spellings. Apply the active product's
+// names after selecting the relevant section so standalone help stays stable.
+function displayUsage(text) {
+  const brand = resolveBrand();
+  if (!brand.isAw) return text;
+  return text
+    .replaceAll('Mnema', 'AW Memory')
+    .replaceAll('~/\.mnema/', `~/${brand.userConfigDir}/`)
+    .replaceAll('.mnema/', `${resolveStoreLayout().dirPosix}/`)
+    .replaceAll('mnema-ledger', brand.mergeDriver)
+    .replace(/\bmnema(?= )/g, brand.cli);
+}
 
 function usageBody() {
   return [
@@ -394,7 +407,7 @@ function coreUsage() {
 
 // Full help: only for bare `mnema` and `mnema help`.
 function usage() {
-  return [...USAGE_HEADER, ...usageBody()].join('\n');
+  return displayUsage([...USAGE_HEADER, ...usageBody()].join('\n'));
 }
 
 // One entry per command form: a line starting `  mnema <cmd>` plus the
@@ -417,9 +430,9 @@ function commandUsage(command, subcommand) {
   if (subcommand && !subcommand.startsWith('-')) {
     const pattern = new RegExp(`^ {2}mnema ${command} (\\S*\\|)?${subcommand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\||\\s|$)`);
     const narrowed = blocks.filter((block) => pattern.test(block.lines[0]));
-    if (narrowed.length > 0) return ['Usage:', ...narrowed.flatMap((block) => block.lines)].join('\n');
+    if (narrowed.length > 0) return displayUsage(['Usage:', ...narrowed.flatMap((block) => block.lines)].join('\n'));
   }
-  return ['Usage:', ...blocks.flatMap((block) => block.lines)].join('\n');
+  return displayUsage(['Usage:', ...blocks.flatMap((block) => block.lines)].join('\n'));
 }
 
 // An error that reaches the top level prints one line naming the problem and
@@ -427,7 +440,7 @@ function commandUsage(command, subcommand) {
 function usageErrorText(error, args) {
   const first = String(error.message).split('\n')[0];
   const usageText = commandUsage(args[0], args[1]);
-  return usageText ? `${first}\n${usageText}` : `${first}\nRun mnema help for the command list.`;
+  return usageText ? `${first}\n${usageText}` : `${first}\nRun ${cliName()} help for the command list.`;
 }
 
 // Parses `kind:ref`, splitting at the first colon so URL refs keep theirs.
@@ -1004,7 +1017,7 @@ async function commandInit(options) {
     if (!result.ok) process.exitCode = 1;
     return;
   }
-  process.stdout.write('Run `mnema setup` to connect your apps.\n');
+  process.stdout.write(`Run \`${cliName()} setup\` to connect your apps.\n`);
 }
 
 async function commandStatus(options) {
@@ -1345,7 +1358,7 @@ async function commandCloseSession(options) {
   if (options.json) writeStructured(result);
   else process.stdout.write(result.text);
   if (!result.strict.passed) {
-    process.stderr.write(`mnema close-session: strict check failed (${result.strict.reason}).\n`);
+    process.stderr.write(`${cliName()} close-session: strict check failed (${result.strict.reason}).\n`);
     process.exitCode = SESSION_CLOSE_STRICT_EXIT_CODE;
   }
 }
@@ -1461,7 +1474,7 @@ function armHardStop(root, event) {
     seconds,
     onStop: async () => {
       const note = writeHookLog(root, event, 'error', `stopped by the ${seconds} s hard stop for background runs; a step did not finish`)
-        .catch((error) => process.stderr.write(`mnema ${event}: hard stop; hook.log not written: ${error.message}\n`));
+        .catch((error) => process.stderr.write(`${cliName()} ${event}: hard stop; hook.log not written: ${error.message}\n`));
       await Promise.race([note, new Promise((resolve) => setTimeout(resolve, 2000))]);
       hardStopProcess();
     },
@@ -1520,7 +1533,7 @@ async function commandFreshnessBackground(options) {
     await writeHookLog(options.root, 'freshness', result.ok ? 'info' : 'warn', result.summary);
   } catch (error) {
     await writeHookLog(options.root, 'freshness', 'error', error.message).catch((logError) => {
-      process.stderr.write(`mnema freshness: ${error.message}; hook.log not written: ${logError.message}\n`);
+      process.stderr.write(`${cliName()} freshness: ${error.message}; hook.log not written: ${logError.message}\n`);
     });
   }
 }
@@ -1582,7 +1595,7 @@ function reviewerForDecision(options) {
 
 async function commandReview(options) {
   const action = options.positional[0];
-  if (action === 'amend') throw new Error('amend is its own command: mnema amend <accepted-id> --statement <text> --reviewer agent|human');
+  if (action === 'amend') throw new Error(`amend is its own command: ${cliName()} amend <accepted-id> --statement <text> --reviewer agent|human`);
   if (action === 'auto') return commandReviewAuto(options);
   if (action === 'triage') return commandReviewTriage(options);
   if (action === 'digest') return commandReviewDigest(options);
@@ -1747,7 +1760,7 @@ async function commandResume(options) {
       process.stdout.write(`${JSON.stringify({ ok: true, threads }, null, 2)}\n`);
       return;
     }
-    process.stdout.write(`${formatResumeList(threads, { now })}\nmnema resume <id> prints a thread's brief.\n`);
+    process.stdout.write(`${formatResumeList(threads, { now })}\n${cliName()} resume <id> prints a thread's brief.\n`);
   });
 }
 
@@ -1826,7 +1839,7 @@ function renderDoctorText(report) {
     lines.push(`disputed ${dispute.detail}${describeDisputeEras(dispute.eras)} (both accepted and current; review and supersede one)`);
   }
   if (report.disputed.length > DISPUTE_REPORT_LIMIT) {
-    lines.push(`disputed: ${report.disputed.length - DISPUTE_REPORT_LIMIT} more pair(s) not shown; \`mnema doctor --json\` lists them all`);
+    lines.push(`disputed: ${report.disputed.length - DISPUTE_REPORT_LIMIT} more pair(s) not shown; \`${cliName()} doctor --json\` lists them all`);
   }
 
   for (const item of report.contradicted_by_doc.slice(0, DISPUTE_REPORT_LIMIT)) {
@@ -1844,7 +1857,7 @@ function renderDoctorText(report) {
   }
 
   for (const record of report.possibly_stale) {
-    lines.push(`possibly stale ${record.id}: ${record.type}/${record.scope}/${record.subject} (since ${record.freshness.since}; run mnema freshness recheck)`);
+    lines.push(`possibly stale ${record.id}: ${record.type}/${record.scope}/${record.subject} (since ${record.freshness.since}; run ${cliName()} freshness recheck)`);
   }
 
   for (const entry of report.self_repair.repairs) lines.push(`self-repair: ${describeRepair(entry)}`);
@@ -2169,7 +2182,7 @@ async function runSetupCommand(options, { prompts }) {
 async function commandSetupWizard(options, { tty }) {
   const shared = { yes: options.yes, dryRun: options.dryRun, json: options.json, user: options.user };
   if (options.setup?.interactive && options.json) {
-    process.stderr.write('mnema setup: --interactive and --json cannot be combined, because prompts need the screen. Use --yes or --apps with --json.\n');
+    process.stderr.write(`${cliName()} setup: --interactive and --json cannot be combined, because prompts need the screen. Use --yes or --apps with --json.\n`);
     process.exitCode = 2;
     return;
   }
@@ -2199,7 +2212,7 @@ async function commandSetup(options) {
   if (!hasTargets) {
     const shared = { yes: options.yes, dryRun: options.dryRun, json: options.json, user: options.user };
     if (wantsWizard(options.setup, shared, { tty })) return commandSetupWizard(options, { tty });
-    process.stderr.write('Tip: run `mnema setup --yes` to connect the apps found on this computer, or `mnema setup --interactive` to choose.\n');
+    process.stderr.write(`Tip: run \`${cliName()} setup --yes\` to connect the apps found on this computer, or \`${cliName()} setup --interactive\` to choose.\n`);
   }
   const rawTargets = options.positional.flatMap((item) => String(item).split(',')).map((s) => s.trim()).filter(Boolean);
   const expanded = rawTargets.length === 0
@@ -2226,7 +2239,7 @@ async function commandSetup(options) {
     }
     const payload = { ok: true, action: 'install', user: true, dry_run: dryRun, targets: harnessTargets, changes };
     if (options.json) writeStructured(payload);
-    else process.stdout.write(renderHookChanges({ ok: true, action: 'install', dry_run: dryRun, bin: '', changes }, { heading: `# Mnema User Setup${dryRun ? ' (dry run)' : ''}` }));
+    else process.stdout.write(renderHookChanges({ ok: true, action: 'install', dry_run: dryRun, bin: '', changes }, { heading: `# ${resolveBrand().isAw ? 'AW Memory' : 'Mnema'} User Setup${dryRun ? ' (dry run)' : ''}` }));
     if (!options.json && !dryRun && harnessTargets.includes('codex')) process.stdout.write(`\n${CODEX_APPROVAL}\n`);
     return;
   }
@@ -2237,7 +2250,7 @@ async function commandSetup(options) {
     : [];
   const combined = { ...hookResult, targets, changes: [...hookResult.changes, ...extraChanges] };
   if (options.json) writeStructured(combined);
-  else process.stdout.write(renderHookChanges(combined, { heading: `# Mnema Project Setup${dryRun ? ' (dry run)' : ''}` }));
+  else process.stdout.write(renderHookChanges(combined, { heading: `# ${resolveBrand().isAw ? 'AW Memory' : 'Mnema'} Project Setup${dryRun ? ' (dry run)' : ''}` }));
   if (!options.json && !dryRun && targets.includes('codex')) process.stdout.write(`\n${CODEX_APPROVAL}\n`);
 }
 
@@ -2250,7 +2263,7 @@ async function commandUpkeepBackground(options) {
     await writeHookLog(options.root, 'upkeep', result.ok ? 'info' : 'warn', result.summary);
   } catch (error) {
     await writeHookLog(options.root, 'upkeep', 'error', error.message).catch((logError) => {
-      process.stderr.write(`mnema upkeep: ${error.message}; hook.log not written: ${logError.message}\n`);
+      process.stderr.write(`${cliName()} upkeep: ${error.message}; hook.log not written: ${logError.message}\n`);
     });
   }
 }
@@ -2278,11 +2291,11 @@ async function commandUpkeepAll(options) {
       if (!result.ok) {
         for (const entry of result.results.filter((item) => !item.ok)) {
           const reason = entry.repair_error ?? entry.error ?? entry.upkeep?.summary ?? 'upkeep failed';
-          process.stderr.write(`mnema upkeep --all: ${entry.root}: ${reason}\n`);
+          process.stderr.write(`${cliName()} upkeep --all: ${entry.root}: ${reason}\n`);
         }
       }
     } catch (error) {
-      process.stderr.write(`mnema upkeep --all: ${error.message}\n`);
+      process.stderr.write(`${cliName()} upkeep --all: ${error.message}\n`);
     }
     return undefined;
   }
@@ -2467,12 +2480,12 @@ async function main() {
   const helpTopic = command === 'help' ? options.positional[0] : (options.help ? command : null);
   if (helpTopic && !['--help', '-h'].includes(helpTopic)) {
     const text = commandUsage(helpTopic, command === 'help' ? options.positional[1] : options.positional[0]);
-    if (!text) throw new Error(`Unknown command: ${helpTopic}. Run mnema help for the command list.`);
+    if (!text) throw new Error(`Unknown command: ${helpTopic}.`);
     process.stdout.write(`${text}\n`);
     return;
   }
   if (options.help || !command || command === 'help' || ['--help', '-h'].includes(command)) {
-    process.stdout.write(`${options.all ? usage() : coreUsage()}\n`);
+    process.stdout.write(`${options.all ? usage() : displayUsage(coreUsage())}\n`);
     return;
   }
 
@@ -2586,7 +2599,7 @@ if (argv[0] === 'merge-driver') {
     try {
       process.exitCode = await runMergeDriverCli(argv.slice(1));
     } catch (error) {
-      process.stderr.write(`mnema merge-driver: ${error.message}\n`);
+      process.stderr.write(`${cliName()} merge-driver: ${error.message}\n`);
       process.exitCode = 1;
     }
   }
@@ -2598,7 +2611,7 @@ if (argv[0] === 'merge-driver') {
   const maxMs = Number.parseInt(process.env.MNEMA_HOOK_MAX_MS ?? '', 10);
   if (Number.isInteger(maxMs) && maxMs > 0) {
     setTimeout(() => {
-      process.stderr.write(`mnema hook: stopped after MNEMA_HOOK_MAX_MS=${maxMs}\n`);
+      process.stderr.write(`${cliName()} hook: stopped after MNEMA_HOOK_MAX_MS=${maxMs}\n`);
       process.exit(0);
     }, maxMs).unref();
   }
@@ -2614,7 +2627,7 @@ if (argv[0] === 'merge-driver') {
     } else if (argv.includes('--opencode') || argv.includes('--opencode-user')) {
       process.stdout.write(opencodeEmptyStdout(argv[1]));
     }
-    process.stderr.write(`mnema hook: ${error.message} (continuing)\n`);
+    process.stderr.write(`${cliName()} hook: ${error.message} (continuing)\n`);
     process.exitCode = 0;
   }
 } else {
