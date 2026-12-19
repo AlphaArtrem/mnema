@@ -586,7 +586,11 @@ test('launchd schedule: single global agent is idempotent, registers project, ke
   const otherContext = { ...context, home: join(user.home, 'independent-installation') };
   const occupied = await installSchedule(null, { context: otherContext });
   assert.match(occupied.error, /belongs to a different or unknown plist/);
-  assert.equal((await scheduleStatus(null, { context: otherContext })).schedulers[0].loaded, false);
+  assert.deepEqual(occupied.changes, []);
+  const otherStatus = await scheduleStatus(null, { context: otherContext });
+  assert.equal(otherStatus.script.installed, false);
+  assert.equal(otherStatus.schedulers[0].installed, false);
+  assert.equal(otherStatus.schedulers[0].loaded, false);
   const callsBeforeOtherUninstall = (await user.calls()).length;
   await uninstallSchedule(null, { context: otherContext });
   assert.doesNotMatch((await user.calls()).slice(callsBeforeOtherUninstall).join('\n'), /launchctl bootout/);
