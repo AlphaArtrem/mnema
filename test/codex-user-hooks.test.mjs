@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { applyHooks, applyUserHooks, stableNodePath } from '../lib/memory/hook-install.mjs';
+import { describeCodexHookObservations, readCodexHookObservations } from '../lib/memory/codex-hook-observations.mjs';
 import { writeAttempt } from '../lib/memory/attempts.mjs';
 import { triggerAutoReview } from '../lib/memory/auto-review.mjs';
 import { PROMPT_CONTEXT_BUDGET, runHook, SESSION_START_DELTA_LINE } from '../lib/memory/hooks.mjs';
@@ -73,7 +74,7 @@ test('Codex CLI-targeted user installation is byte-stable and touches only its o
   assert.equal(cliHooks('install', env).changes[0].result, 'updated');
   const installed = await readFile(settings, 'utf8');
   const hooks = JSON.parse(installed).hooks;
-  assert.deepEqual(Object.keys(hooks).sort(), ['PreCompact', 'PreToolUse', 'SessionStart', 'Stop', 'SubagentStart', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(hooks).sort(), ['PreCompact', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
   assert.match(hooks.SessionStart[0].matcher, /\bfork\b/);
   assert.equal(hooks.PreCompact[0].matcher, 'manual|auto');
   for (const group of Object.values(hooks)) {
@@ -425,9 +426,35 @@ test('Codex user Stop captures once alongside a legacy Stop and keeps the projec
   assert.equal(spawned.length, spawnedAfterFirst + 1, 'the policy starts background review');
   const legacy = await runHook('stop', JSON.stringify(input), opts);
   assert.equal(legacy.exitCode, 0);
+  const close = await runHook('session-end', JSON.stringify({ ...input, hook_event_name: 'SessionEnd' }), { ...opts, codexUser: true });
+  assert.deepEqual(close, { exitCode: 0, stdout: '', stderr: '' });
   assert.equal(await readFile(inbox, 'utf8'), captured);
   const hookLog = await readFile(join(root, '.mnema', 'cache', 'hook.log'), 'utf8');
   assert.equal((hookLog.match(/captured \d+ candidate/g) ?? []).length, 1);
+});
+
+test('Codex telemetry records only fixed metadata and separates invocation from trust and delivery', async (t) => {
+  const root = await fixture(t);
+  await initMemoryProject(root);
+  const opts = { cwd: root, env: cleanEnv(), codexUser: true };
+  const hook = await runHook('pre-tool-use', JSON.stringify({
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Bash',
+    tool_input: { command: 'echo DO-NOT-LOG-FIXTURE-COMMAND' },
+    cwd: root,
+  }), opts);
+  assert.equal(hook.exitCode, 0);
+  const cache = join(root, '.mnema', 'cache');
+  const events = await readCodexHookObservations(cache, 0);
+  assert.deepEqual(events.PreToolUse.last_success, {
+    time: events.PreToolUse.last_success.time, result: 'valid', output: 'empty', tool: 'Bash', delivery: 'unverified',
+  });
+  assert.doesNotMatch(await readFile(join(cache, 'hook.log'), 'utf8'), /DO-NOT-LOG-FIXTURE-COMMAND/);
+  const configured = [['PreToolUse', ['fixture command']]];
+  const describe = native => describeCodexHookObservations(configured, native, events).PreToolUse.state;
+  assert.equal(describe([{ command: 'fixture command', trustStatus: 'trusted', enabled: true }]), 'invoked_delivery_unverified');
+  assert.equal(describe([{ command: 'fixture command', trustStatus: 'modified', enabled: true }]), 'untrusted');
+  assert.equal(describe([{ command: 'fixture command', trustStatus: 'trusted', enabled: false }]), 'disabled');
 });
 
 for (const trigger of ['manual', 'auto']) {

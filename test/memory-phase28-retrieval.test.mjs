@@ -289,6 +289,9 @@ test('D3: doctor and the disputed map agree, and an unrelated pair is not a disp
 // ---------------------------------------------------------------------------
 // D4: what the briefing picks, and why
 
+// Keep the fixture's expiry and query range in the future on every run.
+const BRIEFING_AS_OF = new Date('2026-09-21T00:00:00Z');
+
 function briefingMemory() {
   return [
     // A retention setting whose only date is in the future. It used to lead
@@ -357,7 +360,7 @@ function briefingMemory() {
 
 test('D4: a date in the future is not freshness, so the briefing leads with live state and a real trap', async () => {
   const root = await fixtureProject(briefingMemory());
-  const boot = await bootMemory(root, { budget: 4000 });
+  const boot = await bootMemory(root, { budget: 4000, now: BRIEFING_AS_OF });
   assert.equal(boot.ok, true);
 
   const section = (title) => boot.text.split(`## ${title}`)[1]?.split('\n##')[0] ?? '';
@@ -368,7 +371,7 @@ test('D4: a date in the future is not freshness, so the briefing leads with live
   assert.ok(leads(section('Traps (known ways this project bites)'), 'mem_trap_live', 'mem_filter'));
 
   // With room for one record per section, the future-dated pair drops out.
-  const tight = await bootMemory(root, { budget: 1500 });
+  const tight = await bootMemory(root, { budget: 1500, now: BRIEFING_AS_OF });
   assert.match(tight.text, /mem_live_roster/);
   assert.match(tight.text, /mem_trap_live/);
   assert.equal(tight.text.includes('mem_retention'), false);
@@ -377,7 +380,7 @@ test('D4: a date in the future is not freshness, so the briefing leads with live
 
 test('D4: the standing operator boundary comes before a one-off task that merely says "never"', async () => {
   const root = await fixtureProject(briefingMemory());
-  const boot = await bootMemory(root, { budget: 4000 });
+  const boot = await bootMemory(root, { budget: 4000, now: BRIEFING_AS_OF });
   const boundary = boot.text.split('## Operator Boundary (the operator does this, not you)')[1].split('\n##')[0];
   assert.match(boundary, /mem_boundary/);
   assert.equal(boundary.indexOf('mem_task') === -1 || boundary.indexOf('mem_boundary') < boundary.indexOf('mem_task'), true);
@@ -385,14 +388,14 @@ test('D4: the standing operator boundary comes before a one-off task that merely
 
 test('D4: a fact from a handoff document reaches the handoff section without saying so in its subject', async () => {
   const root = await fixtureProject(briefingMemory());
-  const boot = await bootMemory(root, { budget: 4000 });
+  const boot = await bootMemory(root, { budget: 4000, now: BRIEFING_AS_OF });
   const handoff = boot.text.split('## Handoff And Next Steps (what changed recently)')[1].split('\n##')[0];
   assert.match(handoff, /mem_handoff/);
 });
 
 test('D4: boot --explain says what each section chose and what it nearly chose', async () => {
   const root = await fixtureProject(briefingMemory());
-  const boot = await bootMemory(root, { budget: 1500, explain: true });
+  const boot = await bootMemory(root, { budget: 1500, explain: true, now: BRIEFING_AS_OF });
   assert.match(boot.text, /## Briefing selection/);
   assert.match(boot.text, /Current State \(what is live or configured now\)\n\n\d+ candidate\(s\), \d+ shown\./);
   assert.match(boot.text, /mem_boundary chosen: newest date it is about 2026-09-02, severe wording, standing boundary/);
@@ -403,7 +406,7 @@ test('D4: boot --explain says what each section chose and what it nearly chose',
   // And an empty section says why it is empty.
   assert.match(boot.text, /Invariants \(rules that must keep holding\)\n\n0 candidate\(s\), 0 shown\.\nEmpty: no current accepted record belongs to this section\./);
 
-  const explain = explainBootSelection(briefingMemory(), { budget: 4000, now: new Date('2026-09-21T00:00:00Z') });
+  const explain = explainBootSelection(briefingMemory(), { budget: 4000, now: BRIEFING_AS_OF });
   assert.equal(explain.eligible, 7);
   const state = explain.sections.find((section) => section.title.startsWith('Current State'));
   assert.equal(state.records[0].id, 'mem_live_roster');
