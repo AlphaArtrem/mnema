@@ -36,13 +36,16 @@ test('Codex project hooks install full parity events and guard exec_command / ap
   assert.equal(memoryPaths(root).dir, join(root, '.mnema'));
 
   await applyHooks(root, { action: 'install', targets: ['codex'] });
-  const codex = JSON.parse(await readFile(join(root, '.codex', 'hooks.json'), 'utf8'));
+  const settings = join(root, '.codex', 'hooks.json');
+  const codex = JSON.parse(await readFile(settings, 'utf8'));
   assert.deepEqual(
     Object.keys(codex.hooks).sort(),
     ['PreCompact', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit'],
   );
   assert.match(codex.hooks.SessionStart[0].matcher, /\bfork\b/);
   assert.equal(codex.hooks.PreCompact[0].matcher, 'manual|auto');
+  assert.equal(codex.hooks.SessionEnd[0].hooks[0].timeout, 3);
+  assert.equal(codex.hooks.Stop[0].hooks[0].timeout, 30);
   assert.match(codex.hooks.PreToolUse[0].matcher, /\bexec_command\b/);
   assert.match(codex.hooks.PreToolUse[0].matcher, /\bapply_patch\b/);
   for (const groups of Object.values(codex.hooks)) {
@@ -51,6 +54,15 @@ test('Codex project hooks install full parity events and guard exec_command / ap
       assert.ok(typeof hook.commandWindows === 'string' && hook.commandWindows.includes('MNEMA_BIN'));
     }
   }
+
+  const legacy = structuredClone(codex);
+  legacy.hooks.SessionEnd[0].hooks[0].timeout = 30;
+  const otherSessionEnd = { hooks: [{ type: 'command', command: 'echo project cleanup', timeout: 1 }] };
+  legacy.hooks.SessionEnd.unshift(otherSessionEnd);
+  await writeFile(settings, JSON.stringify(legacy));
+  await applyHooks(root, { action: 'install', targets: ['codex'] });
+  codex.hooks.SessionEnd.unshift(otherSessionEnd);
+  assert.deepEqual(JSON.parse(await readFile(settings, 'utf8')), codex);
 
   await writeStageOrHandoff(root, 'state', 'codex parity stage');
   await writeAttempt(root, { idea: 'parallel workers', thread: 'billing', verdict: 'disproved', result: 'duplicate charges' });

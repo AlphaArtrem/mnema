@@ -77,6 +77,8 @@ test('Codex CLI-targeted user installation is byte-stable and touches only its o
   assert.deepEqual(Object.keys(hooks).sort(), ['PreCompact', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
   assert.match(hooks.SessionStart[0].matcher, /\bfork\b/);
   assert.equal(hooks.PreCompact[0].matcher, 'manual|auto');
+  assert.equal(hooks.SessionEnd[0].hooks[0].timeout, 3);
+  assert.equal(hooks.Stop.at(-1).hooks[0].timeout, 30);
   for (const group of Object.values(hooks)) {
     const mnemaEntry = group.at(-1).hooks[0];
     assert.ok(mnemaEntry.command.includes(stableNodePath()));
@@ -84,12 +86,23 @@ test('Codex CLI-targeted user installation is byte-stable and touches only its o
     assert.match(mnemaEntry.commandWindows, /-LiteralPath/);
     assert.match(mnemaEntry.commandWindows, /--codex-user.*# MNEMA_CODEX_USER_HOOK$/);
   }
+
+  const legacy = JSON.parse(installed);
+  legacy.hooks.SessionEnd[0].hooks[0].timeout = 30;
+  const otherSessionEnd = { hooks: [{ type: 'command', command: 'echo user cleanup', timeout: 1 }] };
+  legacy.hooks.SessionEnd.unshift(otherSessionEnd);
+  await writeFile(settings, JSON.stringify(legacy));
+  assert.equal(cliHooks('install', env).changes[0].result, 'updated');
+  const upgraded = await readFile(settings, 'utf8');
+  hooks.SessionEnd.unshift(otherSessionEnd);
+  assert.deepEqual(JSON.parse(upgraded).hooks, hooks);
+
   assert.equal(cliHooks('install', env).changes[0].result, 'unchanged');
-  assert.equal(await readFile(settings, 'utf8'), installed);
+  assert.equal(await readFile(settings, 'utf8'), upgraded);
   await assert.rejects(readFile(join(home, '.claude', 'settings.json')), { code: 'ENOENT' });
 
   assert.equal(cliHooks('uninstall', env).changes[0].result, 'removed');
-  assert.deepEqual(await readJson(settings), other);
+  assert.deepEqual(await readJson(settings), { ...other, hooks: { ...other.hooks, SessionEnd: [otherSessionEnd] } });
   assert.equal(cliHooks('uninstall', env).changes[0].result, 'unchanged');
 });
 
