@@ -77,6 +77,8 @@ test('Codex CLI-targeted user installation is byte-stable and touches only its o
   assert.deepEqual(Object.keys(hooks).sort(), ['PreCompact', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
   assert.match(hooks.SessionStart[0].matcher, /\bfork\b/);
   assert.equal(hooks.PreCompact[0].matcher, 'manual|auto');
+  assert.equal(hooks.SessionEnd[0].hooks[0].timeout, 3);
+  assert.equal(hooks.Stop.at(-1).hooks[0].timeout, 30);
   for (const group of Object.values(hooks)) {
     const mnemaEntry = group.at(-1).hooks[0];
     assert.ok(mnemaEntry.command.includes(stableNodePath()));

@@ -43,6 +43,8 @@ test('Codex project hooks install full parity events and guard exec_command / ap
   );
   assert.match(codex.hooks.SessionStart[0].matcher, /\bfork\b/);
   assert.equal(codex.hooks.PreCompact[0].matcher, 'manual|auto');
+  assert.equal(codex.hooks.SessionEnd[0].hooks[0].timeout, 3);
+  assert.equal(codex.hooks.Stop[0].hooks[0].timeout, 30);
   assert.match(codex.hooks.PreToolUse[0].matcher, /\bexec_command\b/);
   assert.match(codex.hooks.PreToolUse[0].matcher, /\bapply_patch\b/);
   for (const groups of Object.values(codex.hooks)) {
