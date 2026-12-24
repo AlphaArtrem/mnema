@@ -105,6 +105,7 @@ First public release.
 
 ### Fixed
 
+- A Claude Code subagent that changed files without recording anything is now asked once to record it. Claude marks every line of a subagent's transcript as a side chain, and the check skipped those lines.
 - The context watchdog says "handoff complete; /clear is safe" only for a handoff this session wrote. Before, a complete handoff from another session on the same project was enough, although this session's work was not saved.
 - After a Claude Code compaction the watchdog no longer reports the context size from before it.
 - An `attempt` command wrapped over several lines counts as a memory write, so the save reminder does not ask again.
