@@ -288,6 +288,33 @@ test('a quote found in a rewritten section sends the record to recheck', async (
   assert.equal(item.entries[0].ref, 'docs/tools.md:6');
 });
 
+test('a fact that left its section is not judged by that section', async () => {
+  const root = await project();
+  const ops = (limits, production) => writeProjectFile(root, 'docs/ops.md', lines('# Ops', '## Limits', limits, '## Production', production));
+  const commit = async () => { await git(root, ['add', 'docs/ops.md']); await git(root, ['commit', '-q', '-m', 'Edit ops']); };
+  await ops('Region: north.', 'Production runs workers: 8');
+  await commit();
+  await autoAccept(root, [record('mem_ops', { section: 'Ops > Production', evidence: cites('docs/ops.md:5', 'workers: 8') })]);
+  await ops('Production runs workers: 8', 'See Limits.');
+  await commit();
+  await checkFreshness(root, { now: NOW });
+  assert.equal((await recheckFreshness(root, { now: NOW, noAi: true })).counts.reconfirmed, 1);
+  await ops('Production runs workers: 4', 'See Limits.');
+  await commit();
+  assert.match((await runBackgroundFreshness(root, { head: true, now: LATER })).summary, /1 possibly stale/);
+});
+
+test('restoring the cited lines clears the flag after an escalation', async () => {
+  const root = await project();
+  const accepted = await humanAccepted(root, record('mem_escalated', { type: 'decision', evidence: [{ kind: 'file', ref: 'docs/build.md:3', observed_at: T0 }] }));
+  await writeFile(join(root, '.mnema', 'events.jsonl'), toJsonl([accepted]), 'utf8');
+  await writeProjectFile(root, 'docs/build.md', FILES['docs/build.md'].replace('Run npm', 'First run npm'));
+  assert.deepEqual((await checkFreshness(root, { now: NOW })).possibly_stale, ['mem_escalated']);
+  assert.equal((await recheckFreshness(root, { now: NOW, noAi: true })).counts.escalated, 1);
+  await writeProjectFile(root, 'docs/build.md', FILES['docs/build.md']);
+  assert.deepEqual((await checkFreshness(root, { now: LATER })).possibly_stale, []);
+});
+
 test('a flag set on a renamed file is not cleared by a look-alike on the same line', async () => {
   const root = await project();
   await writeProjectFile(root, 'old.yml', lines('production:', '  workers: 8', 'staging:', '  workers: 8', 'region: north', 'owner: platform'));
