@@ -718,3 +718,27 @@ test('the turn that shows the resume list, commands included, does not keep the 
   }
   assert.equal((await listThreads(root, { status: 'open' })).length, 1, 'no thread was made for showing the list');
 });
+
+test('work done in the turn that asked for the resume list is still saved', async (t) => {
+  const { root, dir } = await project(t);
+  await prompt(root, 'sess-claude-0230', 'resume');
+  const transcript = join(dir, 'work.jsonl');
+  await writeFile(transcript, jsonl([use('l1', 'Bash', { command: '"$HOME/.agents/bin/aw-memory" resume' }), result('l1'), use('b1', 'Bash', { command: 'npm test' }), result('b1')]));
+  await stop(root, 'sess-claude-0230', transcript);
+  const { events } = await checkpoints(root);
+  assert.equal(events.length, 1);
+  assert.ok(events[0].commands.includes('npm test'));
+});
+
+test('a headless Cursor chat that only asked for the list can be continued into the picked thread', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir);
+  const id = await latestThread(root);
+  const transcript = join(dir, 'headless.jsonl');
+  await writeFile(transcript, jsonl([cursorUser('resume'), cursorShell('aw-memory resume')]));
+  const opts = { cursor: true, cursorUser: true };
+  await runHook('session-end', JSON.stringify({ conversation_id: 'cur-0240', session_id: 'cur-0240', transcript_path: transcript }), { root, env: env(), spawnImpl: noopSpawn, ...opts });
+  await prompt(root, 'cur-0240', resumeText(id), opts);
+  assert.equal((await readHookState(root)).sessions['cur-0240'].resumed_thread, id);
+  assert.equal((await listThreads(root, { status: 'open' })).length, 1);
+});
