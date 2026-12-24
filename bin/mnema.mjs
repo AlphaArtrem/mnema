@@ -100,7 +100,7 @@ import { applyMcp, parseMcpClientList } from '../lib/memory/mcp-install.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
 import { buildResumeBrief, formatResumeList, listResumable } from '../lib/memory/resume.mjs';
 import { appendThreadEvent, closeThread, createThread, forkThread, listThreads, readThread, sweepThreads } from '../lib/memory/threads.mjs';
-import { currentHandoff, currentStage, handoffCompleteness, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
+import { currentHandoff, currentHandoffStatus, currentStage, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, resolveBranchOnlyBranches, writeAttempt } from '../lib/memory/attempts.mjs';
 import {
   applyCursorExtras,
@@ -1695,8 +1695,7 @@ async function commandStageOrHandoff(options, kind) {
 
   if (text === undefined) {
     if (kind === 'handoff' && options.check) {
-      const current = await currentHandoff(options.root);
-      const status = handoffCompleteness(current);
+      const { handoff: current, status } = await currentHandoffStatus(options.root);
       if (options.json) {
         process.stdout.write(`${JSON.stringify({ ok: status.complete, complete: status.complete, missing: status.missing, present: status.present, handoff: current }, null, 2)}\n`);
       } else if (!current) {
@@ -1720,13 +1719,16 @@ async function commandStageOrHandoff(options, kind) {
 
   const result = await withOneLineErrors(() => writeStageOrHandoff(options.root, kind, text, { evidenceDir: options.evidenceDir }));
   if (!result.ok) printDiagnosticsAndExit(result.diagnostics);
+  // Named now, while the writer still has the context to add them.
+  const missing = kind === 'handoff' ? (await currentHandoffStatus(options.root)).status.missing : [];
   if (options.json) {
-    process.stdout.write(`${JSON.stringify({ ok: true, changed: result.changed, [name]: result.record, superseded: result.superseded }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: true, changed: result.changed, [name]: result.record, superseded: result.superseded, ...(kind === 'handoff' ? { missing } : {}) }, null, 2)}\n`);
   } else if (result.changed) {
     process.stdout.write(`Recorded ${name} ${result.record.id}${result.superseded ? ` (supersedes ${result.superseded})` : ''}.\n`);
   } else {
     process.stdout.write(`Unchanged: the current ${name} already says this (${result.record.id}).\n`);
   }
+  if (missing.length > 0 && !options.json) process.stdout.write(`Not in it yet: ${missing.join(', ')}. Write each as \`Name: value\`.\n`);
 }
 
 // Shortens an over-length attempt field at a word boundary (ending in an

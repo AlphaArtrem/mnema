@@ -8,6 +8,7 @@ First public release.
 
 ### Added
 
+- `mnema handoff` names the fields that are missing as soon as it is written (`missing` in JSON). `Next:`, `Open:`, `Remaining:` and similar lines count as the open tasks, and a stage saved with `mnema stage` within 24 hours of the handoff counts as its stage, so the context reminder no longer calls such a handoff incomplete.
 - `mnema attempt --closes <id>` finishes a running attempt that was recorded under a different idea. The id must be a current running attempt of the same thread. The similar-idea warning names the option and the id, and the output lists every record it superseded (`closed` in JSON).
 - `mnema show <id> [<id>…]` prints the full record as text: status, freshness, disputes, dates, statement, each evidence entry with its check result, and supersession links. `--json` prints the stored record, or an array for several ids.
 - `mnema resume <id>` lists hand-off notes with their ids next to the checkpoints (it showed only the newest, as the last prompt), and `thread note` says when a text was cut.
@@ -104,6 +105,7 @@ First public release.
 
 ### Fixed
 
+- The session card shows failing tests right after the next command, also when the handoff leaves out another field. They could be cut off.
 - Freshness: cited lines count as unchanged, or moved, only when everything above them is unchanged too; the same text or quote elsewhere in the file is no longer enough, nor is it when a line added above mentions the same thing. A fact reconfirmed away from its cited lines is watched through the whole file. A section verified before it was committed is not compared with the committed text. A pull of more than 2,000 files runs a full check.
 - After a fast-forward pull, freshness checks the files of every incoming commit. The hook reported the merge as a commit, so only the last one was checked. The commit range is fixed when the hook runs, so a second pull cannot replace it.
 - Two threads that test the same idea keep separate attempts. Recording it in one no longer replaces the other's.
