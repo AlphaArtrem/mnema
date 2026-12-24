@@ -68,10 +68,10 @@ async function createRepoWithMemory(t, { customStoreDir = null } = {}) {
         } catch {
           // Best-effort cleanup if already removed.
         }
-        await rm(wt, { recursive: true, force: true });
+        await rm(wt, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       }
     }
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   git(root, 'init', '-q', '-b', 'main');
@@ -105,7 +105,7 @@ async function addWorktree(t, repo, relOrAbsPath, branch, { external = false } =
           // Already removed.
         }
       }
-      await rm(parent, { recursive: true, force: true });
+      await rm(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     });
   } else {
     await mkdir(join(target, '..'), { recursive: true });
@@ -494,7 +494,7 @@ test('post-merge ignores stale origin_worktree and reads root; unregistered orig
   const repo = await createRepoWithMemory(t);
   const wtB = await addWorktree(t, repo, null, 'feat/security-check', { external: true });
   const forgedDir = await realpath(await mkdtemp(join(tmpdir(), 'mnema-c3-forged-')));
-  t.after(() => rm(forgedDir, { recursive: true, force: true }));
+  t.after(() => rm(forgedDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
   await mkdir(join(wtB, 'src'), { recursive: true });
   await writeFile(join(wtB, 'src', 'check.js'), 'export const val = "merged-truth";\n', 'utf8');
@@ -613,7 +613,7 @@ test('gitTreeFileExists and readGitBlob reject git symlinks (120000), oversized 
 
 test('boot when main lacks a store does not create hook-state.json', async (t) => {
   const main = await realpath(await mkdtemp(join(tmpdir(), 'mnema-c3-nostore-')));
-  t.after(() => rm(main, { recursive: true, force: true }));
+  t.after(() => rm(main, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   git(main, 'init', '-q', '-b', 'main');
   git(main, 'commit', '-q', '--allow-empty', '-m', 'init');
 

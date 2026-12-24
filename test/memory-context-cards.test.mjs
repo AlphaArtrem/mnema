@@ -132,6 +132,28 @@ test('a handoff older than the stage is marked stale; a newer one is not', () =>
   assert.doesNotMatch(fresh, /older than stage/);
 });
 
+test('a stage saved in the same session close does not mark the handoff stale', () => {
+  const handoff = { text: '1. do x', created_at: '2026-12-03T10:00:00Z' };
+  const cardWithStageAt = (created_at) => buildBootCard({ stage: { text: 'Now', created_at }, handoff });
+  assert.doesNotMatch(cardWithStageAt('2026-12-03T10:00:05Z'), /older than stage/);
+  assert.match(cardWithStageAt('2026-12-03T10:11:00Z'), /older than stage/);
+});
+
+test('another labelled line after the next command does not hide the command', () => {
+  const fields = 'Stage: s\nOpen tasks: a\nFiles touched: none\nFailing tests: none\n';
+  const commandLine = (text) => buildBootCard({ handoff: { text, created_at: '2026-12-03T10:00:00Z' } })
+    .split('\n').find((line) => line.startsWith('Next command:'));
+  for (const start of [fields, '']) {
+    assert.equal(commandLine(`${start}Next command: npm test\nTrap: git pull hides failures`), 'Next command: npm test');
+    assert.equal(commandLine(`${start}Next command: npm test\nNext: open the PR`), 'Next command: npm test');
+    assert.equal(commandLine(`${start}Next command: npm test\nRun id: 123`), 'Next command: npm test');
+    // Still one command: only the full handoff is safe to copy.
+    for (const command of ['npm test\nnpm run build', 'npm test\nThen run: npm run build', 'npm test\nFinally: npm run build', 'npm test\nAlso run: npm run build', 'npm test\nRun: npm run build', 'git commit -m "x\nFixes: y"', 'cat <<EOF\nname: y\nEOF', 'npm test \\\nTrap: y']) {
+      assert.equal(commandLine(`${start}Next command: ${command}`), 'Next command: see full handoff.', command);
+    }
+  }
+});
+
 test('card dates use the UTC day', () => {
   const script = "import { localDay } from '../lib/memory/boot-card.mjs'; console.log(localDay('2026-12-03T20:00:00Z'));";
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {

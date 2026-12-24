@@ -322,7 +322,7 @@ test('warn mode: a note once per doc per session, never for code, instruction fi
   assert.equal(first.exitCode, 0);
   assert.match(first.context, /`docs\/traps\.md` is an internal human doc\./);
   assert.match(first.context, /Keep project context and updates in memory: run `(node .*mnema\.mjs|.*\/\.mnema\/bin\/mnema) search "<topic>"`/);
-  assert.match(first.context, /Read or write internal docs only when the user explicitly asks in the current turn\./);
+  assert.match(first.context, /Read or write internal docs only when the user explicitly asks for it in this session\./);
   assert.equal((await hook(root, 'pre-tool-use', read('s1', join(root, 'docs', 'traps.md')))).stdout, '', 'at most once per doc');
   const other = await hook(root, 'pre-tool-use', read('s1', join(root, 'docs', 'handoff.md')));
   assert.match(other.context, /`docs\/handoff\.md` is an internal human doc/);

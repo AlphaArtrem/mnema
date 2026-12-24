@@ -290,3 +290,20 @@ test('userPromptSubmitHook detects same-second handoff writes via created_at + p
   assert.ok(state.sessions['same-sec'].watchdog.completed_at);
   assert.equal(state.sessions['same-sec'].watchdog.pre_handoff_id, old.record.id);
 });
+
+test('the watchdog speaks again when the context refills after a compaction', async (t) => {
+  const root = await fixture(t);
+  await initMemoryProject(root);
+  const transcript = join(root, 'transcript.jsonl');
+  const promptAt = async (tokens) => {
+    await writeFile(transcript, `${claudeLine(tokens)}\n`, 'utf8');
+    const result = await runHook('user-prompt-submit', JSON.stringify({
+      session_id: 'refill', transcript_path: transcript, cwd: root, hook_event_name: 'UserPromptSubmit', prompt: `at ${tokens}`,
+    }), { root });
+    return result.stdout ? JSON.parse(result.stdout).hookSpecificOutput.additionalContext : '';
+  };
+  assert.match(await promptAt(210_000), /run `mnema handoff` now/);
+  assert.doesNotMatch(await promptAt(211_000), /watchdog/);
+  assert.doesNotMatch(await promptAt(30_000), /watchdog/);
+  assert.match(await promptAt(210_000), /run `mnema handoff` now/);
+});

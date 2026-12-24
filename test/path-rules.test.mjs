@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { withAiOff } from './helpers/policy.mjs';
 import { runHook } from '../lib/memory/hooks.mjs';
+import { boundAgents, readHookState, updateHookSession } from '../lib/memory/hook-state.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { initMemoryProject, memoryPaths } from '../lib/memory/store.mjs';
 
@@ -54,6 +55,57 @@ test('an edit injects matching domain rules once per session', async (t) => {
   assert.ok(context(first).includes(FRONTEND_TEXT));
   assert.equal(context(await call('s1')), '');
   assert.ok(context(await call('s2')).includes(FRONTEND_TEXT));
+});
+
+test('compaction drops the rules from the context, so the next matching edit sends them again', async (t) => {
+  const root = await project(t);
+  const rules = await rulesFile(root, FRONTEND);
+  t.after(() => rm(rules, { force: true }));
+  const options = { env: env(rules), cwd: root, spawnImpl: noopSpawn };
+  const edit = () => runHook('pre-tool-use', claude(root, 's1', 'Edit', join(root, 'src', 'App.tsx')), options);
+  for (const [event, extra] of [['pre-compact', { trigger: 'auto' }], ['session-start', { source: 'compact' }]]) {
+    assert.ok(context(await edit()).includes(FRONTEND_TEXT), event);
+    assert.equal(context(await edit()), '');
+    await runHook(event, JSON.stringify({ session_id: 's1', cwd: root, ...extra }), options);
+  }
+  assert.ok(context(await edit()).includes(FRONTEND_TEXT));
+});
+
+test('a session opened again by a new app process gets the rules again', async (t) => {
+  const root = await project(t);
+  const rules = await rulesFile(root, FRONTEND);
+  t.after(() => rm(rules, { force: true }));
+  const options = { env: env(rules), root, opencode: true, spawnImpl: noopSpawn };
+  let clock = Date.now();
+  const start = () => runHook('session-start', JSON.stringify({ sessionID: 'oc1', cwd: root, source: 'startup' }), { ...options, now: new Date(clock += 60_000) });
+  const edit = async () => JSON.parse((await runHook('pre-tool-use', JSON.stringify({ sessionID: 'oc1', cwd: root, tool: 'edit', input: { filePath: join(root, 'src', 'App.tsx') } }), options)).stdout);
+  await start();
+  assert.ok((await edit()).rules.includes(FRONTEND_TEXT));
+  assert.equal((await edit()).rules, undefined);
+  await start();
+  assert.ok((await edit()).rules.includes(FRONTEND_TEXT));
+});
+
+test('a subagent and its parent each get the rules once', async (t) => {
+  const root = await project(t);
+  const rules = await rulesFile(root, FRONTEND);
+  t.after(() => rm(rules, { force: true }));
+  const options = { env: env(rules), cwd: root, spawnImpl: noopSpawn };
+  const edit = async (agent) => {
+    const input = { ...JSON.parse(claude(root, 's1', 'Edit', join(root, 'src', 'App.tsx'))), ...(agent ? { agent_id: agent } : {}) };
+    return context(await runHook('pre-tool-use', JSON.stringify(input), options)).includes(FRONTEND_TEXT);
+  };
+  assert.deepEqual([await edit('a1'), await edit('a1'), await edit(), await edit(), await edit('a2')], [true, false, true, false, true]);
+  // Many read-only subagents do not push out one with unsaved work, whose save reminder reads its slot.
+  await updateHookSession(root, 's1', (entry) => ({ ...entry, agents: { busy: { material_work_unrecorded: true }, ...entry.agents } }));
+  for (let i = 0; i < 22; i += 1) await edit(`reader${i}`);
+  const { agents } = (await readHookState(root)).sessions.s1;
+  assert.equal(Object.keys(agents).length, 20);
+  assert.equal(agents.busy.material_work_unrecorded, true);
+  assert.equal(await edit('a1'), true); // its slot was dropped, so it is told again
+  // A subagent's own compaction resets its slot only.
+  await runHook('pre-compact', JSON.stringify({ session_id: 's1', cwd: root, trigger: 'auto', agent_id: 'a1' }), options);
+  assert.deepEqual([await edit('a1'), await edit()], [true, false]);
 });
 
 test('a read also injects rules, and a non-matching path injects nothing', async (t) => {
@@ -156,4 +208,10 @@ test('a path outside the project root is ignored', async (t) => {
   t.after(() => rm(rules, { force: true }));
   const result = await runHook('pre-tool-use', claude(root, 'out', 'Read', join(root, '..', 'elsewhere', 'a.ts')), { env: env(rules), cwd: root, spawnImpl: noopSpawn });
   assert.equal(context(result), '');
+});
+
+test('the subagent just written keeps its slot even when all others have unsaved work', () => {
+  const busy = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`busy${i}`, { material_work_unrecorded: true }]));
+  const kept = boundAgents({ ...busy, now: { rules_shown: ['x'] } }, 'now');
+  assert.deepEqual([Object.keys(kept).length, 'now' in kept, 'busy0' in kept, 'busy1' in kept], [20, true, false, true]);
 });

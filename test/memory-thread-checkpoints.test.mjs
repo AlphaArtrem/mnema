@@ -113,6 +113,25 @@ test('a session that resumes a thread gets its catch-up once; another session on
   assert.doesNotMatch(context(await prompt(root, 'sess-late-0005', resumeText(id), { codexUser: true })), /Resumed thread/, 'only a first prompt resumes');
 });
 
+test('a restarted OpenCode gets the catch-up of its resumed thread again', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir);
+  const id = await latestThread(root);
+  const send = async (event, input, opts = {}) => JSON.parse((await runHook(event, JSON.stringify({ sessionID: 'ses_oc1', cwd: root, ...input }), { root, env: env(), opencode: true, spawnImpl: noopSpawn, ...opts })).stdout).additionalContext ?? '';
+  await send('session-start', { source: 'startup' });
+  assert.match(await send('user-prompt-submit', { prompt: resumeText(id) }), CATCHUP);
+  assert.doesNotMatch(await send('user-prompt-submit', { prompt: 'continue' }), CATCHUP);
+  const at = (ms) => ({ now: new Date(Date.now() + ms) });
+  await send('session-start', { source: 'startup' }, at(60_000));
+  assert.match(await send('user-prompt-submit', { prompt: 'go on' }, at(60_100)), CATCHUP);
+  // Closed and reopened within seconds: one plugin reports both starts, so it is a new start.
+  await send('session-start', { source: 'startup' }, at(60_150));
+  assert.match(await send('user-prompt-submit', { prompt: 'go on' }, at(60_160)), CATCHUP);
+  // A user-level and a project-level plugin each report the same start.
+  await send('session-start', { source: 'startup' }, { ...at(60_200), opencodeUser: true });
+  assert.doesNotMatch(await send('user-prompt-submit', { prompt: 'go on' }, at(60_300)), CATCHUP);
+});
+
 test('the resumed session writes to the same thread, so its checkpoints join the work', async (t) => {
   const { root, dir } = await project(t);
   await claudeTurn(root, dir);

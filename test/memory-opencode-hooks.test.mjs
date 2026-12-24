@@ -697,9 +697,13 @@ import { appendFileSync, readFileSync } from 'node:fs';
 const event = process.argv[3];
 const raw = readFileSync(0, 'utf8');
 const payload = raw ? JSON.parse(raw) : {};
-appendFileSync(${JSON.stringify(hookLogPath)}, JSON.stringify({ event, cwd: payload.cwd, cmd: payload.input?.command ?? null }) + '\\n');
+appendFileSync(${JSON.stringify(hookLogPath)}, JSON.stringify({ event, cwd: payload.cwd, cmd: payload.input?.command ?? null, source: payload.source }) + '\\n');
 if (event === 'session-start') {
-  process.stdout.write(JSON.stringify({ additionalContext: 'CACHED_BOOT_CARD' }) + '\\n');
+  process.stdout.write(JSON.stringify({ additionalContext: 'CACHED_BOOT_CARD', ...(payload.source === 'compact' ? { afterCompact: 'RECORD_NOW' } : {}) }) + '\\n');
+} else if (event === 'user-prompt-submit' && payload.prompt === 'resume thr_1') {
+  process.stdout.write(JSON.stringify({ additionalContext: 'CATCH_UP' }) + '\\n');
+} else if (event === 'pre-tool-use' && payload.input?.filePath) {
+  process.stdout.write(JSON.stringify({ decision: 'allow', additionalContext: 'DOMAIN_RULES\\n\\nGUARD_NOTE', rules: 'DOMAIN_RULES' }) + '\\n');
 } else if (event === 'pre-tool-use') {
   process.stdout.write(JSON.stringify({ decision: 'allow', additionalContext: 'ADVISORY_NOTE_1' }) + '\\n');
 } else if (event === 'pre-compact') {
@@ -789,12 +793,28 @@ if (event === 'session-start') {
   await registered.session.context(turn4);
   assert.ok(turn4.system.some((p) => p.text === 'CACHED_BOOT_CARD'));
 
+  // The record reminder is for one model step after compaction, not for every one like the card.
+  assert.ok(turn4.system.some((p) => p.text === 'RECORD_NOW'));
+  const step = async (content) => {
+    const payload = { sessionID: 'ses-cache-1', system: [], messages: [{ id: content, role: 'user', content }] };
+    await registered.session.context(payload);
+    return payload.system.map((p) => p.text);
+  };
+  // Prompt context and domain rules last until compaction, a guard note for one step.
+  assert.deepEqual(await step('resume thr_1'), ['CACHED_BOOT_CARD', 'CATCH_UP']);
+  await registered.tool['execute.before']({ sessionID: 'ses-cache-1', tool: 'edit', input: { filePath: 'a.tsx' } });
+  assert.deepEqual(await step('resume thr_1'), ['CACHED_BOOT_CARD', 'DOMAIN_RULES', 'CATCH_UP', 'GUARD_NOTE']);
+  assert.deepEqual(await step('resume thr_1'), ['CACHED_BOOT_CARD', 'DOMAIN_RULES', 'CATCH_UP']);
+  assert.deepEqual(await step('other'), ['CACHED_BOOT_CARD', 'DOMAIN_RULES', 'CATCH_UP']);
+  await registered.session.compaction({ sessionID: 'ses-cache-1', system: [] });
+  assert.deepEqual(await step('other'), ['CACHED_BOOT_CARD', 'RECORD_NOW']);
+
   const calls = (await readFile(hookLogPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-  assert.equal(calls.filter((c) => c.event === 'session-start').length, 2);
+  assert.deepEqual(calls.filter((c) => c.event === 'session-start').map((c) => c.source), ['startup', 'compact', 'compact']);
   assert.ok(calls.every((c) => c.cwd === root));
   // Only 2 pre-tool-use calls: tool.execute.before ('git status') + direct shell.create.before ('git diff'); dedupShellCtx was skipped
   assert.deepEqual(
-    calls.filter((c) => c.event === 'pre-tool-use').map((c) => c.cmd),
+    calls.filter((c) => c.event === 'pre-tool-use' && c.cmd).map((c) => c.cmd),
     ['git status', 'git diff'],
   );
   cleanup();
@@ -1140,4 +1160,11 @@ test('mnema hook ends itself after MNEMA_HOOK_MAX_MS when its input never closes
   assert.equal(code, 0);
   assert.ok(Date.now() - started < 9000, 'exited on its own, not by the test');
   assert.match(stderr, /MNEMA_HOOK_MAX_MS=300/);
+});
+
+test('opencode responses carry domain rules and the after-compaction reminder apart from the rest', () => {
+  const hook = (additionalContext, extra = {}) => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({ hookSpecificOutput: { additionalContext } }), ...extra });
+  assert.deepEqual(JSON.parse(formatOpenCodeResponse('pre-tool-use', hook('RULES\n\nnote', { rules: 'RULES' })).stdout), { decision: 'allow', additionalContext: 'RULES\n\nnote', rules: 'RULES' });
+  const reminder = 'If the summary above has a "Not yet in memory" section, record those items now.';
+  assert.deepEqual(JSON.parse(formatOpenCodeResponse('session-start', hook(`card\n\n${reminder}\n`)).stdout), { additionalContext: 'card\n\n', afterCompact: reminder });
 });

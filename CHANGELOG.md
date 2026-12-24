@@ -105,6 +105,11 @@ First public release.
 
 ### Fixed
 
+- Domain rules already shown in a session are shown again after a compaction or `/clear`, which drop them from the conversation. The context watchdog can fire again once usage falls below its warning level.
+- In Claude Code and Copilot, a subagent gets the domain rules for the files it touches, and no longer uses up its parent's.
+- OpenCode builds the system text anew for every model step. The plugin now adds domain rules and the memory found for a prompt to every step until a compaction; both were gone after one step. Both, and the note on other sessions' work, are sent again when OpenCode is restarted. After a compaction it also passes on the reminder to save results that are not yet in memory.
+- The message for a blocked internal doc says the user must ask for it in this session, which is what the check accepts. It said "in the current turn".
+- The session card shows the handoff's next command when another labelled line, such as `Trap:`, follows it. It said "see full handoff". A stage saved within ten minutes of the handoff no longer marks the handoff as possibly stale.
 - The session card shows failing tests right after the next command, also when the handoff leaves out another field. They could be cut off.
 - Freshness: cited lines count as unchanged, or moved, only when everything above them is unchanged too; the same text or quote elsewhere in the file is no longer enough, nor is it when a line added above mentions the same thing. A fact reconfirmed away from its cited lines is watched through the whole file. A section verified before it was committed is not compared with the committed text. A pull of more than 2,000 files runs a full check.
 - After a fast-forward pull, freshness checks the files of every incoming commit. The hook reported the merge as a commit, so only the last one was checked. The commit range is fixed when the hook runs, so a second pull cannot replace it.
