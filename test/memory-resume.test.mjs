@@ -130,6 +130,8 @@ test('the newest hand-off note stays whole while older checkpoints make room, an
     assert.equal((await appendThreadEvent(root, thread.id, { kind: 'note', text: note }, { now: at(6) })).cut, undefined);
     const { text } = await buildResumeBrief(root, thread.id, { now: at(7) });
     assert.ok(text.includes(note) && text.length <= 1800);
+    await appendThreadEvent(root, thread.id, { kind: 'checkpoint', text: 'p'.repeat(300), commands: Array.from({ length: 6 }, (_, n) => `${n}`.repeat(290)) }, { now: at(8) });
+    assert.ok((await buildResumeBrief(root, thread.id, { now: at(9) })).text.includes(note), 'a large checkpoint gives way to the note');
     assert.deepEqual((await appendThreadEvent(root, thread.id, { kind: 'note', text: 'x'.repeat(2100) })).cut, { kept: 2000, length: 2100 });
     assert.equal((await appendThreadEvent(root, thread.id, { kind: 'note', text: '界'.repeat(1900) }, { worker: 'w' })).cut.length, 1900);
   });

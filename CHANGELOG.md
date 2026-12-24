@@ -104,7 +104,7 @@ First public release.
 
 ### Fixed
 
-- Freshness: cited lines count as moved only when their neighbouring lines moved with them and no other place looks the same; a quote found elsewhere is no longer enough. A section verified before it was committed is not compared with the committed text. A pull of more than 2,000 files runs a full check.
+- Freshness: cited lines count as unchanged, or moved, only when everything above them is unchanged too; the same text or quote elsewhere in the file is no longer enough. A section verified before it was committed is not compared with the committed text. A pull of more than 2,000 files runs a full check.
 - After a fast-forward pull, freshness checks the files of every incoming commit. The hook reported the merge as a commit, so only the last one was checked. The commit range is fixed when the hook runs, so a second pull cannot replace it.
 - Two threads that test the same idea keep separate attempts. Recording it in one no longer replaces the other's.
 - Prompt catch-up, status lines and turn checkpoints that could not be written or did not fit are retried on the next prompt or stop, without repeating what was already delivered.
