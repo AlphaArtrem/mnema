@@ -10,6 +10,7 @@ First public release.
 
 - `mnema attempt --closes <id>` finishes a running attempt that was recorded under a different idea. The id must be a current running attempt of the same thread. The similar-idea warning names the option and the id, and the output lists every record it superseded (`closed` in JSON).
 - `mnema show <id> [<id>…]` prints the full record as text: status, freshness, disputes, dates, statement, each evidence entry with its check result, and supersession links. `--json` prints the stored record, or an array for several ids.
+- `mnema resume <id>` lists hand-off notes with their ids next to the checkpoints (it showed only the newest, as the last prompt), and `thread note` says when a text over 2,000 characters was cut.
 - Swarm workers (`AW_SWARM_WORKER=1`) get the short session card without the instructions to write memory, whatever `context.boot` says, and no save reminder when they stop.
 
 - Headless Cursor sessions (`cursor-agent -p`, which fires no prompt hook) are named for their first prompt and join the thread a `resume <thread id>` first prompt names: at `sessionEnd` mnema reads the first user message from the session transcript (the `<user_query>` block), binds the thread, writes the checkpoint to it and renames the Cursor chat. A session the prompt hook already saw is left alone.
@@ -103,6 +104,7 @@ First public release.
 
 ### Fixed
 
+- Freshness: a cited line that changed no longer moves to an identical line elsewhere in the file. A section verified before it was committed is not compared with the committed text. A pull of more than 2,000 files runs a full check.
 - After a fast-forward pull, freshness checks the files of every incoming commit. The hook reported the merge as a commit, so only the last one was checked. The commit range is fixed when the hook runs, so a second pull cannot replace it.
 - Two threads that test the same idea keep separate attempts. Recording it in one no longer replaces the other's.
 - Prompt catch-up, status lines and turn checkpoints that could not be written or did not fit are retried on the next prompt or stop, without repeating what was already delivered.

@@ -2,7 +2,7 @@
 // postToolUse, and Stop/pre-compact promote same-session ground truth directly
 // to accepted records. Trivial turns must cost nothing.
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeToolEvent, postToolUseHook, preCompactHook, sessionCaptureHook } from '../lib/memory/hooks.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
-import { readHookState } from '../lib/memory/hook-state.mjs';
+import { readHookState, updateHookSession } from '../lib/memory/hook-state.mjs';
 import { parseTranscript, resolvedFailures } from '../lib/memory/transcript.mjs';
 
 process.env.MNEMA_DISCOVERY = 'off';
@@ -115,6 +115,23 @@ test('a failure that passes after edits is accepted directly with file evidence'
   assert.match(accepted[0].subject, /^fix: node check\.mjs/);
   assert.ok(accepted[0].evidence.some((entry) => entry.kind === 'file' && entry.ref === 'app.js'));
   assert.equal((await sessionState(root, 'ff')).material_work_unrecorded, false);
+});
+
+test('reading recorded work again after a failed checkpoint does not ask to record it', async () => {
+  const root = await repo();
+  const path = await failFixTranscript(root, 'again');
+  await postToolUseHook(root, tool('again', 'Edit', { file_path: join(root, 'app.js') }), { now });
+  await stop(root, 'again', path, { requestFollowUp: false });
+  const recorded = await sessionState(root, 'again');
+  assert.equal(recorded.material_work_unrecorded, false);
+  // What a failed checkpoint leaves behind: the same lines are still to be read.
+  await updateHookSession(root, 'again', (entry) => ({
+    ...entry, size: 0, offset: 0, transcript_path: path, checkpoint_write: { path, start: 0, size: recorded.size },
+  }), { now });
+  await appendFile(path, `${line('user', 'thanks')}\n`);
+  const response = await stop(root, 'again', path, { requestFollowUp: false, captureNudge: true });
+  assert.equal(response.stdout, '');
+  assert.equal((await sessionState(root, 'again')).material_work_unrecorded, false);
 });
 
 test('without git state (untrusted user-level hooks) nothing is accepted directly: captures are queued', async () => {

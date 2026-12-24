@@ -109,6 +109,30 @@ test('no unchanged part of a changed file vouches for a record that cites the wh
   }
 });
 
+test('a cited line that changed does not move to an identical line elsewhere', async (t) => {
+  const { root, store } = await project(t);
+  const base = 'production:\n  workers: 8\nstaging:\n  workers: 8\nport: 80\n';
+  await writeFile(join(root, FILE), base);
+  await writeFile(join(root, 'base.txt'), base);
+  const cites = (id, ref, quote) => ({ ...record(id), evidence: [{ kind: 'file', ref: `${FILE}:${ref}`, quote, observed_at: AT }] });
+  await accept(root, store, [cites('mem_twice', 2, 'workers: 8'), cites('mem_once', 5, 'port: 80')]);
+  await writeFile(join(root, FILE), base.replace('workers: 8', 'workers: 4\n  cpus: 2'));
+  const { possibly_stale: stale, counts } = await checkFreshness(root, { now: NOW, dryRun: true });
+  assert.deepEqual([stale, counts.moved], [['mem_twice'], 1]);
+});
+
+test('a section verified before it was committed is not compared with the committed one', async (t) => {
+  const { root, store } = await project(t);
+  const doc = (max) => `# Doc\n## Limits\nMax ${max}\n`;
+  await writeFile(join(root, 'doc.md'), doc(2));
+  const git = await readFile(join(root, 'git'), 'utf8');
+  await writeFile(join(root, 'git'), git.replace(`:./${FILE}`, ':./doc.md'));
+  await writeFile(join(root, 'base.txt'), doc(5));
+  await accept(root, store, [{ ...record('mem_limit'), section: 'Doc > Limits', evidence: [{ kind: 'file', ref: 'doc.md', observed_at: AT }] }]);
+  await writeFile(join(root, 'doc.md'), doc(5));
+  assert.deepEqual((await checkFreshness(root, { now: NOW, dryRun: true })).possibly_stale, ['mem_limit']);
+});
+
 test('recheck prioritizes new work and unchanged escalations consume no slot', async (t) => {
   const { root, store } = await project(t);
   const before = 'original';

@@ -109,6 +109,19 @@ test('formatResumeList shows id, name, app, age and a one-line description, newe
   assert.equal(formatResumeList([]), 'No open threads to resume.');
 });
 
+test('the brief shows every hand-off note with its id, not only the newest', async () => {
+  await withProject(async (root) => {
+    const { thread } = await createThread(root, { title: 'Hand over' });
+    const goal = await appendThreadEvent(root, thread.id, { kind: 'note', text: 'Goal: fix the parser' }, { now: at(1) });
+    await appendThreadEvent(root, thread.id, { kind: 'checkpoint', text: 'Edited parser' }, { now: at(2) });
+    await appendThreadEvent(root, thread.id, { kind: 'note', text: 'Result: 12 tests pass' }, { now: at(3) });
+    const { text } = await buildResumeBrief(root, thread.id, { now: at(4) });
+    assert.match(text, /Last prompt: "Edited parser"/);
+    assert.match(text, new RegExp(`note ${goal.id}: "Goal: fix the parser"`));
+    assert.match(text, /Result: 12 tests pass/);
+  });
+});
+
 test('a long prompt leaves room for recent work and the latest recorded failure', async () => {
   await withProject(async (root) => {
     const { thread } = await createThread(root, { title: 'Continue parser work' });
