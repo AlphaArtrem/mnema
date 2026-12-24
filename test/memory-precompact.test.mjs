@@ -185,7 +185,7 @@ test('with attempts the compact line is added once and a full card stays under t
   const compact = sessionStart(root, 'compact');
   assert.equal(compact.split('Not yet in memory').length - 1, 1);
   assert.ok(compact.length <= 10000, `${compact.length} characters`);
-  assert.match(compact, /Record each test the same turn/);
+  assert.match(compact, /Record each test result before moving on or compacting\./);
 });
 
 test('pre-compact in a linked worktree routes captures to the main memory with provenance and prints instructions', async () => {
@@ -254,7 +254,7 @@ test('every session card says to save before a manual /compact, with and without
   await writeAttempt(root, { thread: 'speed', idea: 'cache warmup', verdict: 'confirmed', result: 'n=10 36 vs 38 min' });
   const withAttempts = sessionStart(root, 'resume');
   assert.match(withAttempts, /cache warmup/);
-  assert.match(withAttempts, BEFORE_MANUAL);
+  assert.match(withAttempts, /Record each test result before moving on or compacting\./);
 });
 
 test('compactInstructions honors MNEMA_CLI_NAME', () => {

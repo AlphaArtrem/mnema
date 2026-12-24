@@ -292,7 +292,6 @@ test('copilot instructions: managed block create, idempotent, preserve, remove',
 // ---------------------------------------------------------------------------
 // Round 3
 
-import { chmod } from 'node:fs/promises';
 
 test('user-level CLI files (Codex) omit --root; desktop app files keep it', async (t) => {
   const s = await sandbox(t);

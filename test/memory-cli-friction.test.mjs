@@ -106,7 +106,7 @@ test('show and list --all reach archived records; retention runs', async () => {
   const archived = { id: 'mem_archived_one', status: 'superseded', type: 'trap', scope: 'project', subject: 'old fact', created_at: '2020-01-01T00:00:00.000Z' };
   await writeFile(join(root, '.mnema', 'events.archive.jsonl'), `${JSON.stringify(archived)}\n`);
 
-  const shown = await runCli(['show', 'mem_archived_one'], root);
+  const shown = await runCli(['show', 'mem_archived_one', '--json'], root);
   assert.equal(shown.code, 0, shown.stderr);
   assert.match(shown.stderr, /\(archived\)/);
   assert.equal(JSON.parse(shown.stdout).subject, 'old fact');

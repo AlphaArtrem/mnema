@@ -8,6 +8,11 @@ First public release.
 
 ### Added
 
+- `mnema attempt --closes <id>` finishes a running attempt that was recorded under a different idea. The id must be a current running attempt of the same thread. The similar-idea warning names the option and the id, and the output lists every record it superseded (`closed` in JSON).
+- `mnema show <id> [<id>…]` prints the full record as text: status, freshness, disputes, dates, statement, each evidence entry with its check result, and supersession links. `--json` prints the stored record, or an array for several ids.
+- `mnema resume <id>` lists hand-off notes with their ids next to the checkpoints (it showed only the newest, as the last prompt), and `thread note` says when a text was cut.
+- Swarm workers (`AW_SWARM_WORKER=1`) get the short session card without the instructions to write memory, whatever `context.boot` says, and no save reminder when they stop.
+
 - Headless Cursor sessions (`cursor-agent -p`, which fires no prompt hook) are named for their first prompt and join the thread a `resume <thread id>` first prompt names: at `sessionEnd` mnema reads the first user message from the session transcript (the `<user_query>` block), binds the thread, writes the checkpoint to it and renames the Cursor chat. A session the prompt hook already saw is left alone.
 - Tests: `test/memory-mcp-tools-docs.test.mjs` keeps docs/memory-mcp-tools.md and docs/mcp/index.md in step with the tool definitions (now 19, with `mnema_resume` documented) (sections, table rows, stated count, Read/Write labels). The footers of docs/memory-mcp-tools.md and docs/memory-cli.md no longer claim a generator that mnema does not have.
 - Docs: the four thread MCP tools, `mnema_status` and `mnema_bootstrap_repo` in docs/memory-mcp-tools.md and docs/mcp/index.md
@@ -49,6 +54,9 @@ First public release.
 - Exact-statement deduplication (`normalizeStatement`, `statementSignature`) across `record`, `close-session`, `appendInboxRecords(..., { dedupStatement: true })`, and `appendMemoryRecords(..., { dedupStatement: true })`.
 
 ### Changed
+
+- Session cards label a record that failed its recheck, keep the handoff's next command and failing tests when space is short, and teach `file:path:line` evidence. Attempt counts separate running from stale. The attempts footer in the session card is one short line.
+- A recheck takes records that were never escalated first, and an unchanged escalation no longer uses up its limit.
 
 - SessionStart context is now the same bytes for `startup`, `resume` and `clear`, at any time of day and in any time zone, so prompt caches keep it: card dates are UTC days, attempt labels and idle cut-offs use the ledger's newest event time instead of the clock, and one header is used for every source. A `compact` start appends only its "record the summary's Not yet in memory items" reminder after the same card. Inbox, review and stale counts, coverage notes and the linked-worktree shadow notice now arrive once, with the session's first prompt.
 - User-level hooks (Codex, Antigravity, Cursor, Copilot, OpenCode) get scoped trust instead of a blanket off switch (`hookCapabilities`): in a project whose memory layout passes the safety check, they boot the full card and send pre-compact instructions like Claude Code project hooks, and they track material work for capture. Background work (project registration, upkeep catch-up, auto-review, freshness), git-state collection, direct acceptance of session-verified records, writing tracked files (team files, pin, policy upgrades), store repair, the project shim and follow-up requests stay limited to trusted project hooks, because `policy.yaml` can name commands that background work runs; their captures are queued as candidates. SSOT self-healing (`ensureSsotMigration`) now runs from trusted hooks, MCP boot and `upkeep --all` only, since it rewrites tracked files and starts compaction. Cursor and Copilot CLI, whose prompt hooks cannot add context, get the first-prompt notes (status line, worktree shadow) appended to their SessionStart payload.
@@ -95,6 +103,13 @@ First public release.
 - `mnema ai status` no longer prints the false warning `(no auto_review section: hooks do not trigger auto-review)` when `policy.yaml` omits `auto_review`; it now reports `(using defaults; no auto_review section)`.
 
 ### Fixed
+
+- Freshness: cited lines count as unchanged, or moved, only when everything above them is unchanged too; the same text or quote elsewhere in the file is no longer enough, nor is it when a line added above mentions the same thing. A fact reconfirmed away from its cited lines is watched through the whole file. A section verified before it was committed is not compared with the committed text. A pull of more than 2,000 files runs a full check.
+- After a fast-forward pull, freshness checks the files of every incoming commit. The hook reported the merge as a commit, so only the last one was checked. The commit range is fixed when the hook runs, so a second pull cannot replace it.
+- Two threads that test the same idea keep separate attempts. Recording it in one no longer replaces the other's.
+- Prompt catch-up, status lines and turn checkpoints that could not be written or did not fit are retried on the next prompt or stop, without repeating what was already delivered.
+- OpenCode: sending the same prompt twice runs the prompt hook both times, and a checkpoint covers only the work since the previous one.
+- `mnema show` still prints a record when the freshness log cannot be read.
 
 - Codex project and user hook installs set `SessionEnd` to Codex's three-second maximum, avoiding the startup timeout warning. `Stop` retains its 30-second budget for turn capture.
 

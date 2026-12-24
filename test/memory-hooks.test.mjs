@@ -176,16 +176,18 @@ test('session-start injects the small card and re-injects it after compaction', 
   // The hook finds the root from a subdirectory cwd, as Claude Code reports it.
   const compact = runHook('session-start', { session_id: 's', hook_event_name: 'SessionStart', source: 'compact', cwd: join(root, 'src', 'deep') });
   assert.equal(compact.code, 0, compact.stderr);
-  const reinjected = additionalContext(compact.stdout, 'SessionStart');
+  // Upkeep can annotate missing evidence between hook invocations.
+  const withoutFreshness = (card) => card.replace(/^(- mem hooks export trap: .*) \[maybe stale\]$/m, '$1');
+  const reinjected = withoutFreshness(additionalContext(compact.stdout, 'SessionStart'));
   // The card is identical for every source (prompt-cache stable); compaction
   // appends only its reminder, since the agent continues without a new prompt.
-  assert.ok(reinjected.startsWith(context.trimEnd()), 'compact payload starts with the same card');
-  assert.match(reinjected.slice(context.trimEnd().length), /"Not yet in memory" section/);
+  assert.ok(reinjected.startsWith(withoutFreshness(context).trimEnd()), 'compact payload starts with the same card');
+  assert.match(reinjected.slice(withoutFreshness(context).trimEnd().length), /"Not yet in memory" section/);
   assert.match(reinjected, /mem hooks export trap/);
   assert.doesNotMatch(reinjected, /re-injected after/);
 
   const cleared = additionalContext(runHook('session-start', { source: 'clear', cwd: root }).stdout, 'SessionStart');
-  assert.equal(cleared, context);
+  assert.equal(withoutFreshness(cleared), withoutFreshness(context));
 });
 
 test('session-start resume delta skips repeating unchanged card and re-emits on memory change or startup/clear/compact', async () => {

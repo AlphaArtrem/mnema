@@ -56,7 +56,7 @@ test('buildResumeBrief lists checkpoints, failures and the resume line, within t
     assert.match(text, /Ship M3/);
     assert.match(text, /feat\/m3/);
     assert.match(text, /Last prompt: "step 7"/);
-    assert.match(text, /- Codex, 1 h ago: "step 7" Changed: a\.js, b\.js, c\.js, d\.js \(\+2\)\. Ran: npm test\. Still failing: npm run lint\./);
+    assert.match(text, /- Codex, 1 h ago: "step 7" Changed: a\.js, b\.js, c\.js, d\.js \(\+2\)\. Ran: npm test\. Recorded failures: npm run lint\./);
     assert.equal(text.split('\n').filter((line) => line.startsWith('- ')).length, 6);
     assert.ok(text.endsWith(`send as the first prompt: resume ${thread.id}`));
     const small = await buildResumeBrief(root, thread.id, { now: at(125), maxChars: 400 });
@@ -107,4 +107,48 @@ test('formatResumeList shows id, name, app, age and a one-line description, newe
   assert.match(lines[5], /^   last: x{100}…$/);
   assert.match(lines.at(-1), /send this as the first prompt .* resume <id>$/);
   assert.equal(formatResumeList([]), 'No open threads to resume.');
+});
+
+test('the brief shows every hand-off note with its id, not only the newest', async () => {
+  await withProject(async (root) => {
+    const { thread } = await createThread(root, { title: 'Hand over' });
+    const goal = await appendThreadEvent(root, thread.id, { kind: 'note', text: 'Goal: fix the parser' }, { now: at(1) });
+    await appendThreadEvent(root, thread.id, { kind: 'checkpoint', text: 'Edited parser' }, { now: at(2) });
+    await appendThreadEvent(root, thread.id, { kind: 'note', text: 'Result: 12 tests pass' }, { now: at(3) });
+    const { text } = await buildResumeBrief(root, thread.id, { now: at(4) });
+    assert.match(text, /Last prompt: "Edited parser"/);
+    assert.match(text, new RegExp(`note ${goal.id}: "Goal: fix the parser"`));
+    assert.match(text, /Result: 12 tests pass/);
+  });
+});
+
+test('the newest hand-off note stays whole while older checkpoints make room, and a cut note says so', async () => {
+  await withProject(async (root) => {
+    const { thread } = await createThread(root, { title: 'Hand over' });
+    for (let n = 1; n <= 5; n += 1) await appendThreadEvent(root, thread.id, { kind: 'checkpoint', text: 'p'.repeat(300) }, { now: at(n) });
+    const note = 'n'.repeat(800);
+    assert.equal((await appendThreadEvent(root, thread.id, { kind: 'note', text: note }, { now: at(6) })).cut, undefined);
+    const { text } = await buildResumeBrief(root, thread.id, { now: at(7) });
+    assert.ok(text.includes(note) && text.length <= 1800);
+    await appendThreadEvent(root, thread.id, { kind: 'checkpoint', text: 'p'.repeat(300), commands: Array.from({ length: 6 }, (_, n) => `${n}`.repeat(290)) }, { now: at(8) });
+    assert.ok((await buildResumeBrief(root, thread.id, { now: at(9) })).text.includes(note), 'a large checkpoint gives way to the note');
+    assert.deepEqual((await appendThreadEvent(root, thread.id, { kind: 'note', text: 'x'.repeat(2100) })).cut, { kept: 2000, length: 2100 });
+    assert.equal((await appendThreadEvent(root, thread.id, { kind: 'note', text: '界'.repeat(1900) }, { worker: 'w' })).cut.length, 1900);
+  });
+});
+
+test('a long prompt leaves room for recent work and the latest recorded failure', async () => {
+  await withProject(async (root) => {
+    const { thread } = await createThread(root, { title: 'Continue parser work' });
+    await appendThreadEvent(root, thread.id, {
+      kind: 'checkpoint', text: 'Edited parser', commands: ['failed: npm run check'],
+    }, { now: at(1) });
+    await appendThreadEvent(root, thread.id, { kind: 'note', text: 'Continue '.repeat(220) }, { now: at(2) });
+    const { text } = await buildResumeBrief(root, thread.id, { maxChars: 500 });
+    assert.ok(text.length <= 500);
+    assert.match(text, /Recent work:[\s\S]*Edited parser/);
+    assert.match(text, /Recorded failures: npm run check/);
+    assert.equal(text.match(/npm run check/g).length, 1);
+    assert.ok(text.endsWith(`resume ${thread.id}`));
+  });
 });

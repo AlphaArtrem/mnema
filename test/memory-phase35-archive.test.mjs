@@ -535,7 +535,7 @@ test('CLI: search labels chunks, --no-archive excludes them, --json carries the 
   const excluded = (await cli(root, ['search', 'jobs per second', '--no-archive'])).stdout;
   assert.match(excluded, /No matching memory records/);
 
-  const shown = JSON.parse((await cli(root, ['show', json[0].id])).stdout);
+  const shown = JSON.parse((await cli(root, ['show', json[0].id, '--json'])).stdout);
   assert.deepEqual(shown, json[0], 'show prints the chunk search returned');
   assert.ok(shown.statement.includes('395'));
 

@@ -573,3 +573,18 @@ test('R5: a call with a variable argument still joins its own literals (N14 stay
   const command = "cat > t.test.mjs <<'EOF'\nimport { spawnSync } from 'node:child_process';\nconst SCRIPT = 'deploy.sh';\nspawnSync(\"bash\", [SCRIPT, \"--send\"]);\nEOF\nnode --test t.test.mjs";
   assert.ok(commandSegments(command).some((segment) => commandPatternMatches('bash *--send*', segment)), JSON.stringify(commandSegments(command)));
 });
+
+test('advisory directory descendants require an explicit scope', () => {
+  const record = memoryRecord('mem_scoped_directory', { statement: 'Known issue in `packages/x`.' });
+  const action = { paths: ['packages/x/src/file.mjs'] };
+  assert.equal(evaluateGuard([record], policy, action).outcome, 'allow');
+  for (const statement of ['Known issue in `packages/x/`.', 'Known issue in `packages/x/**`.', 'Known issue in `packages/x/src/file.mjs`.']) {
+    assert.equal(evaluateGuard([{ ...record, statement }], policy, action).outcome, 'warn', statement);
+  }
+  const evidence = [{ ...record.evidence[0], ref: 'packages/x' }];
+  assert.equal(evaluateGuard([{ ...record, evidence }], policy, action).outcome, 'warn');
+  const cited = [{ ...record.evidence[0], ref: 'packages/x/src/file.mjs' }];
+  assert.equal(evaluateGuard([{ ...record, evidence: cited }], policy, action).outcome, 'warn', 'the cited file is in scope');
+  const blocking = { ...policy, record_outcomes: { ...policy.record_outcomes, trap: 'block' } };
+  assert.equal(evaluateGuard([record], blocking, action).outcome, 'block');
+});

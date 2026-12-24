@@ -1,7 +1,8 @@
 // Automatic end-of-turn checkpoints on the session's own thread, and the catch-up
 // a session gets when its first prompt is `resume <thread id>` (any app).
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -11,7 +12,7 @@ import { composePromptContext, formatOpenCodeResponse, runHook, sessionTitleText
 import { initMemoryProject, memoryPaths } from '../lib/memory/store.mjs';
 import { defaultPolicy, policyPath } from '../lib/memory/policy.mjs';
 import { closeThread, listThreads, readThread } from '../lib/memory/threads.mjs';
-import { updateHookSession } from '../lib/memory/hook-state.mjs';
+import { readHookState, updateHookSession } from '../lib/memory/hook-state.mjs';
 
 process.env.MNEMA_DISCOVERY = 'off';
 const execFile = promisify(execFileCallback);
@@ -614,3 +615,40 @@ test('the transcript fallback never overrides a first prompt the prompt hook alr
   const { events } = await readThread(root, id);
   assert.ok(!events.some((event) => event.app === 'copilot'), 'only Cursor reads its first prompt from the transcript');
 });
+
+for (const appendFirst of [false, true]) {
+  test(`checkpoint retries when append fails ${appendFirst ? 'after' : 'before'} writing`, async (t) => {
+    const { root, dir } = await project(t);
+    const id = 'retry-session';
+    const transcript = await claudeTurn(root, dir, id);
+    const { thread } = await checkpoints(root);
+    const previous = (await readHookState(root)).sessions[id];
+    await fs.appendFile(transcript, jsonl(editLines(root, 'retry.mjs')));
+    const append = fs.appendFile;
+    const mock = t.mock.method(fs, 'appendFile', async (path, ...args) => {
+      if (path.endsWith(`/${thread.id}.jsonl`)) {
+        if (appendFirst) await append(path, ...args);
+        throw new Error('simulated checkpoint failure');
+      }
+      return append(path, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await stop(root, id, transcript);
+      assert.equal((await readHookState(root)).sessions[id].offset, previous.offset);
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    // More work arrives before the retry; one hook run captures both.
+    await fs.appendFile(transcript, jsonl(editLines(root, 'later.mjs')));
+    await stop(root, id, transcript);
+    const counts = async () => {
+      const { events } = await checkpoints(root);
+      return ['retry.mjs', 'later.mjs'].map((file) => events.filter((event) => event.files?.includes(file)).length);
+    };
+    assert.deepEqual(await counts(), [1, 1]);
+    await stop(root, id, transcript);
+    assert.deepEqual(await counts(), [1, 1]);
+  });
+}

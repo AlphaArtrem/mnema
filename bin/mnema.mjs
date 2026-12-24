@@ -10,6 +10,7 @@ import {
   parseMemoryInput,
   readArchivedIds,
   readMemoryInput,
+  readMemoryInbox,
   readMemoryLedger,
 } from '../lib/memory/store.mjs';
 import { rebuildMemoryIndex } from '../lib/memory/indexer.mjs';
@@ -17,7 +18,7 @@ import { findArchiveChunk } from '../lib/memory/archive-index.mjs';
 import { recoverPendingWrites } from '../lib/memory/write-layer.mjs';
 import { describeRepair, repairMemory } from '../lib/memory/self-repair.mjs';
 import { formatDiagnostics, validateFreshnessEvents, validateMemoryRecords } from '../lib/memory/validate.mjs';
-import { DISPUTE_REPORT_LIMIT, describeDisputeEras, memoryDoctorReport, writeMemoryProjections } from '../lib/memory/projections.mjs';
+import { DISPUTE_REPORT_LIMIT, annotateDisputes, annotatePendingCorrections, describeDisputeEras, memoryDoctorReport, pendingCorrections, writeMemoryProjections } from '../lib/memory/projections.mjs';
 import {
   appendImportCandidates,
   autoReviewPayload,
@@ -88,6 +89,7 @@ import { recordWorktreeShadowNotice } from '../lib/memory/hook-state.mjs';
 import { headlessWriteRefusal } from '../lib/memory/headless-guard.mjs';
 import { resolveSince, runBackgroundAutoReview, runTriage } from '../lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from '../lib/memory/freshness.mjs';
+import { annotateWithFreshness } from '../lib/memory/freshness-state.mjs';
 import { aiStatus, resetAvailability, setKey } from '../lib/memory/ai-status.mjs';
 import { foldSupersession, readJsonlFile } from '../lib/memory/store.mjs';
 import { findArchived, runRetention } from '../lib/memory/retention.mjs';
@@ -156,7 +158,7 @@ function usageBody() {
     '                 --file and --stdin check records without writing: one JSON object, a JSON array, or JSONL;',
     '                 supersedes and superseded_by may name records already in the project ledger',
     '  mnema list [--root <dir>] [--status <status[,status]>] [--all] [--json]',
-    '  mnema show <id> [--root <dir>]       (also an archive chunk id, mem_archive_...)',
+    '  mnema show <id> [<id>...] [--root <dir>] [--json]  (also archive chunk ids, mem_archive_...)',
     '  mnema boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--no-rerank] [--explain] [--lite] [--json]',
     '                 --explain without a task reports why each briefing section chose what it did',
     '                 --lite prints the small session card (stage, handoff, a few traps and decisions)',
@@ -248,10 +250,11 @@ function usageBody() {
     '                 records what the next session needs (up to 6000 characters and 80 lines); with no input prints',
     '                 the latest handoff; --check verifies the 5 required fields without writing (exit 0 complete, 2 incomplete)',
     '  mnema attempt "<idea>" --thread <name> --verdict running|disproved|confirmed|inconclusive',
-    '                  [--result "<numbers>"] [--ref "<path or note>"] [--root <dir>] [--json]',
+    '                  [--result "<numbers>"] [--ref "<path or note>"] [--closes <attempt-id>] [--root <dir>] [--json]',
     '                 records one idea tested in a line of work and its outcome; accepted at once, latest wins per',
     '                 thread and idea (running -> disproved supersedes); the session-start hook shows recent threads',
-    '                 as a card rebuilt from these records, so what was ruled out survives context compaction',
+    '                 as a card rebuilt from these records, so what was ruled out survives context compaction.',
+    '                 --closes also supersedes a current running attempt in the same thread',
     '  mnema attempt [--thread <name>] [--all] [--root <dir>] [--json]',
     '                 with no idea prints the attempts card: threads active in the last 30 days, or every thread',
     '                 with --all (no size cap)',
@@ -509,10 +512,10 @@ function parseArgs(argv) {
     }
 
     // `attempt` options; each takes one value.
-    const attemptOption = { '--thread': 'thread', '--verdict': 'verdict', '--result': 'result', '--ref': 'ref' }[arg];
+    const attemptOption = { '--thread': 'thread', '--verdict': 'verdict', '--result': 'result', '--ref': 'ref', '--closes': 'closes' }[arg];
     if (attemptOption) {
       const value = rest[++index];
-      if (value === undefined) throw new Error(`${arg} requires a value`);
+      if (value === undefined || (arg === '--closes' && value.startsWith('--'))) throw new Error(`${arg} requires a value`);
       options[attemptOption] = value;
       continue;
     }
@@ -1183,29 +1186,68 @@ async function commandList(options) {
   }
 }
 
+function renderShowRecord(record) {
+  const labels = [
+    record.freshness?.state === 'needs_recheck' ? '[maybe stale]' : '',
+    record.disputed || record.pending_correction ? '[disputed]' : '',
+  ].filter(Boolean);
+  const lines = [[record.id, record.type, record.status, ...labels].join(' ')];
+  const dates = ['created_at', 'updated_at', 'valid_from', 'valid_until', 'as_of']
+    .filter((field) => record[field])
+    .map((field) => `${field} ${record[field]}`);
+  if (dates.length) lines.push(dates.join(' · '));
+  lines.push(record.subject, record.statement);
+  const reasons = new Map((record.review?.verification?.evidence ?? []).map(({ index, reason }) => [index, reason]));
+  for (const [index, { kind, ref }] of (record.evidence ?? []).entries()) {
+    const reason = reasons.get(index);
+    lines.push(`- ${kind}:${ref}${reason ? ` (${reason})` : ''}`);
+  }
+  for (const field of ['supersedes', 'superseded_by']) {
+    if (record[field]?.length) lines.push(`${field} ${record[field].join(', ')}`);
+  }
+  return lines.join('\n');
+}
+
+async function findShowRecord(root, records, id) {
+  // An archive chunk (derived from an archive-class doc) is not in the ledger.
+  const record = records.find((candidate) => candidate.id === id) ?? await findArchiveChunk(root, id);
+  if (record) return record;
+  // Retention moves long-inactive records out of events.jsonl into the cold archive.
+  const archived = await findArchived(root, id);
+  if (archived) process.stderr.write(`${id} (archived)\n`);
+  return archived;
+}
+
 async function commandShow(options) {
-  const id = options.positional[0];
-  if (!id) throw new Error('show requires a memory record id');
+  const ids = options.positional;
+  if (!ids[0]) throw new Error('show requires a memory record id');
 
   const ledger = await readMemoryLedger(options.root);
   if (ledger.diagnostics.length > 0) printDiagnosticsAndExit(ledger.diagnostics);
 
-  // An archive chunk (derived from an archive-class doc) is not in the ledger.
-  let record = ledger.records.find((candidate) => candidate.id === id) ?? await findArchiveChunk(options.root, id);
-  // Retention moves long-inactive records out of events.jsonl into the cold archive.
-  if (!record) {
-    const archived = await findArchived(options.root, id);
-    if (archived) {
-      process.stderr.write(`${id} (archived)\n`);
-      record = archived;
+  let records = ledger.records;
+  if (!options.json) {
+    // Neither an invalid freshness log nor one that cannot be read may prevent reading the underlying record.
+    const fresh = await annotateWithFreshness(options.root, records).catch(() => null);
+    if (fresh?.ok) records = fresh.records;
+    // Inbox annotations are optional so an unreadable inbox cannot hide the record.
+    const inbox = await readMemoryInbox(options.root).catch(() => null);
+    if (inbox && inbox.diagnostics.length === 0) {
+      records = annotatePendingCorrections(records, pendingCorrections([...records, ...inbox.records]));
     }
+    records = annotateDisputes(records);
   }
-  if (!record) {
-    process.stderr.write(`Memory record not found: ${id}\n`);
-    process.exit(1);
+  const output = [];
+  for (const id of ids) {
+    const record = await findShowRecord(options.root, records, id);
+    if (!record) {
+      process.stderr.write(`Memory record not found: ${id}\n`);
+      process.exit(1);
+    }
+    output.push(options.json ? record : renderShowRecord(record));
   }
-
-  process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
+  // One id prints the record itself, several an array: either way stdout is one JSON value.
+  process.stdout.write(`${options.json ? JSON.stringify(output.length === 1 ? output[0] : output, null, 2) : output.join('\n\n')}\n`);
 }
 
 // With --explain, --json output adds the per-adapter retrieval report to the
@@ -1728,7 +1770,8 @@ async function commandThread(options) {
     } else if (subcommand === 'note') {
       if (!options.text) throw new Error('thread note needs --text');
       const result = await appendThreadEvent(options.root, needId(), { kind: 'note', text: options.text, app }, { worker: options.worker });
-      print(result, `Noted ${result.id} (${result.via})`);
+      const cut = result.cut ? `; only the first ${result.cut.kept} of ${result.cut.length} characters were kept, send the rest in another note` : '';
+      print(result, `Noted ${result.id} (${result.via})${cut}`);
     } else if (subcommand === 'close') {
       const result = await closeThread(options.root, needId(), { app });
       print(result, `Closed ${result.id}`);
@@ -1766,6 +1809,7 @@ async function commandResume(options) {
 
 async function commandAttempt(options) {
   if (options.positional.length === 0) {
+    if (options.closes !== undefined) throw new Error('--closes requires an attempt idea');
     const thread = options.thread === undefined ? null : String(options.thread).trim().toLowerCase();
     const listed = await listAttempts(options.root, { thread, sinceDays: options.all || thread ? null : ATTEMPT_CARD_DAYS });
     if (!listed.ok) printDiagnosticsAndExit(listed.diagnostics);
@@ -1782,6 +1826,7 @@ async function commandAttempt(options) {
     idea: shortenField('idea', options.positional.join(' '), IDEA_MAX_CHARS),
     thread: options.thread,
     verdict: options.verdict,
+    closes: options.closes,
     result: shortenField('result', options.result, RESULT_MAX_CHARS),
     ref: shortenField('ref', options.ref, REF_MAX_CHARS),
   }, { evidenceDir: options.evidenceDir }));
@@ -1789,9 +1834,9 @@ async function commandAttempt(options) {
   // Write-time warnings (similar attempts, new thread, existing results) go to stderr in text mode.
   if (!options.json) for (const warning of result.warnings ?? []) process.stderr.write(`warning: ${warning}\n`);
   if (options.json) {
-    process.stdout.write(`${JSON.stringify({ ok: true, changed: result.changed, attempt: result.attempt, superseded: result.superseded, warnings: result.warnings ?? [] }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: true, changed: result.changed, attempt: result.attempt, superseded: result.superseded, ...(result.closed ? { closed: result.closed } : {}), warnings: result.warnings ?? [] }, null, 2)}\n`);
   } else if (result.changed) {
-    process.stdout.write(`Recorded attempt ${result.attempt.id}${result.superseded ? ` (supersedes ${result.superseded})` : ''}: ${result.attempt.text}\n`);
+    process.stdout.write(`Recorded attempt ${result.attempt.id}${result.superseded ? ` (supersedes ${[...new Set([result.superseded, result.closed].filter(Boolean))].join(', ')})` : ''}: ${result.attempt.text}\n`);
   } else {
     process.stdout.write(`Unchanged: attempt ${result.attempt.id} already says this.\n`);
   }

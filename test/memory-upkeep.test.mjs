@@ -31,7 +31,6 @@ import {
   runScheduledUpkeepAll,
   scheduleId,
   scheduleStatus,
-  scheduleTime,
   uninstallSchedule,
 } from '../lib/memory/schedule.mjs';
 
