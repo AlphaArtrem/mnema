@@ -124,6 +124,9 @@ test('a restarted OpenCode gets the catch-up of its resumed thread again', async
   const at = (ms) => ({ now: new Date(Date.now() + ms) });
   await send('session-start', { source: 'startup' }, at(60_000));
   assert.match(await send('user-prompt-submit', { prompt: 'go on' }, at(60_100)), CATCHUP);
+  // Closed and reopened within seconds: one plugin reports both starts, so it is a new start.
+  await send('session-start', { source: 'startup' }, at(60_150));
+  assert.match(await send('user-prompt-submit', { prompt: 'go on' }, at(60_160)), CATCHUP);
   // A user-level and a project-level plugin each report the same start.
   await send('session-start', { source: 'startup' }, { ...at(60_200), opencodeUser: true });
   assert.doesNotMatch(await send('user-prompt-submit', { prompt: 'go on' }, at(60_300)), CATCHUP);
