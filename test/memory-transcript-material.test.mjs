@@ -173,6 +173,7 @@ test('subagent-stop: transcript edit blocks once; reads, missing file and stop_h
   assert.equal(stop('a3', edited, { stop_hook_active: true }).stdout, '');
   const first = stop('a3', edited);
   assert.equal(JSON.parse(first.stdout).decision, 'block');
+  assert.match(JSON.parse(first.stdout).reason, /full final report again/, 'the parent gets only the last message');
   assert.equal(stop('a3', edited).stdout, '');
   const recorded = join(root, 'agent-recorded.jsonl');
   await writeFile(recorded, sidechain([...claudeEdit(), ...claudeShell('r1', 'aw-memory attempt "x" --thread t --verdict confirmed')]));
