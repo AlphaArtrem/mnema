@@ -117,6 +117,7 @@ test('a cited line that changed never moves to a look-alike, in this check or th
     ['copied without them', production, `${changed}staging:\n  workers: 8\n`],
     ['present twice before', `${production}staging:\n  workers: 8\n`, `${changed}staging:\n  workers: 8\n`],
     ['copied while the neighbours changed', production, `${changed.replace('c: 3', 'c: 30').replace('d: 4', 'd: 40')}${production.replace('production', 'staging')}`],
+    ['kept below a new version', production, `${changed.replace('production', 'current')}${production}`],
     ['on the same line numbers', production, `${production.replace('production', 'staging')}${changed}`],
     ['verified text not committed', `x\n${production}`, `x\n${changed}staging:\n  workers: 8\n`],
   ];
