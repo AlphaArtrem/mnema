@@ -56,6 +56,20 @@ test('an edit injects matching domain rules once per session', async (t) => {
   assert.ok(context(await call('s2')).includes(FRONTEND_TEXT));
 });
 
+test('compaction drops the rules from the context, so the next matching edit sends them again', async (t) => {
+  const root = await project(t);
+  const rules = await rulesFile(root, FRONTEND);
+  t.after(() => rm(rules, { force: true }));
+  const options = { env: env(rules), cwd: root, spawnImpl: noopSpawn };
+  const edit = () => runHook('pre-tool-use', claude(root, 's1', 'Edit', join(root, 'src', 'App.tsx')), options);
+  for (const [event, extra] of [['pre-compact', { trigger: 'auto' }], ['session-start', { source: 'compact' }]]) {
+    assert.ok(context(await edit()).includes(FRONTEND_TEXT), event);
+    assert.equal(context(await edit()), '');
+    await runHook(event, JSON.stringify({ session_id: 's1', cwd: root, ...extra }), options);
+  }
+  assert.ok(context(await edit()).includes(FRONTEND_TEXT));
+});
+
 test('a read also injects rules, and a non-matching path injects nothing', async (t) => {
   const root = await project(t);
   const rules = await rulesFile(root, FRONTEND);

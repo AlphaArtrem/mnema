@@ -287,7 +287,7 @@ function usageBody() {
     '                 default docs: README.md, AGENTS.md, CLAUDE.md, docs/; exit 0 no drift, 2 drift, 1 error',
     '  mnema docs intent <doc paths...>',
     '                 deprecated: internal docs are no longer unlocked by edit intent; read or write them only when',
-    '                 the user explicitly asks in the current turn (built product_docs frameworks are allowed)',
+    '                 the user explicitly asks in this session (built product_docs frameworks are allowed)',
     '  mnema instructions propose|status [--root <dir>] [--json]',
     '  mnema instructions apply --yes [--root <dir>] [--json]',
     '                 propose writes .mnema/proposals/agent-instructions.{patch.md,json}: the memory',
@@ -2037,7 +2037,7 @@ async function commandDocs(options) {
 async function commandDocsIntent(options) {
   const paths = options.positional.slice(1);
   if (paths.length === 0) throw new Error('docs intent requires at least one doc path');
-  process.stdout.write(`Deprecated: \`docs intent\` no longer unlocks ${paths.map((path) => `\`${path}\``).join(', ')}. Internal docs are read or written only when the user explicitly asks in the current turn; keep learnings in memory with record or close-session.\n`);
+  process.stdout.write(`Deprecated: \`docs intent\` no longer unlocks ${paths.map((path) => `\`${path}\``).join(', ')}. Internal docs are read or written only when the user explicitly asks in this session; keep learnings in memory with record or close-session.\n`);
 }
 
 // Agent instruction patch (instructions.mjs). CLI only: apply writes
