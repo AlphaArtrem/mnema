@@ -109,16 +109,32 @@ test('no unchanged part of a changed file vouches for a record that cites the wh
   }
 });
 
-test('a cited line that changed does not move to an identical line elsewhere', async (t) => {
+test('a cited line that changed never moves to a look-alike, in this check or the next', async (t) => {
+  const production = 'production:\n  a: 1\n  b: 2\n  c: 3\n  workers: 8\n  d: 4\n  e: 5\n  f: 6\n';
+  const changed = production.replace('workers: 8', 'workers: 4');
+  const cases = [
+    ['copied with its neighbours', production, changed + production.replace('production', 'staging')],
+    ['copied without them', production, `${changed}staging:\n  workers: 8\n`],
+    ['present twice before', `${production}staging:\n  workers: 8\n`, `${changed}staging:\n  workers: 8\n`],
+    ['verified text not committed', `x\n${production}`, `x\n${changed}staging:\n  workers: 8\n`],
+  ];
+  for (const [name, committed, now] of cases) {
+    await t.test(name, async (t) => {
+      const { root, store } = await project(t);
+      await writeFile(join(root, FILE), production);
+      await writeFile(join(root, 'base.txt'), committed);
+      await accept(root, store, [{ ...record('mem_workers'), evidence: [{ kind: 'file', ref: `${FILE}:5`, quote: 'workers: 8', observed_at: AT }] }]);
+      await writeFile(join(root, FILE), now);
+      for (let check = 0; check < 2; check += 1) {
+        assert.deepEqual((await checkFreshness(root, { now: NOW })).possibly_stale, ['mem_workers']);
+      }
+    });
+  }
   const { root, store } = await project(t);
-  const base = 'production:\n  workers: 8\nstaging:\n  workers: 8\nport: 80\n';
-  await writeFile(join(root, FILE), base);
-  await writeFile(join(root, 'base.txt'), base);
-  const cites = (id, ref, quote) => ({ ...record(id), evidence: [{ kind: 'file', ref: `${FILE}:${ref}`, quote, observed_at: AT }] });
-  await accept(root, store, [cites('mem_twice', 2, 'workers: 8'), cites('mem_once', 5, 'port: 80')]);
-  await writeFile(join(root, FILE), base.replace('workers: 8', 'workers: 4\n  cpus: 2'));
-  const { possibly_stale: stale, counts } = await checkFreshness(root, { now: NOW, dryRun: true });
-  assert.deepEqual([stale, counts.moved], [['mem_twice'], 1]);
+  for (const file of [FILE, 'base.txt']) await writeFile(join(root, file), production);
+  await accept(root, store, [{ ...record('mem_workers'), evidence: [{ kind: 'file', ref: `${FILE}:5`, observed_at: AT }] }]);
+  await writeFile(join(root, FILE), `# new first line\n${production}`);
+  assert.equal((await checkFreshness(root, { now: NOW })).counts.moved, 1, 'moved with its neighbours');
 });
 
 test('a section verified before it was committed is not compared with the committed one', async (t) => {

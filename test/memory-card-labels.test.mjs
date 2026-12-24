@@ -26,6 +26,7 @@ test('the card never shows part of a command and finds it in an incomplete hando
   const card = (text) => buildBootCard({ handoff: { text, created_at: date } }).split('\n');
   const full = 'Stage: old\nOpen tasks: retry\nFiles touched: a.mjs\nFailing tests: parser\n';
   assert.ok(card(`${full}Next command: npm test &&\n  # then lint\n  npm run lint`).includes('Next command: see full handoff.'));
+  assert.ok(card(`Next command: cd app\n# Stage: deploy\nnpm run deploy\n${full}`).includes('Next command: see full handoff.'));
   assert.ok(card(`${full}Next command: cd app\n# Stage: deploy the build\nnpm run deploy`).includes('Next command: see full handoff.'));
   assert.ok(card(`${full}Next command: cd app\n# run the migration\nnpm run migrate`).includes('Next command: see full handoff.'));
   assert.ok(card('- one\n- two\n- three\n- Next command: npm test').includes('Next command: npm test'));

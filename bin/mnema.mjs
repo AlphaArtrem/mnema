@@ -99,7 +99,7 @@ import { cliName, resolveBrand, resolveStoreLayout } from '../lib/memory/layout.
 import { applyMcp, parseMcpClientList } from '../lib/memory/mcp-install.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
 import { buildResumeBrief, formatResumeList, listResumable } from '../lib/memory/resume.mjs';
-import { THREAD_TEXT_MAX_CHARS, appendThreadEvent, closeThread, createThread, forkThread, listThreads, readThread, sweepThreads } from '../lib/memory/threads.mjs';
+import { appendThreadEvent, closeThread, createThread, forkThread, listThreads, readThread, sweepThreads } from '../lib/memory/threads.mjs';
 import { currentHandoff, currentStage, handoffCompleteness, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, resolveBranchOnlyBranches, writeAttempt } from '../lib/memory/attempts.mjs';
 import {
@@ -1770,8 +1770,8 @@ async function commandThread(options) {
     } else if (subcommand === 'note') {
       if (!options.text) throw new Error('thread note needs --text');
       const result = await appendThreadEvent(options.root, needId(), { kind: 'note', text: options.text, app }, { worker: options.worker });
-      const cut = options.text.length > THREAD_TEXT_MAX_CHARS ? `; only the first ${THREAD_TEXT_MAX_CHARS} of ${options.text.length} characters were kept, send the rest in another note` : '';
-      print({ ...result, ...(cut ? { truncated: true } : {}) }, `Noted ${result.id} (${result.via})${cut}`);
+      const cut = result.cut ? `; only the first ${result.cut.kept} of ${result.cut.length} characters were kept, send the rest in another note` : '';
+      print(result, `Noted ${result.id} (${result.via})${cut}`);
     } else if (subcommand === 'close') {
       const result = await closeThread(options.root, needId(), { app });
       print(result, `Closed ${result.id}`);

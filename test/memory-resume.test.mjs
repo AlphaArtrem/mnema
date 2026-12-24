@@ -122,6 +122,19 @@ test('the brief shows every hand-off note with its id, not only the newest', asy
   });
 });
 
+test('the newest hand-off note stays whole while older checkpoints make room, and a cut note says so', async () => {
+  await withProject(async (root) => {
+    const { thread } = await createThread(root, { title: 'Hand over' });
+    for (let n = 1; n <= 5; n += 1) await appendThreadEvent(root, thread.id, { kind: 'checkpoint', text: 'p'.repeat(300) }, { now: at(n) });
+    const note = 'n'.repeat(800);
+    assert.equal((await appendThreadEvent(root, thread.id, { kind: 'note', text: note }, { now: at(6) })).cut, undefined);
+    const { text } = await buildResumeBrief(root, thread.id, { now: at(7) });
+    assert.ok(text.includes(note) && text.length <= 1800);
+    assert.deepEqual((await appendThreadEvent(root, thread.id, { kind: 'note', text: 'x'.repeat(2100) })).cut, { kept: 2000, length: 2100 });
+    assert.equal((await appendThreadEvent(root, thread.id, { kind: 'note', text: '界'.repeat(1900) }, { worker: 'w' })).cut.length, 1900);
+  });
+});
+
 test('a long prompt leaves room for recent work and the latest recorded failure', async () => {
   await withProject(async (root) => {
     const { thread } = await createThread(root, { title: 'Continue parser work' });
