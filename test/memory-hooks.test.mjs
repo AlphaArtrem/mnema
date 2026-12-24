@@ -1216,8 +1216,14 @@ test('user-prompt-submit context watchdog tracks 150K/200K thresholds, handoff c
   assert.ok(handoffText.length <= 250);
   assert.equal(prompt('s1').stdout, '');
 
+  // The agent runs the command in this session, so its real output is in the transcript.
+  const handOff = async (text) => {
+    const { code, stdout } = await runCli(['handoff', text, '--root', root]);
+    assert.equal(code, 0);
+    await appendFile(transcript, `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: stdout }] } })}\n`);
+  };
   // Incomplete handoff -> lists missing fields <= 250 chars, repeat silent
-  assert.equal((await runCli(['handoff', 'Stage: P4 S6\nOpen tasks: finish', '--root', root])).code, 0);
+  await handOff('Stage: P4 S6\nOpen tasks: finish');
   const incText = additionalContext(prompt('s1').stdout, 'UserPromptSubmit');
   assert.match(incText, /files touched/i);
   assert.match(incText, /failing tests/i);
@@ -1226,7 +1232,7 @@ test('user-prompt-submit context watchdog tracks 150K/200K thresholds, handoff c
   assert.equal(prompt('s1').stdout, '');
 
   // Complete handoff -> "handoff complete; /clear is safe" <= 250 chars, repeat silent
-  assert.equal((await runCli(['handoff', 'Stage: P4 S6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs', '--root', root])).code, 0);
+  await handOff('Stage: P4 S6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs');
   const doneText = additionalContext(prompt('s1').stdout, 'UserPromptSubmit');
   assert.match(doneText, /handoff complete; \/clear is safe/);
   assert.ok(doneText.length <= 250);

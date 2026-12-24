@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -707,7 +707,9 @@ test('Codex UserPromptSubmit context watchdog warns at 150K, prompts handoff at 
   assert.deepEqual(await prompt(root), { exitCode: 0, stdout: '', stderr: '' });
 
   // Complete handoff -> "handoff complete; /clear is safe"
-  await writeStageOrHandoff(root, 'handoff', 'Stage: s6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs');
+  const written = await writeStageOrHandoff(root, 'handoff', 'Stage: s6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs');
+  // The command's output, as the session's own rollout holds it.
+  await appendFile(rollout, `${JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', output: `Recorded handoff ${written.record.id}.` } })}\n`);
   const completeMsg = hookContext(await prompt(root), 'UserPromptSubmit');
   assert.match(completeMsg, /handoff complete; \/clear is safe/);
   assert.ok(completeMsg.length <= 250, `complete length ${completeMsg.length}`);
