@@ -191,7 +191,8 @@ test('session-start injects the small card and re-injects it after compaction', 
 });
 
 test('session-start resume delta skips repeating unchanged card and re-emits on memory change or startup/clear/compact', async () => {
-  const root = await project();
+  // The first start would also begin a background upkeep run, which can mark the trap as possibly stale mid-test.
+  const root = await project({ policy: { upkeep: { catch_up_hours: 0 } } });
   const sid = 'sess-resume-delta';
   const startup = additionalContext(runHook('session-start', { session_id: sid, source: 'startup', cwd: root }).stdout, 'SessionStart');
   assert.match(startup, /mem hooks export trap/);
