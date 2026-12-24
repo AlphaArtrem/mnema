@@ -113,6 +113,18 @@ test('a session that resumes a thread gets its catch-up once; another session on
   assert.doesNotMatch(context(await prompt(root, 'sess-late-0005', resumeText(id), { codexUser: true })), /Resumed thread/, 'only a first prompt resumes');
 });
 
+test('a restarted OpenCode gets the catch-up of its resumed thread again', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir);
+  const id = await latestThread(root);
+  const send = async (event, input) => JSON.parse((await runHook(event, JSON.stringify({ sessionID: 'ses_oc1', cwd: root, ...input }), { root, env: env(), opencode: true, spawnImpl: noopSpawn })).stdout).additionalContext ?? '';
+  await send('session-start', { source: 'startup' });
+  assert.match(await send('user-prompt-submit', { prompt: resumeText(id) }), CATCHUP);
+  assert.doesNotMatch(await send('user-prompt-submit', { prompt: 'continue' }), CATCHUP);
+  await send('session-start', { source: 'startup' });
+  assert.match(await send('user-prompt-submit', { prompt: 'go on' }), CATCHUP);
+});
+
 test('the resumed session writes to the same thread, so its checkpoints join the work', async (t) => {
   const { root, dir } = await project(t);
   await claudeTurn(root, dir);

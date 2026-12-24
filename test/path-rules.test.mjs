@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { withAiOff } from './helpers/policy.mjs';
 import { runHook } from '../lib/memory/hooks.mjs';
+import { readHookState, updateHookSession } from '../lib/memory/hook-state.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { initMemoryProject, memoryPaths } from '../lib/memory/store.mjs';
 
@@ -94,6 +95,13 @@ test('a subagent and its parent each get the rules once', async (t) => {
     return context(await runHook('pre-tool-use', JSON.stringify(input), options)).includes(FRONTEND_TEXT);
   };
   assert.deepEqual([await edit('a1'), await edit('a1'), await edit(), await edit(), await edit('a2')], [true, false, true, false, true]);
+  // Many read-only subagents do not push out one with unsaved work, whose save reminder reads its slot.
+  await updateHookSession(root, 's1', (entry) => ({ ...entry, agents: { busy: { material_work_unrecorded: true }, ...entry.agents } }));
+  for (let i = 0; i < 22; i += 1) await edit(`reader${i}`);
+  const { agents } = (await readHookState(root)).sessions.s1;
+  assert.equal(Object.keys(agents).length, 20);
+  assert.equal(agents.busy.material_work_unrecorded, true);
+  assert.equal(await edit('a1'), true); // its slot was dropped, so it is told again
   // A subagent's own compaction resets its slot only.
   await runHook('pre-compact', JSON.stringify({ session_id: 's1', cwd: root, trigger: 'auto', agent_id: 'a1' }), options);
   assert.deepEqual([await edit('a1'), await edit()], [true, false]);
