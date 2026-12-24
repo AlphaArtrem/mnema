@@ -881,6 +881,13 @@ test('the post-commit freshness run only touches records citing the committed pa
   await git(root, ['merge', '-q', '--ff-only', 'incoming']);
   await runHook('post-merge', '', { root, env: cleanEnv(), spawnImpl });
   assert.equal(spawned.find((item) => item.args.includes('freshness'))?.options.env.MNEMA_FRESHNESS_EVENT, 'post-merge');
+  const range = spawned.find((item) => item.args.includes('freshness')).options.env.MNEMA_FRESHNESS_RANGE;
+  assert.equal(range, [await git(root, ['rev-parse', 'HEAD~2']), await git(root, ['rev-parse', 'HEAD'])].join('..'));
+  // The run checks that range even when HEAD has moved on since.
+  const cited = await git(root, ['log', '-1', '--format=%H', '--', 'docs/cache.md']);
+  const citedRange = [await git(root, ['rev-parse', `${cited}~1`]), cited].join('..');
+  const late = await runBackgroundFreshness(root, { head: true, now: NOW, env: { ...cleanEnv(), MNEMA_FRESHNESS_RANGE: citedRange } });
+  assert.match(late.summary, /freshness check \(incremental\): 1 checked/);
 
   const off = await project();
   assert.equal((await triggerFreshness(off, 'post-commit', { spawnImpl })).triggered, false, 'no freshness trigger without the policy section');

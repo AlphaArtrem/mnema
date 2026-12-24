@@ -53,7 +53,7 @@ test('show prints full details for multiple ids and keeps the legacy JSON with -
   assert.match(stdout, /New measurement/);
   assert.equal((await show(record.id, '--json')).stdout, JSON.stringify(record, null, 2) + '\n');
   assert.equal((await show(second.id, '--json')).stdout, JSON.stringify(second, null, 2) + '\n');
-  assert.equal((await show(record.id, second.id, '--json')).stdout, [record, second].map((item) => JSON.stringify(item, null, 2) + '\n').join(''));
+  assert.equal((await show(record.id, second.id, '--json')).stdout, JSON.stringify([record, second], null, 2) + '\n');
   await assert.rejects(show('mem_missing'), { code: 1 });
 
   await writeFile(inbox, 'invalid JSON\n');

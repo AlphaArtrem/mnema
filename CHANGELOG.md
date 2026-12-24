@@ -9,8 +9,8 @@ First public release.
 ### Added
 
 - `mnema attempt --closes <id>` finishes a running attempt that was recorded under a different idea. The id must be a current running attempt of the same thread. The similar-idea warning names the option and the id, and the output lists every record it superseded (`closed` in JSON).
-- `mnema show <id> [<id>…]` prints the full record as text: status, freshness, disputes, dates, statement, each evidence entry with its check result, and supersession links. `--json` still prints the stored record.
-- Swarm workers (`AW_SWARM_WORKER=1`) get a read-only session card: the same facts without the instructions to write memory, and no save reminder when they stop.
+- `mnema show <id> [<id>…]` prints the full record as text: status, freshness, disputes, dates, statement, each evidence entry with its check result, and supersession links. `--json` prints the stored record, or an array for several ids.
+- Swarm workers (`AW_SWARM_WORKER=1`) get the short session card without the instructions to write memory, whatever `context.boot` says, and no save reminder when they stop.
 
 - Headless Cursor sessions (`cursor-agent -p`, which fires no prompt hook) are named for their first prompt and join the thread a `resume <thread id>` first prompt names: at `sessionEnd` mnema reads the first user message from the session transcript (the `<user_query>` block), binds the thread, writes the checkpoint to it and renames the Cursor chat. A session the prompt hook already saw is left alone.
 - Tests: `test/memory-mcp-tools-docs.test.mjs` keeps docs/memory-mcp-tools.md and docs/mcp/index.md in step with the tool definitions (now 19, with `mnema_resume` documented) (sections, table rows, stated count, Read/Write labels). The footers of docs/memory-mcp-tools.md and docs/memory-cli.md no longer claim a generator that mnema does not have.
@@ -54,7 +54,7 @@ First public release.
 
 ### Changed
 
-- Freshness marks fewer correct records as stale. When a cited file changed but the stored quote is still in it, or the lines around at least two names the record mentions are unchanged and in the same order, the record stays fresh. Edited, moved, duplicated or missing lines still mark it.
+- Freshness marks fewer correct records as stale. When a cited file changed, the lines that hold the stored quote (without a quote, the lines that mention at least two names from the record) are compared with the verified version, neighbours included. The record stays fresh only if they are the same and in the same order.
 - Session cards label a record that failed its recheck, keep the handoff's next command and failing tests when space is short, and teach `file:path:line` evidence. Attempt counts separate running from stale. The attempts footer in the session card is one short line.
 - A recheck takes records that were never escalated first, and an unchanged escalation no longer uses up its limit.
 
@@ -104,7 +104,7 @@ First public release.
 
 ### Fixed
 
-- After a fast-forward pull, freshness checks the files of every incoming commit. The hook reported the merge as a commit, so only the last one was checked.
+- After a fast-forward pull, freshness checks the files of every incoming commit. The hook reported the merge as a commit, so only the last one was checked. The commit range is fixed when the hook runs, so a second pull cannot replace it.
 - Two threads that test the same idea keep separate attempts. Recording it in one no longer replaces the other's.
 - Prompt catch-up, status lines and turn checkpoints that could not be written or did not fit are retried on the next prompt or stop, without repeating what was already delivered.
 - OpenCode: sending the same prompt twice runs the prompt hook both times, and a checkpoint covers only the work since the previous one.

@@ -22,6 +22,20 @@ function record(id, type, subject, statement) {
   };
 }
 
+test('the card never shows part of a command and finds it in an incomplete handoff', () => {
+  const card = (text) => buildBootCard({ handoff: { text, created_at: date } }).split('\n');
+  const full = 'Stage: old\nOpen tasks: retry\nFiles touched: a.mjs\nFailing tests: parser\n';
+  assert.ok(card(`${full}Next command: npm test &&\n  # then lint\n  npm run lint`).includes('Next command: see full handoff.'));
+  assert.ok(card('- one\n- two\n- three\n- Next command: npm test').includes('Next command: npm test'));
+});
+
+test('a long branch name cannot push the card over its size limit', () => {
+  const origin_branch = Array(4).fill('b'.repeat(244)).join('/');
+  const item = { created_at: date, branchOnly: true, origin_branch };
+  const card = buildBootCard({ stage: { ...item, text: 'Now' }, handoff: { ...item, text: 'Next command: npm test' } });
+  assert.ok(card.length <= BOOT_CARD_CHARS, String(card.length));
+});
+
 test('both card loaders keep freshness and corrections, with current traps first within severity', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'mnema-card-labels-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -91,6 +105,7 @@ test('full and compact lines distinguish completed rechecks from pending ones', 
   for (const render of [recordLine, compactRecordLine]) {
     const line = (event, reason) => render({ ...item, freshness: { state: 'needs_recheck', since: date, event, reason } });
     assert.match(line('escalate', 'AI reviewer (model) says contradicts with confidence 0.7'), /LIKELY WRONG \(reviewer: contradicts\)/);
+    assert.match(line('escalate', 'AI reviewer (model) says contradicts with confidence 0.1, below 0.8'), /POSSIBLY STALE/);
     assert.match(line('escalate', 'AI reviewer (model) says insufficient with confidence 0.4'), /POSSIBLY STALE \(recheck inconclusive\)/);
     assert.match(line('needs_recheck', 'cited content changed'), /POSSIBLY STALE/);
   }

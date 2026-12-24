@@ -116,17 +116,17 @@ test('whole-file freshness checks preserve quotes and complete identifier neighb
   assert.equal(unrelated.counts.fresh, 2);
   assert.deepEqual(unrelated.possibly_stale, ['mem_single']);
   const edited = await check(base.replace('keep this context', 'changed context'));
-  assert.deepEqual(edited.possibly_stale.sort(), ['mem_mention', 'mem_single']);
+  assert.deepEqual(edited.possibly_stale.sort(), ['mem_mention', 'mem_quote', 'mem_single']);
   const changedMention = await check(base.replace('uses --dry-run', 'ignores --dry-run'));
   assert.equal(changedMention.counts.changed, 3);
   const moved = await check(base.replace('runTask uses --dry-run\n', '') + '\nrunTask uses --dry-run');
-  assert.deepEqual(moved.possibly_stale.sort(), ['mem_mention', 'mem_single']);
+  assert.deepEqual(moved.possibly_stale.sort(), ['mem_mention', 'mem_quote', 'mem_single']);
   const vanished = await check(base.replace('runTask uses --dry-run', 'runTaskSuffix uses --dry-run'));
   assert.equal(vanished.counts.changed, 3);
   const repeated = await check(base + '\nrunTask has another behavior');
   assert.deepEqual(repeated.possibly_stale.sort(), ['mem_mention', 'mem_single']);
   await rm(join(root, 'base.txt'));
-  assert.equal((await check(base + '\nunrelated addition')).counts.fresh, 1);
+  assert.equal((await check(base + '\nunrelated addition')).counts.fresh, 0);
 });
 
 test('mention checks reject reordered or duplicated neighborhoods and an inaccurate anchor base', async (t) => {
@@ -172,17 +172,22 @@ test('two names inside one backticked command are two mentions', async (t) => {
   assert.deepEqual((await checkFreshness(root, { now: NOW, dryRun: true })).possibly_stale, []);
 });
 
-test('a surviving quote advances the stored fingerprint once', async (t) => {
+test('a quote keeps a record fresh only while its own lines are unchanged', async (t) => {
   const { root, store } = await project(t);
-  await writeFile(join(root, FILE), 'original quote');
-  await accept(root, store, [record('mem_surviving', { quote: 'original quote' })]);
-  await writeFile(join(root, FILE), 'original quote with more context');
-  const first = await checkFreshness(root, { now: NOW });
-  assert.equal(first.counts.written, 1);
-  assert.match(first.items[0].entries[0].reason, /stored quote/);
-  const event = JSON.parse(await readFile(store.freshness, 'utf8'));
-  assert.equal(event.evidence[0].fingerprint, sha256Fingerprint('original quote with more context'));
-  assert.deepEqual((await checkFreshness(root, { now: NOW })).items, []);
+  const filler = '\n\n\n\n\n';
+  const base = `runTask checks --offline${filler}enabled=true${filler}unrelated`;
+  await writeFile(join(root, FILE), base);
+  await writeFile(join(root, 'base.txt'), base);
+  await accept(root, store, [record('mem_quote', { quote: 'enabled=true' })]);
+  const stale = async (text) => {
+    await writeFile(join(root, FILE), text);
+    return (await checkFreshness(root, { now: NOW, dryRun: true })).possibly_stale;
+  };
+  assert.deepEqual(await stale(base.replace('unrelated', 'edited')), []);
+  assert.deepEqual(await stale(base.replace('enabled=true', 'enabled=false')), ['mem_quote'], 'the names it mentions do not vouch for a lost quote');
+  assert.deepEqual(await stale(base.replace('enabled=true', 'enabled=false\n# Previously enabled=true')), ['mem_quote'], 'a mention of the old value is not the value');
+  await writeFile(join(root, 'base.txt'), 'something else');
+  assert.deepEqual(await stale(base.replace('unrelated', 'edited')), ['mem_quote'], 'without the verified text there is nothing to compare');
 });
 
 test('recheck prioritizes new work and unchanged escalations consume no slot', async (t) => {

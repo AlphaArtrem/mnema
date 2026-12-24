@@ -583,6 +583,8 @@ test('advisory directory descendants require an explicit scope', () => {
   }
   const evidence = [{ ...record.evidence[0], ref: 'packages/x' }];
   assert.equal(evaluateGuard([{ ...record, evidence }], policy, action).outcome, 'warn');
+  const cited = [{ ...record.evidence[0], ref: 'packages/x/src/file.mjs' }];
+  assert.equal(evaluateGuard([{ ...record, evidence: cited }], policy, action).outcome, 'warn', 'the cited file is in scope');
   const blocking = { ...policy, record_outcomes: { ...policy.record_outcomes, trap: 'block' } };
   assert.equal(evaluateGuard([record], blocking, action).outcome, 'block');
 });

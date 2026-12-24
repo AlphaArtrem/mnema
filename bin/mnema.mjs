@@ -1244,9 +1244,10 @@ async function commandShow(options) {
       process.stderr.write(`Memory record not found: ${id}\n`);
       process.exit(1);
     }
-    output.push(options.json ? JSON.stringify(record, null, 2) : renderShowRecord(record));
+    output.push(options.json ? record : renderShowRecord(record));
   }
-  process.stdout.write(`${output.join(options.json ? '\n' : '\n\n')}\n`);
+  // One id prints the record itself, several an array: either way stdout is one JSON value.
+  process.stdout.write(`${options.json ? JSON.stringify(output.length === 1 ? output[0] : output, null, 2) : output.join('\n\n')}\n`);
 }
 
 // With --explain, --json output adds the per-adapter retrieval report to the

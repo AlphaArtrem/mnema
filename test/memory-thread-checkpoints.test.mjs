@@ -640,8 +640,15 @@ for (const appendFirst of [false, true]) {
       mock.mock.restore();
       syncBuiltinESMExports();
     }
+    // More work arrives before the retry; one hook run captures both.
+    await fs.appendFile(transcript, jsonl(editLines(root, 'later.mjs')));
     await stop(root, id, transcript);
+    const counts = async () => {
+      const { events } = await checkpoints(root);
+      return ['retry.mjs', 'later.mjs'].map((file) => events.filter((event) => event.files?.includes(file)).length);
+    };
+    assert.deepEqual(await counts(), [1, 1]);
     await stop(root, id, transcript);
-    assert.equal((await checkpoints(root)).events.filter((event) => event.files?.includes('retry.mjs')).length, 1);
+    assert.deepEqual(await counts(), [1, 1]);
   });
 }
