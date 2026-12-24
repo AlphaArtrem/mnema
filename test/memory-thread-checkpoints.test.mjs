@@ -542,6 +542,29 @@ test('a bare resume prompt lists the threads to resume, newest work first, in an
   assert.doesNotMatch(context(await prompt(root, 'sess-codex-0204', 'resume', { codexUser: true })), /which threads they can resume/, 'tracked thread files are not listed by a user-level hook');
 });
 
+test('a session that first asked for the list can still join the thread the user picks', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir);
+  const id = await latestThread(root);
+  assert.match(context(await prompt(root, 'sess-claude-0210', 'resume')), /reply with only `resume <thread id>`/);
+  const joined = context(await prompt(root, 'sess-claude-0210', resumeText(id)));
+  assert.match(joined, /Resumed thread/);
+  assert.match(joined, CATCHUP);
+  const transcript = join(dir, 'picked.jsonl');
+  await writeFile(transcript, jsonl(editLines(root, 'p.mjs')));
+  await stop(root, 'sess-claude-0210', transcript);
+  assert.equal((await listThreads(root, { status: 'open' })).length, 1, 'no second thread was started');
+
+  // Later in a session the list is only a list, and other work after a bare resume names its own thread.
+  await prompt(root, 'sess-claude-0211', 'resume');
+  await prompt(root, 'sess-claude-0211', 'rename the cache keys');
+  assert.doesNotMatch(context(await prompt(root, 'sess-claude-0211', 'resume')), /reply with only/);
+  const other = join(dir, 'other.jsonl');
+  await writeFile(other, jsonl(editLines(root, 'q.mjs')));
+  await stop(root, 'sess-claude-0211', other);
+  assert.ok((await listThreads(root, { status: 'open' })).some((thread) => thread.title === 'rename the cache keys'));
+});
+
 test('a resume prompt still binds when the app already showed its turn-0 notes at SessionStart (Copilot)', async (t) => {
   const { root, dir } = await project(t);
   await claudeTurn(root, dir);
