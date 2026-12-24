@@ -105,6 +105,9 @@ First public release.
 
 ### Fixed
 
+- The context watchdog says "handoff complete; /clear is safe" only for a handoff this session wrote. Before, a complete handoff from another session on the same project was enough, although this session's work was not saved.
+- After a Claude Code compaction the watchdog no longer reports the context size from before it.
+- An `attempt` command wrapped over several lines counts as a memory write, so the save reminder does not ask again.
 - Domain rules already shown in a session are shown again after a compaction or `/clear`, which drop them from the conversation. The context watchdog can fire again once usage falls below its warning level.
 - In Claude Code and Copilot, a subagent gets the domain rules for the files it touches, and no longer uses up its parent's.
 - OpenCode builds the system text anew for every model step. The plugin now adds domain rules and the memory found for a prompt to every step until a compaction; both were gone after one step. Both, and the note on other sessions' work, are sent again when OpenCode is restarted. After a compaction it also passes on the reminder to save results that are not yet in memory.

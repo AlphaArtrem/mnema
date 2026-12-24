@@ -34,6 +34,8 @@ test('claude: edit is unrecorded; a later record clears it; a later edit sets it
   assert.equal(recorded.unrecorded, false);
   assert.equal(recorded.recorded, true);
   assert.equal(material([...claudeEdit(), ...claudeShell('r1', 'aw-memory attempt "idea" --thread x --verdict confirmed')]).recorded, true);
+  assert.equal(material([...claudeEdit(), ...claudeShell('r1', 'aw-memory attempt "idea" --thread x \\\n  --verdict confirmed')]).recorded, true);
+  assert.equal(material([...claudeEdit(), ...claudeShell('r1', 'aw-memory attempt --thread x\nls')]).recorded, false, 'only lists');
   assert.equal(material([...claudeEdit(), claudeUse('t1', 'mcp__mnema__mnema_record', {})]).recorded, true);
   assert.equal(material([...claudeEdit(), claudeUse('t1', 'mcp__aw-memory__aw_memory_record', {})]).recorded, true);
   const after = material([claudeUse('t1', 'mcp__mnema__mnema_record', {}), ...claudeEdit()]);

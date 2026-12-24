@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -261,6 +261,9 @@ test('userPromptSubmitHook detects same-second handoff writes via created_at + p
     prompt,
   }), { root, now: fixedNow });
 
+  // What the handoff command prints in this session.
+  const printed = (id) => appendFile(transcript, `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: `Recorded handoff ${id}.` }] } })}\n`);
+
   // Prompt 1 at 210K emits handoff request (does NOT treat pre-existing old handoff as new)
   const first = await invoke('next');
   const firstCtx = JSON.parse(first.stdout).hookSpecificOutput.additionalContext;
@@ -271,7 +274,9 @@ test('userPromptSubmitHook detects same-second handoff writes via created_at + p
   assert.equal((await invoke('still going')).stdout, '');
 
   // Same-second incomplete handoff write is detected
-  await writeStageOrHandoff(root, 'handoff', 'Stage: s6\nOpen tasks: finish', { now: fixedNow });
+  const partial = await writeStageOrHandoff(root, 'handoff', 'Stage: s6\nOpen tasks: finish', { now: fixedNow });
+  assert.equal((await invoke('another session wrote it')).stdout, '', 'nothing in this transcript shows that handoff');
+  await printed(partial.record.id);
   const incomplete = await invoke('wrote partial handoff');
   const incCtx = JSON.parse(incomplete.stdout).hookSpecificOutput.additionalContext;
   assert.match(incCtx, /files touched/i);
@@ -280,7 +285,9 @@ test('userPromptSubmitHook detects same-second handoff writes via created_at + p
   assert.ok(incCtx.length <= WATCHDOG_MAX_CHARS);
 
   // Same-second complete handoff write is detected
-  await writeStageOrHandoff(root, 'handoff', 'Stage: s6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs', { now: fixedNow });
+  const whole = await writeStageOrHandoff(root, 'handoff', 'Stage: s6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs', { now: fixedNow });
+  assert.equal((await invoke('another session wrote it')).stdout, '', '/clear is not safe on the strength of another session');
+  await printed(whole.record.id);
   const complete = await invoke('done');
   const compCtx = JSON.parse(complete.stdout).hookSpecificOutput.additionalContext;
   assert.match(compCtx, /handoff complete; \/clear is safe/);
@@ -306,4 +313,17 @@ test('the watchdog speaks again when the context refills after a compaction', as
   assert.doesNotMatch(await promptAt(211_000), /watchdog/);
   assert.doesNotMatch(await promptAt(30_000), /watchdog/);
   assert.match(await promptAt(210_000), /run `mnema handoff` now/);
+});
+
+test('a prompt right after a Claude compaction does not report the old context size', async (t) => {
+  const root = await fixture(t);
+  await initMemoryProject(root);
+  const transcript = join(root, 'transcript.jsonl');
+  const boundary = JSON.stringify({ type: 'system', subtype: 'compact_boundary', isSidechain: false, compactMetadata: { trigger: 'manual', preTokens: 210_000, postTokens: 20_000 } });
+  await writeFile(transcript, `${claudeLine(210_000)}\n${boundary}\n`, 'utf8');
+  assert.equal((await readContextUsage(transcript)).ctx, 20_000);
+  const result = await runHook('user-prompt-submit', JSON.stringify({
+    session_id: 'compacted', transcript_path: transcript, cwd: root, hook_event_name: 'UserPromptSubmit', prompt: 'go on',
+  }), { root });
+  assert.doesNotMatch(result.stdout, /watchdog/);
 });
