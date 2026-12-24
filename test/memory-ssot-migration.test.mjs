@@ -1,7 +1,7 @@
 import { execFile as execFileCallback, spawn } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,7 +20,6 @@ import {
   SSOT_MIGRATION_SCHEMA,
   SSOT_MIGRATION_VERSION,
   ensureSsotMigration,
-  markSsotCompactDone,
 } from '../lib/memory/ssot-migration.mjs';
 
 process.env.MNEMA_DISCOVERY = 'off';

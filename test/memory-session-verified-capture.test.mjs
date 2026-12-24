@@ -2,7 +2,7 @@
 // postToolUse, and Stop/pre-compact promote same-session ground truth directly
 // to accepted records. Trivial turns must cost nothing.
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
