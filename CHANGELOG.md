@@ -54,7 +54,6 @@ First public release.
 
 ### Changed
 
-- Freshness marks fewer correct records as stale. When a cited file changed, the lines that hold the stored quote (without a quote, the lines that mention at least two names from the record) are compared with the verified version, neighbours included. The record stays fresh only if they are the same and in the same order.
 - Session cards label a record that failed its recheck, keep the handoff's next command and failing tests when space is short, and teach `file:path:line` evidence. Attempt counts separate running from stale. The attempts footer in the session card is one short line.
 - A recheck takes records that were never escalated first, and an unchanged escalation no longer uses up its limit.
 
