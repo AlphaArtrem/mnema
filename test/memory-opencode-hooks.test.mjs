@@ -529,6 +529,44 @@ test('OpenCode runHook handles session-start (non-git & git), pre-tool-use advis
   }), { root, env: cleanEnv({ HOME: dir }), opencode: true, opencodeUser: true, spawnImpl: noopSpawn });
   assert.equal(stopRes.exitCode, 0);
   assert.deepEqual(JSON.parse(stopRes.stdout), {});
+
+  // A project-level Stop has no way to show the agent a review request, so it must not record one either.
+  await writeFile(memoryPaths(root).inbox, `${JSON.stringify({
+    schema_version: 'project-memory.event.v1',
+    id: 'mem_cand_low_1',
+    type: 'workflow',
+    scope: 'project',
+    subject: 'build output',
+    statement: 'build succeeded cleanly',
+    status: 'candidate',
+    valid_from: '2026-12-13T00:00:00Z',
+    valid_until: null,
+    supersedes: [],
+    superseded_by: [],
+    created_by: 'agent',
+    created_at: '2026-12-13T00:00:00Z',
+    evidence: [{ kind: 'file', ref: 'package.json:1', quote: 'mnema', observed_at: '2026-12-13T00:00:00Z' }],
+    confidence: 'medium',
+    tags: [],
+    review: {
+      reviewed_by: 'auto',
+      reviewed_at: '2026-12-13T00:00:00Z',
+      state: 'needs-human',
+      auto_review: {
+        decision: 'escalate',
+        tier: 'low',
+        reason: 'AI reviewer unavailable',
+        model: null,
+        ai: null,
+        input_hash: `sha256:${'0'.repeat(64)}`,
+        stages: [{ stage: 'ai', status: 'escalate', detail: 'AI reviewer unavailable' }],
+      },
+    },
+  })}\n`, 'utf8');
+  await runHook('stop', JSON.stringify({ sessionID: 'ses-oc-1', cwd: root, opencode_db_path: dbPath }), { root, env: cleanEnv({ HOME: dir }), opencode: true, spawnImpl: noopSpawn });
+  const afterProjectStop = await readHookState(root);
+  assert.deepEqual(Object.keys(afterProjectStop.in_session_offers), []);
+  assert.equal(afterProjectStop.sessions['ses-oc-1'].in_session_review_at, undefined);
 });
 
 test('Generated OpenCode plugin index.mjs executes all hooks against mock OpenCode v2.5.1 ctx (including RTK rewrite and gate)', async (t) => {

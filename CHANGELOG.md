@@ -105,6 +105,8 @@ First public release.
 
 ### Fixed
 
+- A session that starts with just `resume` can join the thread the user picks from the list: the next prompt, `resume <thread id>`, still counts as its first one. Before, the answer was ignored and the work went to a new thread named "resume".
+- A project-level OpenCode Stop no longer records an in-session review request. OpenCode never shows that request, so after two turns up to five candidates were left for a human without any agent having seen them.
 - A Claude Code subagent that changed files without recording anything is now asked once to record it, and to repeat its report after that, because only its last message reaches the parent. Claude marks every line of a subagent's transcript as a side chain, and the check skipped those lines.
 - The context watchdog says "handoff complete; /clear is safe" only for a handoff this session wrote. Before, a complete handoff from another session on the same project was enough, although this session's work was not saved.
 - After a Claude Code compaction the watchdog no longer reports the context size from before it.

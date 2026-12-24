@@ -542,6 +542,29 @@ test('a bare resume prompt lists the threads to resume, newest work first, in an
   assert.doesNotMatch(context(await prompt(root, 'sess-codex-0204', 'resume', { codexUser: true })), /which threads they can resume/, 'tracked thread files are not listed by a user-level hook');
 });
 
+test('a session that first asked for the list can still join the thread the user picks', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir);
+  const id = await latestThread(root);
+  assert.match(context(await prompt(root, 'sess-claude-0210', 'resume')), /reply with only `resume <thread id>`/);
+  const joined = context(await prompt(root, 'sess-claude-0210', resumeText(id)));
+  assert.match(joined, /Resumed thread/);
+  assert.match(joined, CATCHUP);
+  const transcript = join(dir, 'picked.jsonl');
+  await writeFile(transcript, jsonl(editLines(root, 'p.mjs')));
+  await stop(root, 'sess-claude-0210', transcript);
+  assert.equal((await listThreads(root, { status: 'open' })).length, 1, 'no second thread was started');
+
+  // Later in a session the list is only a list, and other work after a bare resume names its own thread.
+  await prompt(root, 'sess-claude-0211', 'resume');
+  await prompt(root, 'sess-claude-0211', 'rename the cache keys');
+  assert.doesNotMatch(context(await prompt(root, 'sess-claude-0211', 'resume')), /reply with only/);
+  const other = join(dir, 'other.jsonl');
+  await writeFile(other, jsonl(editLines(root, 'q.mjs')));
+  await stop(root, 'sess-claude-0211', other);
+  assert.ok((await listThreads(root, { status: 'open' })).some((thread) => thread.title === 'rename the cache keys'));
+});
+
 test('a resume prompt still binds when the app already showed its turn-0 notes at SessionStart (Copilot)', async (t) => {
   const { root, dir } = await project(t);
   await claudeTurn(root, dir);
@@ -671,3 +694,51 @@ for (const appendFirst of [false, true]) {
     assert.deepEqual(await counts(), [1, 1]);
   });
 }
+
+test('the turn that shows the resume list, commands included, does not keep the session from joining the picked thread', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir);
+  const id = await latestThread(root);
+  const listed = (transcript, lines) => writeFile(transcript, jsonl(lines));
+  const claudeList = [use('l1', 'Bash', { command: 'aw-memory resume' }), result('l1')];
+  const apps = {
+    claude: { opts: {}, lines: claudeList },
+    copilot: { opts: { copilot: true, copilotUser: true }, lines: claudeList },
+    cursor: { opts: { cursor: true, cursorUser: true }, lines: [cursorUser('resume'), cursorShell('aw-memory resume')] },
+  };
+  for (const [app, { opts, lines }] of Object.entries(apps)) {
+    const session = `${app}-sess-0220`;
+    const transcript = join(dir, `${session}.jsonl`);
+    await prompt(root, session, 'resume', opts);
+    await listed(transcript, lines);
+    await stop(root, session, transcript, { opts });
+    await prompt(root, session, resumeText(id), opts);
+    const entry = (await readHookState(root)).sessions[session];
+    assert.equal(entry.resumed_thread, id, `${app} joins the picked thread`);
+  }
+  assert.equal((await listThreads(root, { status: 'open' })).length, 1, 'no thread was made for showing the list');
+});
+
+test('work done in the turn that asked for the resume list is still saved', async (t) => {
+  const { root, dir } = await project(t);
+  await prompt(root, 'sess-claude-0230', 'resume');
+  const transcript = join(dir, 'work.jsonl');
+  await writeFile(transcript, jsonl([use('l1', 'Bash', { command: '"$HOME/.agents/bin/aw-memory" resume' }), result('l1'), use('b1', 'Bash', { command: 'npm test' }), result('b1')]));
+  await stop(root, 'sess-claude-0230', transcript);
+  const { events } = await checkpoints(root);
+  assert.equal(events.length, 1);
+  assert.ok(events[0].commands.includes('npm test'));
+});
+
+test('a headless Cursor chat that only asked for the list can be continued into the picked thread', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir);
+  const id = await latestThread(root);
+  const transcript = join(dir, 'headless.jsonl');
+  await writeFile(transcript, jsonl([cursorUser('resume'), cursorShell('aw-memory resume')]));
+  const opts = { cursor: true, cursorUser: true };
+  await runHook('session-end', JSON.stringify({ conversation_id: 'cur-0240', session_id: 'cur-0240', transcript_path: transcript }), { root, env: env(), spawnImpl: noopSpawn, ...opts });
+  await prompt(root, 'cur-0240', resumeText(id), opts);
+  assert.equal((await readHookState(root)).sessions['cur-0240'].resumed_thread, id);
+  assert.equal((await listThreads(root, { status: 'open' })).length, 1);
+});
