@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { foldSupersession } from '../lib/memory/latest-wins.mjs';
-import { currentHandoff, currentStage, HANDOFF_REQUIRED_FIELDS, handoffCompleteness } from '../lib/memory/stage-handoff.mjs';
+import { currentHandoff, currentHandoffStatus, currentStage, HANDOFF_REQUIRED_FIELDS, handoffCompleteness, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 
 const cliPath = fromRepoRoot('bin', 'mnema.mjs');
 
@@ -275,4 +275,26 @@ test('mnema handoff --check [--json] verifies completeness without writing and e
   const stageCheck = await run(['stage', '--check', '--root', root]);
   assert.equal(stageCheck.code, 1);
   assert.match(stageCheck.stderr, /stage does not support --check/);
+});
+
+test('a handoff is complete with a Next line and a stage saved by its own command', async () => {
+  const root = await project();
+  const text = 'Next: ship it\nFiles touched: a.mjs\nFailing tests: none\nNext command: npm test';
+  assert.deepEqual(handoffCompleteness(text).missing, ['stage']);
+  assert.deepEqual(handoffCompleteness('Next command: npm test').present, ['next command']);
+
+  const first = await run(['handoff', text, '--root', root]);
+  assert.match(first.stdout, /Not in it yet: stage\./);
+  await run(['stage', 'P4', '--root', root]);
+  assert.equal((await run(['handoff', '--check', '--root', root])).code, 0);
+  const second = await run(['handoff', `${text} --all`, '--root', root]);
+  assert.doesNotMatch(second.stdout, /Not in it yet/);
+  assert.deepEqual(JSON.parse((await run(['handoff', 'Next: x', '--root', root, '--json'])).stdout).missing, ['files touched', 'failing tests', 'next command']);
+});
+
+test('a stage saved long before the handoff does not count as its stage', async () => {
+  const root = await project();
+  await writeStageOrHandoff(root, 'state', 'P1', { now: new Date('2026-09-10T10:00:00Z') });
+  await writeStageOrHandoff(root, 'handoff', 'Next: x', { now: new Date('2026-09-13T10:00:00Z') });
+  assert.ok((await currentHandoffStatus(root)).status.missing.includes('stage'));
 });
