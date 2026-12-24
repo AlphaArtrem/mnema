@@ -105,6 +105,7 @@ First public release.
 
 ### Fixed
 
+- The session card shows the handoff's next command when another labelled line, such as `Trap:`, follows it. It said "see full handoff". A stage saved within ten minutes of the handoff no longer marks the handoff as possibly stale.
 - The session card shows failing tests right after the next command, also when the handoff leaves out another field. They could be cut off.
 - Freshness: cited lines count as unchanged, or moved, only when everything above them is unchanged too; the same text or quote elsewhere in the file is no longer enough, nor is it when a line added above mentions the same thing. A fact reconfirmed away from its cited lines is watched through the whole file. A section verified before it was committed is not compared with the committed text. A pull of more than 2,000 files runs a full check.
 - After a fast-forward pull, freshness checks the files of every incoming commit. The hook reported the merge as a commit, so only the last one was checked. The commit range is fixed when the hook runs, so a second pull cannot replace it.
