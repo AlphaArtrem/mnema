@@ -800,17 +800,17 @@ if (event === 'session-start') {
     await registered.session.context(payload);
     return payload.system.map((p) => p.text);
   };
-  // Prompt context lasts for all steps of its prompt, domain rules until compaction, a guard note for one step.
+  // Prompt context and domain rules last until compaction, a guard note for one step.
   assert.deepEqual(await step('resume thr_1'), ['CACHED_BOOT_CARD', 'CATCH_UP']);
   await registered.tool['execute.before']({ sessionID: 'ses-cache-1', tool: 'edit', input: { filePath: 'a.tsx' } });
   assert.deepEqual(await step('resume thr_1'), ['CACHED_BOOT_CARD', 'DOMAIN_RULES', 'CATCH_UP', 'GUARD_NOTE']);
   assert.deepEqual(await step('resume thr_1'), ['CACHED_BOOT_CARD', 'DOMAIN_RULES', 'CATCH_UP']);
-  assert.deepEqual(await step('other'), ['CACHED_BOOT_CARD', 'DOMAIN_RULES']);
+  assert.deepEqual(await step('other'), ['CACHED_BOOT_CARD', 'DOMAIN_RULES', 'CATCH_UP']);
   await registered.session.compaction({ sessionID: 'ses-cache-1', system: [] });
   assert.deepEqual(await step('other'), ['CACHED_BOOT_CARD', 'RECORD_NOW']);
 
   const calls = (await readFile(hookLogPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-  assert.deepEqual(calls.filter((c) => c.event === 'session-start').map((c) => c.source ?? null), [null, 'compact', 'compact']);
+  assert.deepEqual(calls.filter((c) => c.event === 'session-start').map((c) => c.source), ['startup', 'compact', 'compact']);
   assert.ok(calls.every((c) => c.cwd === root));
   // Only 2 pre-tool-use calls: tool.execute.before ('git status') + direct shell.create.before ('git diff'); dedupShellCtx was skipped
   assert.deepEqual(

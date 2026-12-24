@@ -70,6 +70,35 @@ test('compaction drops the rules from the context, so the next matching edit sen
   assert.ok(context(await edit()).includes(FRONTEND_TEXT));
 });
 
+test('a session opened again by a new app process gets the rules again', async (t) => {
+  const root = await project(t);
+  const rules = await rulesFile(root, FRONTEND);
+  t.after(() => rm(rules, { force: true }));
+  const options = { env: env(rules), root, opencode: true, spawnImpl: noopSpawn };
+  const start = () => runHook('session-start', JSON.stringify({ sessionID: 'oc1', cwd: root, source: 'startup' }), options);
+  const edit = async () => JSON.parse((await runHook('pre-tool-use', JSON.stringify({ sessionID: 'oc1', cwd: root, tool: 'edit', input: { filePath: join(root, 'src', 'App.tsx') } }), options)).stdout);
+  await start();
+  assert.ok((await edit()).rules.includes(FRONTEND_TEXT));
+  assert.equal((await edit()).rules, undefined);
+  await start();
+  assert.ok((await edit()).rules.includes(FRONTEND_TEXT));
+});
+
+test('a subagent and its parent each get the rules once', async (t) => {
+  const root = await project(t);
+  const rules = await rulesFile(root, FRONTEND);
+  t.after(() => rm(rules, { force: true }));
+  const options = { env: env(rules), cwd: root, spawnImpl: noopSpawn };
+  const edit = async (agent) => {
+    const input = { ...JSON.parse(claude(root, 's1', 'Edit', join(root, 'src', 'App.tsx'))), ...(agent ? { agent_id: agent } : {}) };
+    return context(await runHook('pre-tool-use', JSON.stringify(input), options)).includes(FRONTEND_TEXT);
+  };
+  assert.deepEqual([await edit('a1'), await edit('a1'), await edit(), await edit(), await edit('a2')], [true, false, true, false, true]);
+  // A subagent's own compaction resets its slot only.
+  await runHook('pre-compact', JSON.stringify({ session_id: 's1', cwd: root, trigger: 'auto', agent_id: 'a1' }), options);
+  assert.deepEqual([await edit('a1'), await edit()], [true, false]);
+});
+
 test('a read also injects rules, and a non-matching path injects nothing', async (t) => {
   const root = await project(t);
   const rules = await rulesFile(root, FRONTEND);
