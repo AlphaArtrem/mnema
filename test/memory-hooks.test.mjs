@@ -191,7 +191,8 @@ test('session-start injects the small card and re-injects it after compaction', 
 });
 
 test('session-start resume delta skips repeating unchanged card and re-emits on memory change or startup/clear/compact', async () => {
-  const root = await project();
+  // The first start would also begin a background upkeep run, which can mark the trap as possibly stale mid-test.
+  const root = await project({ policy: { upkeep: { catch_up_hours: 0 } } });
   const sid = 'sess-resume-delta';
   const startup = additionalContext(runHook('session-start', { session_id: sid, source: 'startup', cwd: root }).stdout, 'SessionStart');
   assert.match(startup, /mem hooks export trap/);
@@ -1216,8 +1217,14 @@ test('user-prompt-submit context watchdog tracks 150K/200K thresholds, handoff c
   assert.ok(handoffText.length <= 250);
   assert.equal(prompt('s1').stdout, '');
 
+  // The agent runs the command in this session, so its real output is in the transcript.
+  const runInSession = async (...args) => {
+    const { stdout } = await runCli(['handoff', ...args, '--root', root]);
+    assert.ok(stdout.length > 0);
+    await appendFile(transcript, `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: stdout }] } })}\n`);
+  };
   // Incomplete handoff -> lists missing fields <= 250 chars, repeat silent
-  assert.equal((await runCli(['handoff', 'Stage: P4 S6\nOpen tasks: finish', '--root', root])).code, 0);
+  await runInSession('Stage: P4 S6\nOpen tasks: finish', '--json');
   const incText = additionalContext(prompt('s1').stdout, 'UserPromptSubmit');
   assert.match(incText, /files touched/i);
   assert.match(incText, /failing tests/i);
@@ -1226,7 +1233,13 @@ test('user-prompt-submit context watchdog tracks 150K/200K thresholds, handoff c
   assert.equal(prompt('s1').stdout, '');
 
   // Complete handoff -> "handoff complete; /clear is safe" <= 250 chars, repeat silent
-  assert.equal((await runCli(['handoff', 'Stage: P4 S6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs', '--root', root])).code, 0);
+  // Another session writes it first: reading or checking it here proves nothing about this session's work.
+  const complete = 'Stage: P4 S6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs';
+  assert.equal((await runCli(['handoff', complete, '--root', root])).code, 0);
+  for (const read of [['--check'], ['--check', '--json'], [], ['--json']]) await runInSession(...read);
+  assert.equal(prompt('s1').stdout, '');
+  // Its own write counts, here as --json prints it (the same text again: "changed": false).
+  await runInSession(complete, '--json');
   const doneText = additionalContext(prompt('s1').stdout, 'UserPromptSubmit');
   assert.match(doneText, /handoff complete; \/clear is safe/);
   assert.ok(doneText.length <= 250);

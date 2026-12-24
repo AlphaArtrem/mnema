@@ -34,6 +34,8 @@ test('claude: edit is unrecorded; a later record clears it; a later edit sets it
   assert.equal(recorded.unrecorded, false);
   assert.equal(recorded.recorded, true);
   assert.equal(material([...claudeEdit(), ...claudeShell('r1', 'aw-memory attempt "idea" --thread x --verdict confirmed')]).recorded, true);
+  assert.equal(material([...claudeEdit(), ...claudeShell('r1', 'aw-memory attempt "idea" --thread x \\\n  --verdict confirmed')]).recorded, true);
+  assert.equal(material([...claudeEdit(), ...claudeShell('r1', 'aw-memory attempt --thread x\nls')]).recorded, false, 'only lists');
   assert.equal(material([...claudeEdit(), claudeUse('t1', 'mcp__mnema__mnema_record', {})]).recorded, true);
   assert.equal(material([...claudeEdit(), claudeUse('t1', 'mcp__aw-memory__aw_memory_record', {})]).recorded, true);
   const after = material([claudeUse('t1', 'mcp__mnema__mnema_record', {}), ...claudeEdit()]);
@@ -160,7 +162,10 @@ test('subagent-stop: transcript edit blocks once; reads, missing file and stop_h
   const root = await repo();
   const edited = join(root, 'agent-edit.jsonl');
   const reads = join(root, 'agent-read.jsonl');
-  await writeFile(edited, jsonl(claudeEdit()));
+  // As Claude Code writes a subagent's own file: every line is marked isSidechain.
+  const sidechain = (lines) => jsonl(lines.map((line) => ({ ...line, isSidechain: true, agentId: 'a3' })));
+  await writeFile(edited, sidechain(claudeEdit()));
+  assert.equal(parseTranscript(sidechain(claudeEdit())).material.unrecorded, false, 'not work of the main session');
   await writeFile(reads, jsonl([claudeUse('r1', 'Read', { file_path: '/p/a.js' }), claudeResult('r1')]));
   const stop = (agent, path, extra = {}) => hook(root, 'subagent-stop', { session_id: 's3', hook_event_name: 'SubagentStop', agent_id: agent, agent_transcript_path: path, ...extra });
   assert.equal(stop('a1', reads).stdout, '');
@@ -168,7 +173,11 @@ test('subagent-stop: transcript edit blocks once; reads, missing file and stop_h
   assert.equal(stop('a3', edited, { stop_hook_active: true }).stdout, '');
   const first = stop('a3', edited);
   assert.equal(JSON.parse(first.stdout).decision, 'block');
+  assert.match(JSON.parse(first.stdout).reason, /full final report again/, 'the parent gets only the last message');
   assert.equal(stop('a3', edited).stdout, '');
+  const recorded = join(root, 'agent-recorded.jsonl');
+  await writeFile(recorded, sidechain([...claudeEdit(), ...claudeShell('r1', 'aw-memory attempt "x" --thread t --verdict confirmed')]));
+  assert.equal(stop('a4', recorded).stdout, '', 'it recorded its work');
 });
 
 test('subagent-stop from a user-level hook names the installed CLI, never the project shim', async () => {

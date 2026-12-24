@@ -1063,7 +1063,9 @@ test('Antigravity PreInvocation gates on invocationNum === 0 and runs context wa
   const at210 = injectedMessage(await preInvoke({ invocationNum: 0, lastUserInput: 'next' }));
   assert.match(at210, /mnema handoff/);
 
-  await writeStageOrHandoff(root, 'handoff', 'Stage: s6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs');
+  const written = await writeStageOrHandoff(root, 'handoff', 'Stage: s6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs');
+  // The command's output, as the session's own transcript holds it.
+  await appendFile(transcript, `${JSON.stringify({ step_index: 3, type: 'GENERIC', content: `Recorded handoff ${written.record.id}.` })}\n`);
   const done = injectedMessage(await preInvoke({ invocationNum: 0, lastUserInput: 'checked' }));
   assert.match(done, /handoff complete; \/clear is safe/);
 
