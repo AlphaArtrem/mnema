@@ -1217,13 +1217,13 @@ test('user-prompt-submit context watchdog tracks 150K/200K thresholds, handoff c
   assert.equal(prompt('s1').stdout, '');
 
   // The agent runs the command in this session, so its real output is in the transcript.
-  const handOff = async (text) => {
-    const { code, stdout } = await runCli(['handoff', text, '--root', root]);
-    assert.equal(code, 0);
+  const runInSession = async (...args) => {
+    const { stdout } = await runCli(['handoff', ...args, '--root', root]);
+    assert.ok(stdout.length > 0);
     await appendFile(transcript, `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: stdout }] } })}\n`);
   };
   // Incomplete handoff -> lists missing fields <= 250 chars, repeat silent
-  await handOff('Stage: P4 S6\nOpen tasks: finish');
+  await runInSession('Stage: P4 S6\nOpen tasks: finish', '--json');
   const incText = additionalContext(prompt('s1').stdout, 'UserPromptSubmit');
   assert.match(incText, /files touched/i);
   assert.match(incText, /failing tests/i);
@@ -1232,7 +1232,13 @@ test('user-prompt-submit context watchdog tracks 150K/200K thresholds, handoff c
   assert.equal(prompt('s1').stdout, '');
 
   // Complete handoff -> "handoff complete; /clear is safe" <= 250 chars, repeat silent
-  await handOff('Stage: P4 S6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs');
+  // Another session writes it first: reading or checking it here proves nothing about this session's work.
+  const complete = 'Stage: P4 S6\nOpen tasks: none\nFiles touched: hooks.mjs\nFailing tests: none\nNext command: node test/run-all.mjs';
+  assert.equal((await runCli(['handoff', complete, '--root', root])).code, 0);
+  for (const read of [['--check'], ['--check', '--json'], [], ['--json']]) await runInSession(...read);
+  assert.equal(prompt('s1').stdout, '');
+  // Its own write counts, here as --json prints it (the same text again: "changed": false).
+  await runInSession(complete, '--json');
   const doneText = additionalContext(prompt('s1').stdout, 'UserPromptSubmit');
   assert.match(doneText, /handoff complete; \/clear is safe/);
   assert.ok(doneText.length <= 250);
