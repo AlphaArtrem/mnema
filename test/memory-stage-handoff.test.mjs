@@ -303,6 +303,8 @@ test('a stage saved long before or after the handoff does not count as its stage
 
 test('a short label inside another field\'s list is that field\'s text', () => {
   assert.deepEqual(handoffCompleteness('Failing tests:\n- todo: a.test.mjs times out').present, ['failing tests']);
+  assert.deepEqual(handoffCompleteness('- Failing tests:\n  - todo: a.test.mjs times out').present, ['failing tests']);
+  assert.deepEqual(handoffCompleteness('- Failing tests:\n  - none\n- Next: ship').present, ['open tasks', 'failing tests']);
   assert.deepEqual(handoffCompleteness('- Stage: P4\n- Next: ship').present, ['stage', 'open tasks']);
   assert.deepEqual(handoffCompleteness('Failing tests:\n- none\nNext: ship').present, ['open tasks', 'failing tests']);
 });

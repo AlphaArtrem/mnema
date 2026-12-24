@@ -136,6 +136,10 @@ test('an incomplete handoff still shows its failing tests right after the comman
   assert.equal(card[card.indexOf('Next command: npm test') + 1], 'Failing tests: auth.test.mjs fails');
   assert.equal(card.filter((line) => line.includes('auth.test.mjs')).length, 1);
   assert.ok(lines(text('none')).includes('Next: ship it'));
+  for (const failing of ['a.test.mjs', `${'long name '.repeat(20)}a.test.mjs`]) for (const next of ['Next: ship the fix', '**Next:** ship the fix', 'Owner: me']) {
+    assert.ok(lines(`Failing tests: ${failing}\n${next}\nNext command: npm test`).includes(next), next);
+  }
+  assert.ok(lines('Failing tests:\n- a.test.mjs\n- b.test.mjs\nNext command: npm test').includes('Failing tests: - a.test.mjs; - b.test.mjs'));
 });
 
 test('five-field handoff previews lead with the exact command and failing tests', () => {
