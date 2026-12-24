@@ -694,3 +694,27 @@ for (const appendFirst of [false, true]) {
     assert.deepEqual(await counts(), [1, 1]);
   });
 }
+
+test('the turn that shows the resume list, commands included, does not keep the session from joining the picked thread', async (t) => {
+  const { root, dir } = await project(t);
+  await claudeTurn(root, dir);
+  const id = await latestThread(root);
+  const listed = (transcript, lines) => writeFile(transcript, jsonl(lines));
+  const claudeList = [use('l1', 'Bash', { command: 'aw-memory resume' }), result('l1')];
+  const apps = {
+    claude: { opts: {}, lines: claudeList },
+    copilot: { opts: { copilot: true, copilotUser: true }, lines: claudeList },
+    cursor: { opts: { cursor: true, cursorUser: true }, lines: [cursorUser('resume'), cursorShell('aw-memory resume')] },
+  };
+  for (const [app, { opts, lines }] of Object.entries(apps)) {
+    const session = `${app}-sess-0220`;
+    const transcript = join(dir, `${session}.jsonl`);
+    await prompt(root, session, 'resume', opts);
+    await listed(transcript, lines);
+    await stop(root, session, transcript, { opts });
+    await prompt(root, session, resumeText(id), opts);
+    const entry = (await readHookState(root)).sessions[session];
+    assert.equal(entry.resumed_thread, id, `${app} joins the picked thread`);
+  }
+  assert.equal((await listThreads(root, { status: 'open' })).length, 1, 'no thread was made for showing the list');
+});
