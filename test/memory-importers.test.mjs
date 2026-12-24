@@ -335,7 +335,7 @@ test('review reject keeps rejected imports auditable but out of default search',
   const tools = await runCli(['tool', 'find', 'reject', '--root', projectRoot, '--include-candidates']);
   assert.doesNotMatch(tools.stdout, new RegExp(candidate.id));
 
-  const shown = JSON.parse((await runCli(['show', candidate.id, '--root', projectRoot])).stdout);
+  const shown = JSON.parse((await runCli(['show', candidate.id, '--json', '--root', projectRoot])).stdout);
   assert.equal(shown.review.state, 'rejected');
   assert.deepEqual(shown.evidence, candidate.evidence);
   const listed = await runCli(['list', '--all', '--root', projectRoot]);

@@ -161,7 +161,7 @@ test('the write-syntax line is copy-paste correct against the real CLI', async (
   const run = (...args) => spawnSync(process.execPath, [cli, ...args, '--root', root], { encoding: 'utf8', env: { ...process.env, MNEMA_SCHEDULE: 'off' } });
   assert.equal(run('init').status, 0);
   await writeFile(join(root, 'README.md'), '# Cards CLI\n', 'utf8');
-  const recorded = run('record', typesInLine[0], '--subject', 'card syntax', '--statement', 'The documented form works.', '--evidence', 'file:README.md', '--json');
+  const recorded = run('record', typesInLine[0], '--subject', 'card syntax', '--statement', 'The documented form works.', '--evidence', 'file:README.md:1', '--json');
   assert.equal(recorded.status, 0, recorded.stderr);
   const parsed = JSON.parse(recorded.stdout);
   assert.equal(parsed.status, 'accepted');

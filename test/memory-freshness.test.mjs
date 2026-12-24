@@ -24,7 +24,7 @@ import {
 import { importGitCandidates } from '../lib/memory/importers/git.mjs';
 import { runHook } from '../lib/memory/hooks.mjs';
 import { callMemoryTool, findTool } from '../lib/memory/mcp-tools.mjs';
-import { hunksTouchCurrentRange, hunksTouchRange, parseHunks } from '../lib/memory/reanchor.mjs';
+import { headChangedPaths, hunksTouchCurrentRange, hunksTouchRange, parseHunks } from '../lib/memory/reanchor.mjs';
 
 // Hermetic: never discover AI CLIs, LM Studio, the user config, or the Keychain
 // on the machine running the tests (ai-config.mjs). Tests that exercise
@@ -699,6 +699,41 @@ test('an incremental run checks only records whose cited lines the commit touche
   assert.deepEqual(await checkedIds(), ['mem_hunk_beta', 'mem_hunk_deploy', 'mem_hunk_format', 'mem_hunk_lint']);
 });
 
+test('HEAD paths use the first parent and only a post-merge ancestor range', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'mnema-head-paths-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await git(root, ['init', '-q', '-b', 'main']);
+  await writeProjectFile(root, 'old.js', 'rename me\n');
+  await git(root, ['add', 'old.js']);
+  await git(root, ['commit', '-qm', 'Root']);
+  assert.deepEqual(await headChangedPaths(root), ['old.js']);
+
+  await git(root, ['checkout', '-qb', 'incoming']);
+  await git(root, ['mv', 'old.js', 'new.js']);
+  await git(root, ['commit', '-qm', 'Rename']);
+  await writeProjectFile(root, 'tip.js', 'tip\n');
+  await git(root, ['add', 'tip.js']);
+  await git(root, ['commit', '-qm', 'Tip']);
+  await git(root, ['checkout', '-q', 'main']);
+  await git(root, ['merge', '-q', '--ff-only', 'incoming']);
+  assert.deepEqual(await headChangedPaths(root), ['tip.js']);
+  assert.deepEqual((await headChangedPaths(root, { postMerge: true })).sort(), ['new.js', 'old.js', 'tip.js']);
+
+  await git(root, ['checkout', '-qb', 'side']);
+  await writeProjectFile(root, 'merged.js', 'merged\n');
+  await git(root, ['add', 'merged.js']);
+  await git(root, ['commit', '-qm', 'Side']);
+  await git(root, ['checkout', '-q', 'main']);
+  await git(root, ['merge', '-q', '--no-ff', '-m', 'Merge side', 'side']);
+  assert.deepEqual(await headChangedPaths(root), ['merged.js']);
+  await git(root, ['checkout', '-qb', 'unrelated', 'HEAD^']);
+  await git(root, ['commit', '-qm', 'Unrelated to HEAD', '--allow-empty']);
+  const nonAncestor = await git(root, ['rev-parse', 'HEAD']);
+  await git(root, ['checkout', '-q', 'main']);
+  await git(root, ['update-ref', 'ORIG_HEAD', nonAncestor]);
+  assert.deepEqual(await headChangedPaths(root, { postMerge: true }), ['merged.js']);
+});
+
 test('commit hunks are parsed for modified files only and decide which cited lines a commit touched or shifted', () => {
   const patch = [
     'diff --git a/docs/a.md b/docs/a.md', 'index 1..2 100644', '--- a/docs/a.md', '+++ b/docs/a.md',
@@ -836,6 +871,16 @@ test('the post-commit freshness run only touches records citing the committed pa
   assert.equal(freshnessSpawn.options.detached, true);
   assert.equal(freshnessSpawn.options.stdio, 'ignore');
   assert.match(await readFile(join(root, '.mnema', 'cache', 'hook.log'), 'utf8'), /post-commit info started background freshness check \(post-commit\)/);
+
+  // After a merge the run is told so, because it may cover several commits.
+  spawned.length = 0;
+  await git(root, ['checkout', '-qb', 'incoming']);
+  await git(root, ['commit', '-q', '--allow-empty', '-m', 'Incoming one']);
+  await git(root, ['commit', '-q', '--allow-empty', '-m', 'Incoming two']);
+  await git(root, ['checkout', '-q', '-']);
+  await git(root, ['merge', '-q', '--ff-only', 'incoming']);
+  await runHook('post-merge', '', { root, env: cleanEnv(), spawnImpl });
+  assert.equal(spawned.find((item) => item.args.includes('freshness'))?.options.env.MNEMA_FRESHNESS_EVENT, 'post-merge');
 
   const off = await project();
   assert.equal((await triggerFreshness(off, 'post-commit', { spawnImpl })).triggered, false, 'no freshness trigger without the policy section');

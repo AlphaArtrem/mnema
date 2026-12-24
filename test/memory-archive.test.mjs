@@ -198,7 +198,7 @@ test('compact summarizes old inactive records with backlinks and never changes t
   assert.match(markdown, /Replaced by: `mem_research_0007`/);
 
   // The originals stay reachable.
-  const shown = await runCli(['show', 'mem_small_0007', '--root', root]);
+  const shown = await runCli(['show', 'mem_small_0007', '--json', '--root', root]);
   assert.equal(JSON.parse(shown.stdout).status, 'rejected');
   const historical = await runCli(['search', 'wallet qualification source', '--historical', '--root', root, '--json', '--no-index']);
   assert.ok(JSON.parse(historical.stdout).some((record) => record.id === 'mem_research_0001'));

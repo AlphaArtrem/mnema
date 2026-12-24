@@ -114,6 +114,9 @@ test('re-recording an idea supersedes it; spelling variants are the same idea; t
   assert.equal(again.attempt.id, second.attempt.id);
   const other = JSON.parse((await attempt(root, 'Nozomi relay', 'cost', 'disproved', ['--result', 'costs more'])).stdout);
   assert.equal(other.superseded, null);
+  const updated = await attempt(root, 'Nozomi relay', 'cost', 'disproved', ['--result', 'costs 10% more']);
+  assert.equal(updated.code, 0, updated.stderr);
+  assert.equal(JSON.parse(updated.stdout).superseded, other.attempt.id);
 
   const listed = await listAttempts(root);
   assert.equal(listed.ok, true);
@@ -223,6 +226,7 @@ test('session-start shows the attempts card after compaction, in lite and full b
   await attempt(root, 'Jito bundle', 'speed', 'disproved', ['--result', '412 vs 398 ms']);
   const lite = sessionContext((await run(['hook', 'session-start', '--root', root], { input: JSON.stringify({ source: 'compact' }) })).stdout);
   assert.doesNotMatch(lite, /re-injected after/);
+  assert.equal(lite.split('attempt "<idea>"').length - 1, 1);
   assert.match(lite, /Attempts \(agent-recorded[\s\S]*speed \(1: 1 ruled out\):\n- \[ruled out\] \d{4}-\d\d-\d\d Jito bundle — 412 vs 398 ms/);
   assert.ok(lite.indexOf('Stage:') < lite.indexOf('Attempts (agent-recorded'), 'the card follows the boot card');
 
@@ -608,4 +612,13 @@ test('attempts cards, hint, and writeAttempt evidence ref honor MNEMA_CLI_NAME',
     if (prev === undefined) delete process.env.MNEMA_CLI_NAME;
     else process.env.MNEMA_CLI_NAME = prev;
   }
+});
+
+test('compact counts separate stale and running attempts at the label cutoff', () => {
+  const now = new Date('2026-01-02T00:00:00Z');
+  const attempts = ['2026-01-01T12:00:00Z', '2026-01-01T11:59:59Z', '2026-01-01T11:00:00Z']
+    .map((created_at, index) => ({ thread: 'speed', verdict: 'running', idea: `idea ${index}`, text: '', created_at }));
+  const card = compactAttemptsCard(attempts, { now });
+  assert.match(card, /speed \(3: 1 running, 2 stale\)/);
+  assert.match(card, /--verdict/);
 });

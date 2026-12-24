@@ -56,7 +56,7 @@ test('buildResumeBrief lists checkpoints, failures and the resume line, within t
     assert.match(text, /Ship M3/);
     assert.match(text, /feat\/m3/);
     assert.match(text, /Last prompt: "step 7"/);
-    assert.match(text, /- Codex, 1 h ago: "step 7" Changed: a\.js, b\.js, c\.js, d\.js \(\+2\)\. Ran: npm test\. Still failing: npm run lint\./);
+    assert.match(text, /- Codex, 1 h ago: "step 7" Changed: a\.js, b\.js, c\.js, d\.js \(\+2\)\. Ran: npm test\. Recorded failures: npm run lint\./);
     assert.equal(text.split('\n').filter((line) => line.startsWith('- ')).length, 6);
     assert.ok(text.endsWith(`send as the first prompt: resume ${thread.id}`));
     const small = await buildResumeBrief(root, thread.id, { now: at(125), maxChars: 400 });
@@ -107,4 +107,20 @@ test('formatResumeList shows id, name, app, age and a one-line description, newe
   assert.match(lines[5], /^   last: x{100}…$/);
   assert.match(lines.at(-1), /send this as the first prompt .* resume <id>$/);
   assert.equal(formatResumeList([]), 'No open threads to resume.');
+});
+
+test('a long prompt leaves room for recent work and the latest recorded failure', async () => {
+  await withProject(async (root) => {
+    const { thread } = await createThread(root, { title: 'Continue parser work' });
+    await appendThreadEvent(root, thread.id, {
+      kind: 'checkpoint', text: 'Edited parser', commands: ['failed: npm run check'],
+    }, { now: at(1) });
+    await appendThreadEvent(root, thread.id, { kind: 'note', text: 'Continue '.repeat(220) }, { now: at(2) });
+    const { text } = await buildResumeBrief(root, thread.id, { maxChars: 500 });
+    assert.ok(text.length <= 500);
+    assert.match(text, /Recent work:[\s\S]*Edited parser/);
+    assert.match(text, /Recorded failures: npm run check/);
+    assert.equal(text.match(/npm run check/g).length, 1);
+    assert.ok(text.endsWith(`resume ${thread.id}`));
+  });
 });

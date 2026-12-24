@@ -120,7 +120,7 @@ test('mnema append writes valid records as JSONL and list/show can read accepted
   assert.match(listed.stdout, /mem_test_0001\taccepted\tdecision\tproject\tmemory fixture format/);
   assert.match(listed.stdout, /mem_test_0002\tcandidate\tdecision\tproject\tmemory fixture format/);
 
-  const shown = await runCli(['show', accepted.id, '--root', projectRoot]);
+  const shown = await runCli(['show', accepted.id, '--json', '--root', projectRoot]);
   assert.equal(JSON.parse(shown.stdout).id, accepted.id);
 });
 

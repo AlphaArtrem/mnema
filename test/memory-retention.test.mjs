@@ -760,7 +760,7 @@ test('compact --apply --purge-doc-facts compacts a 10,000-record ledger with lin
   assert.deepEqual(freshKept.map((e) => e.record_id), ['mem_hot_keep_000']);
 
   // Show archived record works
-  const shown = await cli(['show', 'mem_chain_old_0', '--root', root]);
+  const shown = await cli(['show', 'mem_chain_old_0', '--json', '--root', root]);
   assert.equal(shown.code, 0, shown.stderr);
   assert.equal(JSON.parse(shown.stdout).id, 'mem_chain_old_0');
 

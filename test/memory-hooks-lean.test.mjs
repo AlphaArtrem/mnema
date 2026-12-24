@@ -247,11 +247,13 @@ test('resume and compact cards say they replace the earlier copy and drop the st
   assert.doesNotMatch(startup, /^Memory: /m, 'the volatile status line is not in the cached card');
   for (const source of ['resume', 'compact', 'clear']) {
     const text = context(runHook('session-start', { source, cwd: root }, { root }).stdout, 'SessionStart');
+    // Upkeep can annotate missing evidence between hook invocations.
+    const withoutFreshness = (card) => card.replace(/^(- mem lean export trap: .*) \[maybe stale\]$/m, '$1');
     if (source === 'compact') {
       // Compaction appends only its reminder after the same card.
-      assert.ok(text.startsWith(startup.trimEnd()), 'compact card starts with the startup card');
-      assert.match(text.slice(startup.trimEnd().length), /"Not yet in memory" section/);
-    } else assert.equal(text, startup, `${source} card is identical to startup`);
+      assert.ok(withoutFreshness(text).startsWith(withoutFreshness(startup).trimEnd()), 'compact card starts with the startup card');
+      assert.match(withoutFreshness(text).slice(withoutFreshness(startup).trimEnd().length), /"Not yet in memory" section/);
+    } else assert.equal(withoutFreshness(text), withoutFreshness(startup), `${source} card is identical to startup apart from freshness`);
   }
   const first = context(runHook('user-prompt-submit', { session_id: 'lean-6', prompt: 'go', cwd: root }, { root }).stdout, 'UserPromptSubmit');
   assert.match(first, /^Memory: .*candidates/m, 'the first prompt carries the status line');

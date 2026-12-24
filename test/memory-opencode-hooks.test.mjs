@@ -290,6 +290,25 @@ test('readOpenCodeSessionTranscript guards off-limits/invalid inputs and parses 
   }
 });
 
+test('readOpenCodeSessionTranscript: `recent` holds only what changed after the last cursor', async (t) => {
+  const dir = await fixture(t);
+  const call = (id, command, time) => ({
+    id, session_id: 'ses-1', message_id: 'msg-1', ordinal: time, type: 'tool', time_updated: time,
+    data: { type: 'tool', id: `call-${id}`, tool: 'bash', state: { status: 'completed', input: { command }, metadata: { exitCode: 0 } } },
+  });
+  const read = async (name, parts, since) => {
+    const dbPath = join(dir, `${name}.db`);
+    await createOpenCodeDb(dbPath, { sessions: [{ id: 'ses-1', directory: dir }], parts });
+    return readOpenCodeSessionTranscript(dbPath, 'ses-1', { since });
+  };
+  const first = await read('one', [call('a', 'npm test', 10), call('b', 'npm run lint', 20)], null);
+  assert.deepEqual([first.recent.commands, first.cursor], [['npm test', 'npm run lint'], 20]);
+  const textOnly = await read('two', [call('a', 'npm test', 10), call('b', 'npm run lint', 20)], first.cursor);
+  assert.deepEqual([textOnly.recent.commands, textOnly.commands.length], [[], 2]);
+  const later = await read('three', [call('a', 'npm test', 30), call('b', 'npm run lint', 20)], first.cursor);
+  assert.deepEqual([later.recent.commands, later.cursor], [['npm test'], 30], 'a call that finished late is new');
+});
+
 test('isOpenCodePayload, normalizeOpenCodeInput, OPENCODE_TOOL_MAP, and formatOpenCodeResponse', () => {
   assert.equal(OPENCODE_TOOL_MAP.bash, 'Bash');
   assert.equal(OPENCODE_TOOL_MAP.edit, 'Edit');
@@ -754,6 +773,13 @@ if (event === 'session-start') {
   await registered.session.context(turn3);
   assert.ok(turn3.system.some((p) => p.text === 'CACHED_BOOT_CARD'));
   assert.ok(!turn3.system.some((p) => p.text === 'ADVISORY_NOTE_1'));
+
+  // The same words in a new message are a new prompt; another step of that message is not.
+  const promptCalls = async () => (await readFile(hookLogPath, 'utf8')).split('\n').filter((line) => line.includes('user-prompt-submit')).length;
+  const before = await promptCalls();
+  const again = (...ids) => ({ sessionID: 'ses-cache-1', system: [], messages: ids.map((id) => ({ id, role: 'user', content: 'continue' })) });
+  for (const turn of [again('m1'), again('m1'), again('m1', 'm2'), again('m1', 'm2')]) await registered.session.context(turn);
+  assert.equal(await promptCalls() - before, 2);
 
   // Compaction clears booted + bootContext so turn 4 re-runs session-start
   const compactPayload = { sessionID: 'ses-cache-1', system: [] };

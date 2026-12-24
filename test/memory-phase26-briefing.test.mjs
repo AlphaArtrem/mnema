@@ -249,7 +249,9 @@ test('the briefing keeps all four answers when the budget only fits a handful of
   for (const id of ['mem_state_roster', 'mem_boundary_send', 'mem_trap_severe', 'mem_handoff_next']) {
     assert.ok(ids.includes(id), `${id} missing from\n${tight.text}`);
   }
-  assert.equal(ids.filter((id) => id.startsWith('mem_bulk_')).length, 0, tight.text);
+  // The remaining space fits a shorter record after the larger ones are skipped.
+  assert.deepEqual(ids.filter((id) => id.startsWith('mem_bulk_')), ['mem_bulk_00']);
+  assert.match(tight.text.trimEnd().split('\n').at(-1), /omitted.* show <id>/);
 });
 
 test('an operator boundary is reserved even when it is the oldest record memory holds', () => {
