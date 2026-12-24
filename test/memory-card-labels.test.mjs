@@ -129,6 +129,15 @@ for (const mode of ['briefing', 'task']) {
   });
 }
 
+test('an incomplete handoff still shows its failing tests right after the command', () => {
+  const lines = (text) => buildBootCard({ stage: { text: 'P4' }, handoff: { text } }).split('\n');
+  const text = (failing) => `Next: ship it\nOwner: me\nFiles touched: a.mjs\nFailing tests: ${failing}\nNext command: npm test`;
+  const card = lines(text('auth.test.mjs fails'));
+  assert.equal(card[card.indexOf('Next command: npm test') + 1], 'Failing tests: auth.test.mjs fails');
+  assert.equal(card.filter((line) => line.includes('auth.test.mjs')).length, 1);
+  assert.ok(lines(text('none')).includes('Next: ship it'));
+});
+
 test('five-field handoff previews lead with the exact command and failing tests', () => {
   const handoff = { text: 'Stage: old stage\nOpen tasks: retry\nFiles touched: a.mjs\nFailing tests: parser\nNext command: node  --test test/parser.test.mjs' };
   const card = buildBootCard({ stage: { text: 'current stage' }, handoff });

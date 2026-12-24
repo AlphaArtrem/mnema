@@ -292,9 +292,17 @@ test('a handoff is complete with a Next line and a stage saved by its own comman
   assert.deepEqual(JSON.parse((await run(['handoff', 'Next: x', '--root', root, '--json'])).stdout).missing, ['files touched', 'failing tests', 'next command']);
 });
 
-test('a stage saved long before the handoff does not count as its stage', async () => {
+test('a stage saved long before or after the handoff does not count as its stage', async () => {
   const root = await project();
   await writeStageOrHandoff(root, 'state', 'P1', { now: new Date('2026-09-10T10:00:00Z') });
   await writeStageOrHandoff(root, 'handoff', 'Next: x', { now: new Date('2026-09-13T10:00:00Z') });
   assert.ok((await currentHandoffStatus(root)).status.missing.includes('stage'));
+  await writeStageOrHandoff(root, 'state', 'P9', { now: new Date('2026-09-30T10:00:00Z') });
+  assert.ok((await currentHandoffStatus(root)).status.missing.includes('stage'));
+});
+
+test('a short label inside another field\'s list is that field\'s text', () => {
+  assert.deepEqual(handoffCompleteness('Failing tests:\n- todo: a.test.mjs times out').present, ['failing tests']);
+  assert.deepEqual(handoffCompleteness('- Stage: P4\n- Next: ship').present, ['stage', 'open tasks']);
+  assert.deepEqual(handoffCompleteness('Failing tests:\n- none\nNext: ship').present, ['open tasks', 'failing tests']);
 });
