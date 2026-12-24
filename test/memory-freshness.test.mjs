@@ -315,6 +315,19 @@ test('restoring the cited lines clears the flag after an escalation', async () =
   assert.deepEqual((await checkFreshness(root, { now: LATER })).possibly_stale, []);
 });
 
+test('an escalated fact that left its lines is reviewed again when the rest of the file changes', async () => {
+  const root = await project();
+  const accepted = await humanAccepted(root, record('mem_escalated', { type: 'decision', evidence: cites('docs/tools.md:6', 'scripts/deploy.sh') }));
+  await writeFile(join(root, '.mnema', 'events.jsonl'), toJsonl([accepted]), 'utf8');
+  const tools = (deploy) => writeProjectFile(root, 'docs/tools.md', lines('# Tools', deploy, '', '', '', 'Format with scripts/format.sh.'));
+  const recheck = async () => { await checkFreshness(root, { now: NOW }); return (await recheckFreshness(root, { now: NOW, noAi: true })).counts; };
+  await tools('Deploy with scripts/deploy.sh.');
+  assert.equal((await recheck()).escalated, 1);
+  assert.equal((await recheck()).unchanged, 1);
+  await tools('Never deploy with scripts/deploy.sh.');
+  assert.equal((await recheck()).escalated, 1);
+});
+
 test('a flag set on a renamed file is not cleared by a look-alike on the same line', async () => {
   const root = await project();
   await writeProjectFile(root, 'old.yml', lines('production:', '  workers: 8', 'staging:', '  workers: 8', 'region: north', 'owner: platform'));
