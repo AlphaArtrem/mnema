@@ -147,7 +147,7 @@ test('another labelled line after the next command does not hide the command', (
     assert.equal(commandLine(`${start}Next command: npm test\nTrap: git pull hides failures`), 'Next command: npm test');
     assert.equal(commandLine(`${start}Next command: npm test\nNext: open the PR`), 'Next command: npm test');
     // Still one command: only the full handoff is safe to copy.
-    for (const command of ['npm test\nnpm run build', 'npm test\nThen run: npm run build', 'git commit -m "x\nFixes: y"', 'cat <<EOF\nname: y\nEOF', 'npm test \\\nTrap: y']) {
+    for (const command of ['npm test\nnpm run build', 'npm test\nThen run: npm run build', 'npm test\nFinally: npm run build', 'git commit -m "x\nFixes: y"', 'cat <<EOF\nname: y\nEOF', 'npm test \\\nTrap: y']) {
       assert.equal(commandLine(`${start}Next command: ${command}`), 'Next command: see full handoff.', command);
     }
   }

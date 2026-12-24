@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { withAiOff } from './helpers/policy.mjs';
 import { runHook } from '../lib/memory/hooks.mjs';
-import { readHookState, updateHookSession } from '../lib/memory/hook-state.mjs';
+import { boundAgents, readHookState, updateHookSession } from '../lib/memory/hook-state.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { initMemoryProject, memoryPaths } from '../lib/memory/store.mjs';
 
@@ -76,7 +76,8 @@ test('a session opened again by a new app process gets the rules again', async (
   const rules = await rulesFile(root, FRONTEND);
   t.after(() => rm(rules, { force: true }));
   const options = { env: env(rules), root, opencode: true, spawnImpl: noopSpawn };
-  const start = () => runHook('session-start', JSON.stringify({ sessionID: 'oc1', cwd: root, source: 'startup' }), options);
+  let clock = Date.now();
+  const start = () => runHook('session-start', JSON.stringify({ sessionID: 'oc1', cwd: root, source: 'startup' }), { ...options, now: new Date(clock += 60_000) });
   const edit = async () => JSON.parse((await runHook('pre-tool-use', JSON.stringify({ sessionID: 'oc1', cwd: root, tool: 'edit', input: { filePath: join(root, 'src', 'App.tsx') } }), options)).stdout);
   await start();
   assert.ok((await edit()).rules.includes(FRONTEND_TEXT));
@@ -207,4 +208,10 @@ test('a path outside the project root is ignored', async (t) => {
   t.after(() => rm(rules, { force: true }));
   const result = await runHook('pre-tool-use', claude(root, 'out', 'Read', join(root, '..', 'elsewhere', 'a.ts')), { env: env(rules), cwd: root, spawnImpl: noopSpawn });
   assert.equal(context(result), '');
+});
+
+test('the subagent just written keeps its slot even when all others have unsaved work', () => {
+  const busy = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`busy${i}`, { material_work_unrecorded: true }]));
+  const kept = boundAgents({ ...busy, now: { rules_shown: ['x'] } }, 'now');
+  assert.deepEqual([Object.keys(kept).length, 'now' in kept, 'busy0' in kept, 'busy1' in kept], [20, true, false, true]);
 });
