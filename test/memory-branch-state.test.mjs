@@ -333,7 +333,7 @@ test('a rebased branch that adds and later deletes a file counts as merged', asy
 test('a very large file or a pipe is not compared', async (t) => {
   const { root } = await repo(t);
   await commit(root, { 'big.md': 'x'.repeat(18 * 1024 * 1024) }, 'big');
-  assert.equal(await provenance.isUncommittedIn(root, 'big.md'), false);
+  assert.equal(await provenance.isUncommittedIn(root, 'big.md'), true, 'counted as changed, not read');
   await put(root, 'big.md', 'small now\n');
   assert.equal(await provenance.isUncommittedIn(root, 'big.md'), true);
   if (process.platform === 'win32') return;
