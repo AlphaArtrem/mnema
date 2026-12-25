@@ -1195,7 +1195,7 @@ async function commandList(options) {
 // Opens the records or exits with the one-line reason.
 async function openRecordsOrExit(options, ids) {
   // --json prints the stored record as it is, unless --annotate asks for the labels.
-  const opened = await openRecords(options.root, ids, { annotated: !options.json || Boolean(options.annotate) });
+  const opened = await openRecords(options.root, ids, { annotated: !options.json || Boolean(options.annotate), checkoutRoot: options.checkoutRoot });
   if (!opened.ok) printDiagnosticsAndExit(opened.diagnostics);
   for (const { id, record, place } of opened.found) {
     if (!record) {
@@ -1274,6 +1274,7 @@ async function commandSearch(options) {
     federated: Boolean(options.federated),
     sharedStore: options.store,
     compact: !options.full,
+    checkoutRoot: options.checkoutRoot,
   }));
 
   if (options.json) {

@@ -62,6 +62,10 @@ First public release.
 
 ### Changed
 
+- A branch merged by squash or rebase counts as merged while its local branch still exists: its facts lose the "(branch only)" label, and freshness checks read them from the main checkout instead of the leftover worktree. The comparison takes at most two seconds in total at a session start; when it fails or runs out of time, or when conflicts were resolved by hand in the squash, the branch stays unmerged.
+- `mnema search` and `mnema show` (and `mnema_search`, `mnema_resume`) mark a fact from an unmerged branch with `[branch: <name>] (branch only)`, as the session card does.
+- A fact recorded on an unmerged branch no longer replaces the fact with the same subject that main has. Both stay current, and the write names the one it kept. `--supersedes <id>` still replaces it.
+- Freshness checks read a detached worktree's evidence from the main checkout once its commit is part of HEAD, and keep reading a file that a new branch has not committed yet from its worktree.
 - `amend`, `review accept`, `review supersede` and `review merge` store a fingerprint of the cited evidence when all of it verifies, as `record` does, so a later change to a cited line is flagged. The first check used to take the changed line as correct.
 - `amend` starts from where the cited lines are now. A change that leaves the statement alone (a tag, a confidence) keeps the "possibly stale" flag and the old fingerprint. `amend --evidence` refuses evidence it cannot verify and writes nothing.
 - An amended attempt, stage or handoff is replaced by the next one, and `attempt --closes` accepts an amended attempt. Updating an amended attempt used to fail, and an amended stage stayed current beside its successor. An engine older than this one reports the new link as invalid, so update every install that shares a ledger.
