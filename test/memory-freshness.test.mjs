@@ -569,7 +569,9 @@ test('recheck reconfirms, retires, or escalates through the stub AI reviewer, ap
   const tools = await findMemoryTools(root, 'bundle', { useIndex: false });
   assert.deepEqual(tools.matches.retiredWarnings.map((item) => item.id), [tombstone.id]);
 
-  // An unchanged escalation is not re-reviewed; a new check leaves A alone.
+  // A failed call gets one retry. After that an unchanged escalation is not
+  // re-reviewed; a new check leaves A alone.
+  assert.equal((await recheckFreshness(root, { now: LATER, env: cleanEnv() })).counts.escalated, 1);
   const freshnessBefore = await readText(root, 'freshness.jsonl');
   const rerun = await recheckFreshness(root, { now: LATER, env: cleanEnv() });
   assert.equal(rerun.counts.unchanged, 1);

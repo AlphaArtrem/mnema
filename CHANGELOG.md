@@ -62,6 +62,11 @@ First public release.
 
 ### Changed
 
+- The nightly freshness recheck leaves at least half of the run's reviewer calls and time for candidates that wait for a reviewer. It ran first and could use them all.
+- A freshness recheck that cites a whole file shares a reviewer call with others of that file when its stored quote is in exactly one place. Such records needed a call each.
+- A reviewer call that fails during a recheck is retried once in a later run before the record waits for a human, and a call cut short by the time limit is not counted as a failure. The same free retry now comes before an agent is asked to review a candidate in its session.
+- A recheck keeps a high-risk record at the confidence that would accept it today. It asked for more than acceptance did. Retiring a record still needs `min_confidence`.
+- Batch review of the inbox shows the reviewer the related accepted records, as single review does, and says how many did not fit.
 - A record says how far its evidence was checked. "NOT CHECKED" means nothing it cites can be checked, or that the cited file exists but the claim was not compared with it. Such a record no longer gets the lower acceptance threshold that checked evidence earns; records of the script importer keep it, because the file is the claim there.
 - Semantic review never merges two records whose numbers, units or negations differ, or when its judge has no calls left. They go to review instead.
 - `close-session` keeps both facts when a new item only starts with the same words as a current one: it lengthens the new subject and names the other record. It prints what it did replace.
@@ -134,6 +139,7 @@ First public release.
 
 ### Fixed
 
+- A record from a branch that is not merged is checked against that branch, not against the file in the current checkout, and is reviewed in a call of its own.
 - Record text is shown on one line and cannot close the data block around it.
 - Capture from a user-level hook (Codex, Cursor, Copilot, OpenCode, Antigravity) adds to the review queue only. It could also write the project's launcher pin and team files.
 - The reminder to record work is no longer cut before its last choice, that there is nothing durable to record.
