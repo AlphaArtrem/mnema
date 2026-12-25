@@ -12,7 +12,6 @@ import {
   readMemoryInput,
   readMemoryLedger,
 } from '../lib/memory/store.mjs';
-import { rebuildMemoryIndex } from '../lib/memory/indexer.mjs';
 import { recoverPendingWrites } from '../lib/memory/write-layer.mjs';
 import { describeRepair, repairMemory } from '../lib/memory/self-repair.mjs';
 import { formatDiagnostics, validateFreshnessEvents, validateMemoryRecords } from '../lib/memory/validate.mjs';
@@ -81,7 +80,7 @@ import { applyInstructions, instructionsStatus, proposeInstructions } from '../l
 import { antigravityEmptyStdout, copilotEmptyStdout, cursorEmptyStdout, opencodeEmptyStdout, runHookCli, writeHookLog } from '../lib/memory/hooks.mjs';
 import { renderHarnessDoctorText, runHarnessDoctor } from '../lib/memory/harness-doctor.mjs';
 import { armBackgroundHardStop, backgroundHardStopSeconds, hardStopProcess } from '../lib/memory/background-hard-stop.mjs';
-import { isRedirected, isStore, resolveCliRoot, rootRefusal } from '../lib/memory/memory-root.mjs';
+import { checkExplicitRoot, isRedirected, isStore, resolveCliRoot, rootRefusal } from '../lib/memory/memory-root.mjs';
 import { bootstrapRepo, projectStatus } from '../lib/memory/auto-init.mjs';
 import { recordWorktreeShadowNotice } from '../lib/memory/hook-state.mjs';
 import { headlessWriteRefusal } from '../lib/memory/headless-guard.mjs';
@@ -91,13 +90,14 @@ import { aiStatus, resetAvailability, setKey } from '../lib/memory/ai-status.mjs
 import { foldSupersession, readJsonlFile } from '../lib/memory/store.mjs';
 import { runRetention } from '../lib/memory/retention.mjs';
 import { markSsotCompactDone } from '../lib/memory/ssot-migration.mjs';
-import { buildBootCard } from '../lib/memory/boot-card.mjs';
+import { buildBootCard, newerHandoffLine } from '../lib/memory/boot-card.mjs';
 import { cliName, resolveBrand, resolveStoreLayout } from '../lib/memory/layout.mjs';
 import { applyMcp, parseMcpClientList } from '../lib/memory/mcp-install.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
 import { buildResumeBrief, formatResumeList, listResumable, openThreadNote } from '../lib/memory/resume.mjs';
 import { isRecordId, openRecords, renderRecord } from '../lib/memory/open-record.mjs';
 import { appendThreadEvent, closeThread, createThread, forkThread, isEventId, listThreads, readThread, sweepThreads } from '../lib/memory/threads.mjs';
+import { createBranchMergeCache } from '../lib/memory/evidence-verify.mjs';
 import { currentHandoff, currentHandoffStatus, currentStage, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, resolveBranchOnlyBranches, writeAttempt } from '../lib/memory/attempts.mjs';
 import {
@@ -142,6 +142,7 @@ function usageBody() {
     '                 reports project memory status (auto-initializes uninitialized git repos unless excluded or headless)',
     '  mnema bootstrap-repo [--path <dir>] (--name <name> | --decline) [--root <dir>] [--json]',
     '                 turns a non-git folder into a git repo with project memory, or records --decline',
+    '                 (in a git repo --decline stops memory from being created there on its own)',
     '  mnema append [--candidate] [--root <dir>] [--file <json-or-jsonl>]',
     '                 writes straight to the accepted ledger (events.jsonl); with --candidate the records go to the',
     '                 inbox instead, as unreviewed candidates (any status or review decision in them is dropped)',
@@ -172,11 +173,10 @@ function usageBody() {
     '                 search and boot --task only',
     '  mnema tool find <query> [--root <dir>] [--include-candidates] [--limit <n>] [--json]',
     '                 boot, search, and tool find also take [--adapters <embeddings,code-graph|none>] [--explain]',
-    '                 [--no-index]; --adapters overrides policy.yaml retrieval adapters for one call',
+    '                 --adapters overrides policy.yaml retrieval adapters for one call',
     '  mnema guard --cmd <command> [--path <path>]... [--script <name>]... [--tag <tag>]...',
     '                 [--precondition <text>]... [--root <dir>] [--json]',
     '                 exit 0 allow/warn, 2 block/needs_human, 3 needs_review, 1 error',
-    '  mnema index rebuild [--root <dir>]',
     '  mnema import docs [paths...] [--include <glob>]... [--exclude <glob>]... [--ai auto|off] [--placeholder]',
     '                 [--time-budget <s>] [--dry-run] [--root <dir>] [--json]',
     '                 typed facts (decision, trap, invariant, operator_action, script, workflow, open_question,',
@@ -457,12 +457,44 @@ function parseEvidenceArg(value) {
   return { kind: value.slice(0, separator), ref: value.slice(separator + 1) };
 }
 
+// The options each of these commands reads. Any other known option is refused
+// instead of ignored, so `list --limit 5` never prints the whole ledger.
+const COMMAND_FLAGS = {
+  stage: [],
+  handoff: ['--file', '--stdin', '--check'],
+  attempt: ['--thread', '--verdict', '--result', '--ref', '--closes', '--all'],
+  record: ['--subject', '--statement', '--scope', '--confidence', '--tags', '--evidence', '--quote', '--supersedes', '--candidate', '--created-by'],
+  list: ['--status', '--all'],
+};
+
+function refuseUnusedFlags(command, flags) {
+  if (!Object.hasOwn(COMMAND_FLAGS, command)) return;
+  const known = [...COMMAND_FLAGS[command], '--root', '--json'];
+  const unused = [...new Set(flags)].filter((flag) => flag !== '--help' && !known.includes(flag));
+  if (unused.length > 0) throw new Error(`${command} does not support ${unused.join(', ')}; it takes ${known.join(', ')}`);
+}
+
+const READ_WORDS = new Set(['show', 'get', 'current', 'status']);
+const REFUSED_WORDS = new Set(['list', 'set', 'clear']);
+
+// `stage show` means "print it", not "record the text 'show'". Runs before the
+// root is chosen, because reads and writes resolve it differently.
+function normalizeStageWords(command, options) {
+  if (!['stage', 'handoff'].includes(command) || options.positional.length !== 1) return;
+  const word = options.positional[0].trim().toLowerCase();
+  if (READ_WORDS.has(word)) options.positional = [];
+  else if (REFUSED_WORDS.has(word)) {
+    throw new Error(`${command} has no "${word}" subcommand: \`${cliName()} ${command}\` prints the current one, \`${cliName()} ${command} "<text>"\` records a new one`);
+  }
+}
+
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  const options = { root: process.cwd(), positional: [] };
+  const options = { root: process.cwd(), positional: [], flags: [] };
 
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index];
+    if (arg.startsWith('--')) options.flags.push(arg);
 
     // `setup` has its own flags; a few (--ai, --schedule, --status) mean
     // something else for other commands, so they are only read here.
@@ -546,8 +578,8 @@ function parseArgs(argv) {
       continue;
     }
 
+    // Accepted without effect: there is no index any more.
     if (arg === '--no-index') {
-      options.noIndex = true;
       continue;
     }
 
@@ -1266,7 +1298,6 @@ async function commandSearch(options) {
     includeCandidates: options.includeCandidates,
     historical: options.historical,
     limit: options.limit,
-    useIndex: !options.noIndex,
     includeArchive: !options.noArchive,
     rerank: !options.noRerank,
     adapters: options.adapters,
@@ -1295,7 +1326,6 @@ async function commandTool(options) {
   const result = unwrap(await findMemoryTools(options.root, query, {
     includeCandidates: options.includeCandidates,
     limit: options.limit,
-    useIndex: !options.noIndex,
     adapters: options.adapters,
     explain: options.explain,
   }));
@@ -1376,22 +1406,12 @@ async function commandCloseSession(options) {
   }
 }
 
+// Kept so that scripts which call it do not fail.
 async function commandIndex(options) {
   const subcommand = options.positional[0];
   if (subcommand !== 'rebuild') throw new Error('index requires the rebuild subcommand');
 
-  const records = await readValidatedCorpusRecords(options.root);
-  const result = await rebuildMemoryIndex(options.root, records);
-  if (!result.ok) {
-    process.stderr.write(`${result.reason}\n`);
-    process.exit(1);
-  }
-
-  process.stdout.write(`Rebuilt project memory index at ${relative(process.cwd(), result.path)} (${result.records} record(s)).\n`);
-  const retrieval = await loadRetrievalConfig(options.root);
-  if (retrieval.ok && !retrieval.config.lexical_index) {
-    process.stdout.write('retrieval.lexical_index is off: search will not use this index unless it is enabled, and upkeep removes it.\n');
-  }
+  process.stdout.write('Nothing to rebuild: search ranks in memory and no longer uses an index file.\n');
 }
 
 async function appendNewImportCandidates(options, records) {
@@ -1661,15 +1681,15 @@ async function commandAmend(options) {
 // record it; bare, they print the current one.
 async function commandStageOrHandoff(options, kind) {
   const name = kind === 'state' ? 'stage' : 'handoff';
-  if (kind === 'state' && options.check) throw new Error('stage does not support --check');
   let text;
   if (options.positional.length > 0) text = options.positional.join(' ');
   else if (kind === 'handoff' && options.file) text = await readFile(options.file, 'utf8');
   else if (kind === 'handoff' && options.stdin) text = await readStdin();
 
   if (text === undefined) {
+    const checkout = { branchMergeCache: createBranchMergeCache(options.checkoutRoot ?? options.root) };
     if (kind === 'handoff' && options.check) {
-      const { handoff: current, status } = await currentHandoffStatus(options.root);
+      const { handoff: current, status } = await currentHandoffStatus(options.root, checkout);
       if (options.json) {
         process.stdout.write(`${JSON.stringify({ ok: status.complete, complete: status.complete, missing: status.missing, present: status.present, handoff: current }, null, 2)}\n`);
       } else if (!current) {
@@ -1682,10 +1702,10 @@ async function commandStageOrHandoff(options, kind) {
       if (!status.complete) process.exitCode = 2;
       return;
     }
-    const current = kind === 'state' ? await currentStage(options.root) : await currentHandoff(options.root);
+    const current = kind === 'state' ? await currentStage(options.root) : await currentHandoff(options.root, checkout);
     if (options.json) process.stdout.write(`${JSON.stringify({ ok: true, [name]: current }, null, 2)}\n`);
     else if (!current) process.stdout.write(`No ${name} recorded.\n`);
-    else process.stdout.write(`${current.text}\n(${current.created_at}, ${current.id})\n`);
+    else process.stdout.write(`${current.text}\n(${current.created_at}, ${current.id})\n${current.newer ? `${newerHandoffLine(current)}\n` : ''}`);
     return;
   }
 
@@ -2062,7 +2082,7 @@ async function commandMigrate(options) {
   try {
     result = await migrateMemory(options.root, { apply: Boolean(options.apply), only: options.only });
   } catch (error) {
-    if (error.diagnostics?.length > 0) printDiagnosticsAndExit([{ code: 'migrate.unreadable', path: '.mnema', message: error.message }, ...error.diagnostics]);
+    if (error.diagnostics?.length > 0) printDiagnosticsAndExit([{ code: 'migrate.unreadable', path: resolveStoreLayout().dirPosix, message: error.message }, ...error.diagnostics]);
     throw error;
   }
   if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -2309,6 +2329,7 @@ function renderScheduledUpkeepAll(result) {
   for (const entry of result.results) {
     const detail = entry.repair_error ?? entry.error ?? entry.reason ?? entry.upkeep?.summary ?? '';
     lines.push(`- \`${entry.root}\`: ${entry.status}${detail ? ` (${detail})` : ''}`);
+    if (entry.migration_errors) lines.push(`  - store upgrade incomplete: ${entry.migration_errors.join('; ')}`);
   }
   lines.push('');
   return lines.join('\n');
@@ -2319,6 +2340,9 @@ async function commandUpkeepAll(options) {
   if (options.background) {
     try {
       const result = await runScheduledUpkeepAll({ dryRun: Boolean(options.dryRun), context, now: new Date() });
+      for (const entry of result.results.filter((item) => item.migration_errors)) {
+        process.stderr.write(`${cliName()} upkeep --all: ${entry.root}: store upgrade incomplete: ${entry.migration_errors.join('; ')}\n`);
+      }
       if (!result.ok) {
         for (const entry of result.results.filter((item) => !item.ok)) {
           const reason = entry.repair_error ?? entry.error ?? entry.upkeep?.summary ?? 'upkeep failed';
@@ -2520,6 +2544,9 @@ async function main() {
     return;
   }
 
+  refuseUnusedFlags(command, options.flags);
+  normalizeStageWords(command, options);
+
   const isGlobalUpkeep = command === 'upkeep' && Boolean(options.all);
   if (!isGlobalUpkeep) {
     // Without --root, find the project's memory instead of trusting cwd, so a
@@ -2537,19 +2564,28 @@ async function main() {
     options.root = resolution.root;
     const rootError = rootRefusal(resolution, command, options.positional, options);
     if (rootError) {
-      process.stderr.write(`mnema: ${rootError}\n`);
+      process.stderr.write(`${cliName()}: ${rootError}\n`);
       process.exit(1);
     }
-    if (resolution.warning) process.stderr.write(`mnema: ${resolution.warning}\n`);
-    if (resolution.shadowedTop) process.stderr.write(`mnema: using nested store ${resolution.root}; the toplevel ${resolution.shadowedTop} also has memory\n`);
+    if (resolution.warning) process.stderr.write(`${cliName()}: ${resolution.warning}\n`);
+    if (resolution.shadowedTop) process.stderr.write(`${cliName()}: using nested store ${resolution.root}; the toplevel ${resolution.shadowedTop} also has memory\n`);
 
     // A headless AI reviewer may read memory but never write it
     // (headless-guard.mjs); checked before anything else touches the store.
     const writes = headlessWriteTarget(command, options);
     const refusal = writes ? headlessWriteRefusal(writes) : null;
     if (refusal) printDiagnosticsAndExit(refusal);
+    // These three start a store where there is none, so a wrong --root would hide what they save.
+    if (writes && options.rootGiven && ['stage', 'handoff', 'attempt'].includes(command)) {
+      const check = await checkExplicitRoot(options.root);
+      if (check.error) {
+        process.stderr.write(`${cliName()}: ${check.error}\n`);
+        process.exit(1);
+      }
+      if (check.warning) process.stderr.write(`${cliName()}: ${check.warning}\n`);
+    }
     // stderr only: JSON callers parse stdout.
-    if (writes && isRedirected(resolution)) process.stderr.write(`mnema: using project memory at ${resolution.root} (${resolution.reason})\n`);
+    if (writes && isRedirected(resolution)) process.stderr.write(`${cliName()}: using project memory at ${resolution.root} (${resolution.reason})\n`);
 
     // An interrupted write or spooled hook captures are recovered before any
     // command reads memory (write-layer.mjs). Setup commands skip it.

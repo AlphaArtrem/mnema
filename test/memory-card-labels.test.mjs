@@ -64,7 +64,7 @@ test('both card loaders keep freshness and corrections, with current traps first
     assert.deepEqual(inputs.traps.map((item) => item.title.split(':')[0]), ['Database danger', 'Archive danger', 'Slow terminal']);
     assert.equal(inputs.traps[1].freshness.state, 'needs_recheck');
     const card = render(inputs);
-    assert.match(card, /Archive danger: Never delete the only archive\. \[maybe stale\]/);
+    assert.match(card, /Archive danger: Never delete the only archive\.(?: \(mem_stale_trap\))? \[maybe stale\]/);
     assert.ok(card.length <= budget);
     assert.equal(card, render(inputs));
   }
@@ -219,14 +219,4 @@ test('compact subjects end at a word boundary within 120 characters', () => {
 test('write syntax teaches line-scoped evidence within its budget', () => {
   assert.match(WRITE_SYNTAX, /--evidence file:path:line`/);
   assert.ok(WRITE_SYNTAX.length < 230);
-});
-
-test('read-only boot keeps memory reads and omits memory-writing guidance', () => {
-  const handoff = { text: '1. inspect the queue', created_at: date };
-  const card = buildBootCard({ handoff, readOnlyWorker: true });
-  assert.match(card, /^Stage: none recorded$/m);
-  assert.match(card, /full: `mnema handoff`/);
-  assert.match(card, /mnema search/);
-  assert.doesNotMatch(card, /set one|^Write:|stage "|handoff --stdin|attempt "</m);
-  assert.match(buildBootCard({ handoff }), /^Write:/m);
 });

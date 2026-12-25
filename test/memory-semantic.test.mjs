@@ -17,7 +17,7 @@ import { reviewDigest, runAutoReview } from '../lib/memory/auto-review.mjs';
 import { checkFreshness, recheckFreshness } from '../lib/memory/freshness.mjs';
 import { checkDocsDrift, closeSession, guardAction, memoryReport, searchMemory } from '../lib/memory/operations.mjs';
 import { runHook } from '../lib/memory/hooks.mjs';
-import { semanticGuardFindings, warmSemanticCache, lexicalAgreement } from '../lib/memory/semantic.mjs';
+import { semanticGuardFindings, warmSemanticCache, lexicalAgreement, sameWording } from '../lib/memory/semantic.mjs';
 import { stemWord, cacheEntryKey, embedWithCache, readAutoResolution } from '../lib/memory/retrieval-adapters/embeddings.mjs';
 import {
   DEFAULT_VOYAGE_MODEL,
@@ -571,9 +571,17 @@ test('search falls back to the local provider when the provider fails and says s
 
 const BUILD_CONCEPTS = [['build', 'compil'], ['releas', 'ship'], ['cache'], ['clear', 'clean'], ['command', 'script'], ['automat', 'itself']];
 
+test('only the same wording merges without a reviewer', () => {
+  assert.ok(sameWording('Clear the build cache before release.', 'clear build cache before the release'));
+  for (const [left, right] of [
+    ['latency < 5 ms', 'latency > 5 ms'], ['write it in C++', 'write it in C#'], ['returns -1', 'returns 1'],
+    ['the cache was enabled', 'the cache is enabled'], ['3 workers, 5 retries', '5 workers, 3 retries'],
+  ]) assert.ok(!sameWording(left, right), `${left} / ${right}`);
+});
+
 test('auto-review merges semantic near-duplicates and escalates unconfirmed ones', async () => {
   const existing = accepted('mem_build_rule', { subject: 'build command', statement: 'Run npm run build before every release.' });
-  const reworded = record('mem_build_reworded', { subject: 'build command', statement: 'Run npm run build ahead of each release.' });
+  const reworded = record('mem_build_reworded', { subject: 'build command', statement: 'Run npm run build before each release.' });
   const paraphrase = record('mem_build_paraphrase', { subject: 'command to build', statement: 'Ship by compiling with npm run build first.' });
   assert.ok(lexicalAgreement(existing.statement, reworded.statement) >= 0.5);
   assert.ok(lexicalAgreement(existing.statement, paraphrase.statement) < 0.5);
@@ -587,7 +595,7 @@ test('auto-review merges semantic near-duplicates and escalates unconfirmed ones
   const items = Object.fromEntries(result.items.map((item) => [item.id, item]));
   assert.equal(items.mem_build_reworded.decision, 'merge', items.mem_build_reworded.reason);
   assert.equal(items.mem_build_reworded.merged_into, 'mem_build_rule');
-  assert.match(items.mem_build_reworded.reason, /semantic near-duplicate of mem_build_rule \(cosine 1, lexical agreement 0\.5\)/);
+  assert.match(items.mem_build_reworded.reason, /semantic near-duplicate of mem_build_rule \(cosine 1, lexical agreement 0\.\d+\)/);
   assert.equal(items.mem_build_paraphrase.decision, 'escalate');
   assert.match(items.mem_build_paraphrase.reason, /possible near-duplicate of mem_build_rule \(cosine 0\.9\d+, lexical agreement 0\.\d+ below 0\.5\); no AI reviewer to confirm/);
   const ledger = await readJsonl(root, 'events.jsonl');
@@ -667,7 +675,7 @@ test('a path-less guard match warns from meaning, capped at warn, within the hoo
   assert.equal(full.findings.length, 1);
   assert.equal(full.findings[0].rule, 'semantic.similar_record');
   assert.deepEqual(full.findings[0].record_ids, ['mem_restore_operator']);
-  assert.match(full.text, /operator-only action `mem_restore_operator` is semantically similar to this action \(cosine 0\.\d+, local\)/);
+  assert.match(full.text, /operator-only action `mem_restore_operator` shares words with this action \(cosine 0\.\d+, local\)/);
   assert.match(full.text, /semantic: Semantic matches are suggestions from meaning/);
   assert.deepEqual(full.records.map((item) => item.id), ['mem_restore_operator']);
 
@@ -690,7 +698,7 @@ test('a path-less guard match warns from meaning, capped at warn, within the hoo
   assert.equal(warm.status, 'used');
   const hot = await runHook('pre-tool-use', hookInput, { root, env: cleanEnv() });
   assert.equal(hot.exitCode, 0, 'semantic matches never block');
-  assert.match(hot.stdout, /semantically similar/);
+  assert.match(hot.stdout, /shares words with/);
   const timed = await semanticGuardFindings(root, { version: 1, ...policy }, [OPERATOR], { command }, { mode: 'cache-only' });
   assert.equal(timed.status, 'used');
   assert.ok(timed.elapsed_ms <= 150, `cache-only step took ${timed.elapsed_ms}ms`);
@@ -745,12 +753,12 @@ test('in warn-only mode the hook shows a semantic-only match only when it is str
   await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify(strongPolicy), 'utf8');
   assert.equal((await guardAction(root, { command })).findings[0].strong, true);
   const strong = await runHook('pre-tool-use', hookInput('strong'), { root, env: cleanEnv() });
-  assert.match(strong.stdout, /semantically similar/);
+  assert.match(strong.stdout, /shares words with/);
 
   // block-capable mode keeps showing weak matches (the pre-Phase-37 behaviour).
   await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({ ...weakPolicy, mode: 'block-capable' }), 'utf8');
   const capable = await runHook('pre-tool-use', hookInput('capable'), { root, env: cleanEnv() });
-  assert.match(capable.stdout, /semantically similar/);
+  assert.match(capable.stdout, /shares words with/);
 });
 
 // ---------------------------------------------------------------------------

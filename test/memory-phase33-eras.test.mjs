@@ -36,7 +36,7 @@ import { runReconcile } from '../lib/memory/reconcile.mjs';
 import { validateMemoryRecords } from '../lib/memory/validate.mjs';
 import { validateReconcileConfig, normalizeReconcileConfig } from '../lib/memory/reconcile-config.mjs';
 import { changeState, recordChangeState, appliedOutranksPending, changeLogVocabulary } from '../lib/memory/change-log.mjs';
-import { docEraDate, eraDateInText, isEraFact, recordEra } from '../lib/memory/era.mjs';
+import { docEraDate, eraDateInText, recordEra } from '../lib/memory/era.mjs';
 import {
   currencyPrecedence,
   findDisputedFacts,
@@ -480,7 +480,6 @@ test('d: a record whose only evidence is a commit is an era fact on the commit d
   const base = { subject: 'commit abc123def456', statement: 'Commit abc123def456: Cohort LIVE.', created_at: '2026-03-01T10:00:00Z', valid_from: '2026-03-01T10:00:00Z' };
 
   assert.equal(recordEra({ ...base, evidence: [commit] }), '2026-01-05');
-  assert.equal(isEraFact({ ...base, evidence: [commit] }), true);
   // The ledger can carry the day explicitly, and that wins.
   assert.equal(recordEra({ ...base, as_of: '2026-01-04', evidence: [commit] }), '2026-01-04');
   // A commit beside any other kind of evidence says nothing about a day.

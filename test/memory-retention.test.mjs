@@ -316,7 +316,7 @@ function archiveFixture() {
   return [
     rejected('mem_rej_old', old),
     rejected('mem_rej_new', recent),
-    // An old superseded record whose replacement is current: the link keeps it hot.
+    // An old superseded record whose replacement is current: it goes, and the link moves aside.
     record({ id: 'mem_sup_linked', status: 'superseded', valid_until: old, superseded_by: ['mem_cur_1'] }),
     record({ id: 'mem_cur_1', valid_from: old, supersedes: ['mem_sup_linked'] }),
     // A fully inactive chain: both ends superseded long ago, nothing current links to it.
@@ -326,7 +326,7 @@ function archiveFixture() {
   ];
 }
 
-test('archiveInactive moves old rejected and unlinked superseded records to the cold archive', async () => {
+test('archiveInactive moves old rejected and superseded records to the cold archive', async () => {
   const records = archiveFixture();
   // chain_b is superseded with no superseded_by link; make it valid by status.
   records[5].superseded_by = [];
@@ -339,21 +339,23 @@ test('archiveInactive moves old rejected and unlinked superseded records to the 
 
   const result = await archiveInactive(root, { olderThanDays: 30, now: NOW });
   assert.equal(result.ok, true);
-  assert.deepEqual([...result.archived].sort(), ['mem_chain_a', 'mem_chain_b', 'mem_rej_old']);
+  assert.deepEqual([...result.archived].sort(), ['mem_chain_a', 'mem_chain_b', 'mem_rej_old', 'mem_sup_linked']);
 
   const hot = await rawLines(paths.events);
   const archived = await rawLines(join(paths.dir, ARCHIVE_FILENAME));
   assert.equal(hot.length + archived.length, linesBefore.length);
-  for (const line of hot) assert.ok(linesBefore.includes(line), 'kept lines are byte-for-byte');
+  const relinked = hot.map((line) => JSON.parse(line)).find((item) => item.id === 'mem_cur_1');
+  assert.deepEqual([relinked.supersedes, relinked.archived_supersedes], [[], ['mem_sup_linked']]);
+  for (const line of hot) assert.ok(linesBefore.includes(line) || JSON.parse(line).id === 'mem_cur_1', 'other kept lines are byte-for-byte');
   for (const line of archived) assert.ok(linesBefore.includes(line), 'archived lines are byte-for-byte');
-  assert.deepEqual(hot.map((line) => JSON.parse(line).id), ['mem_rej_new', 'mem_sup_linked', 'mem_cur_1', 'mem_retired_1']);
+  assert.deepEqual(hot.map((line) => JSON.parse(line).id), ['mem_rej_new', 'mem_cur_1', 'mem_retired_1']);
   const freshIds = (await rawLines(paths.freshness)).map((line) => JSON.parse(line).record_id);
   assert.deepEqual(freshIds, ['mem_cur_1'], 'freshness rows of archived records go too');
 
   assert.equal((await cli(['validate', '--root', root])).code, 0);
   assert.equal((await findArchived(root, 'mem_rej_old')).status, 'rejected');
   assert.equal(await findArchived(root, 'mem_cur_1'), null);
-  assert.deepEqual([...await readArchivedIds(root)].sort(), ['mem_chain_a', 'mem_chain_b', 'mem_rej_old']);
+  assert.deepEqual([...await readArchivedIds(root)].sort(), ['mem_chain_a', 'mem_chain_b', 'mem_rej_old', 'mem_sup_linked']);
 
   // Archived ids still count as known: a re-import skips them, a direct append refuses them.
   const reimport = await appendInboxRecords(root, [record({ id: 'mem_rej_old', status: 'candidate', review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null } })], { skipExisting: true });
@@ -366,7 +368,7 @@ test('archiveInactive moves old rejected and unlinked superseded records to the 
   // A second run finds nothing more and leaves the archive as it was.
   const again = await archiveInactive(root, { olderThanDays: 30, now: NOW });
   assert.deepEqual(again.archived, []);
-  assert.equal((await rawLines(join(paths.dir, ARCHIVE_FILENAME))).length, 3);
+  assert.equal((await rawLines(join(paths.dir, ARCHIVE_FILENAME))).length, 4);
 });
 
 test('a crash in the middle of archiving recovers to a consistent store', async () => {
@@ -551,10 +553,9 @@ test('cold archive index caches byte offsets, rebuilds on size mismatch, and fin
   assert.deepEqual(await findArchived(root, 'mem_arch_utf8_3'), rec3);
 });
 
-test('compact --apply --purge-doc-facts compacts a 10,000-record ledger with lineage, index, projections, and historical search', async () => {
+test('compact --apply --purge-doc-facts compacts a 10,000-record ledger with lineage, projections, and historical search', async () => {
   const { compactApply, needsSsotCompaction } = await import('../lib/memory/retention.mjs');
   const { validateMemoryRecord, validateMemoryRecords } = await import('../lib/memory/validate.mjs');
-  const { sqliteAvailable } = await import('../lib/memory/indexer.mjs');
 
   const oldIso = '2026-01-05T00:00:00Z';
   const recentIso = '2026-05-25T00:00:00Z';
@@ -770,12 +771,6 @@ test('compact --apply --purge-doc-facts compacts a 10,000-record ledger with lin
   const foundIds = new Set(JSON.parse(searchRes.stdout).map((r) => r.id));
   assert.ok(foundIds.has('mem_chain_old_0') || foundIds.has('mem_old_exp_0000'), 'cold-archived non-rejected record searchable via --historical');
   assert.equal(foundIds.has('mem_rej_0000'), false, 'rejected record stays excluded from search --historical');
-
-  // SQLite index rebuilt with hot corpus
-  if (await sqliteAvailable()) {
-    const { stdout: countOut } = await execFile('sqlite3', [paths.index, 'SELECT count(*) FROM records;']);
-    assert.equal(Number(countOut.trim()), hotRecords.length + 1); // +1 inbox candidate
-  }
 
   // Bounded projections regenerated and under 64 KiB
   for (const name of ['current-state.md', 'retired-superseded.md', 'traps.md', 'session-checklist.md']) {

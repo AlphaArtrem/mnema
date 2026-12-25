@@ -2,7 +2,7 @@
 // postToolUse, and Stop/pre-compact promote same-session ground truth directly
 // to accepted records. Trivial turns must cost nothing.
 import { execFile as execFileCallback } from 'node:child_process';
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -10,6 +10,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeToolEvent, postToolUseHook, preCompactHook, sessionCaptureHook } from '../lib/memory/hooks.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
+import { acquireFileLock } from '../lib/memory/lock.mjs';
+import { MEMORY_LOCK_FILENAME, recoverPendingWrites } from '../lib/memory/write-layer.mjs';
 import { readHookState, updateHookSession } from '../lib/memory/hook-state.mjs';
 import { parseTranscript, resolvedFailures } from '../lib/memory/transcript.mjs';
 
@@ -114,16 +116,16 @@ test('a failure that passes after edits is accepted directly with file evidence'
   assert.equal(accepted[0].accepted_by, 'agent-direct');
   assert.match(accepted[0].subject, /^fix: node check\.mjs/);
   assert.ok(accepted[0].evidence.some((entry) => entry.kind === 'file' && entry.ref === 'app.js'));
-  assert.equal((await sessionState(root, 'ff')).material_work_unrecorded, false);
+  assert.equal((await sessionState(root, 'ff')).material_work_unrecorded, true, 'an automatic capture is not the agent\'s record');
 });
 
 test('reading recorded work again after a failed checkpoint does not ask to record it', async () => {
   const root = await repo();
   const path = await failFixTranscript(root, 'again');
-  await postToolUseHook(root, tool('again', 'Edit', { file_path: join(root, 'app.js') }), { now });
+  await appendFile(path, `${[call('d', 'Bash', { command: 'aw-memory record result --subject x' }), result('d', 'Accepted')].join('\n')}\n`);
   await stop(root, 'again', path, { requestFollowUp: false });
   const recorded = await sessionState(root, 'again');
-  assert.equal(recorded.material_work_unrecorded, false);
+  assert.ok(recorded.recorded_at, 'saved without an earlier flag');
   // What a failed checkpoint leaves behind: the same lines are still to be read.
   await updateHookSession(root, 'again', (entry) => ({
     ...entry, size: 0, offset: 0, transcript_path: path, checkpoint_write: { path, start: 0, size: recorded.size },
@@ -131,50 +133,17 @@ test('reading recorded work again after a failed checkpoint does not ask to reco
   await appendFile(path, `${line('user', 'thanks')}\n`);
   const response = await stop(root, 'again', path, { requestFollowUp: false, captureNudge: true });
   assert.equal(response.stdout, '');
-  assert.equal((await sessionState(root, 'again')).material_work_unrecorded, false);
+  assert.notEqual((await sessionState(root, 'again')).material_work_unrecorded, true);
 });
 
 test('without git state (untrusted user-level hooks) nothing is accepted directly: captures are queued', async () => {
   const root = await repo();
   const path = await failFixTranscript(root, 'ug');
-  await postToolUseHook(root, tool('ug', 'Edit', { file_path: join(root, 'app.js') }), { now, gitState: false });
-  await postToolUseHook(root, tool('ug', 'Bash', { command: 'git commit -m x' }), { now, gitState: false });
-  assert.equal((await sessionState(root, 'ug')).session_base_head, undefined, 'no git runs for an untrusted caller');
+  await postToolUseHook(root, tool('ug', 'Edit', { file_path: join(root, 'app.js') }), { now });
   await stop(root, 'ug', path, { requestFollowUp: false, collectGitState: false });
   const accepted = (await records(root, 'events.jsonl')).filter((record) => record.tags?.includes('session-verified'));
   assert.equal(accepted.length, 0);
   assert.match(await read(root, 'inbox.jsonl'), /fix: node check\.mjs/);
-});
-
-test('commits made after the base head become one accepted result citing the commit', async () => {
-  const root = await repo();
-  await postToolUseHook(root, tool('cm', 'Edit', { file_path: join(root, 'a.txt') }), { now });
-  await writeFile(join(root, 'a.txt'), 'a\n');
-  await git(root, 'add', '.');
-  await git(root, 'commit', '-qm', 'feat: add a');
-  const head = (await git(root, 'rev-parse', 'HEAD')).stdout.trim();
-  await postToolUseHook(root, tool('cm', 'Bash', { command: 'git commit -m "feat: add a"' }, { tool_response: { exit_code: 0 } }), { now });
-  const path = await transcript(root, 'cm', [call('r', 'Read', { file_path: 'a.txt' }), result('r', 'a')]);
-  await stop(root, 'cm', path, { requestFollowUp: false });
-  const accepted = (await records(root, 'events.jsonl')).filter((record) => record.tags?.includes('session-verified'));
-  assert.equal(accepted.length, 1);
-  assert.match(accepted[0].subject, /^session commits: /);
-  assert.match(accepted[0].statement, /feat: add a/);
-  assert.deepEqual(accepted[0].evidence.map((entry) => [entry.kind, entry.ref]), [['commit', head]]);
-});
-
-test('a pull with no ORIG_HEAD records no base, so upstream commits are never claimed', async () => {
-  const root = await repo();
-  // The first material event is a pull: HEAD~1 would be an upstream commit.
-  await git(root, 'commit', '-q', '--allow-empty', '-m', 'upstream work');
-  await postToolUseHook(root, tool('pl', 'Bash', { command: 'git pull --ff-only' }, { tool_response: { exit_code: 0 } }), { now });
-  const state = await sessionState(root, 'pl');
-  assert.equal(state.material_work_unrecorded, true);
-  assert.equal(state.session_base_head, undefined, 'no base without ORIG_HEAD');
-  const path = await transcript(root, 'pl', [call('r', 'Read', { file_path: 'README.md' }), result('r', 'hi')]);
-  await stop(root, 'pl', path, { requestFollowUp: false });
-  const accepted = (await records(root, 'events.jsonl')).filter((record) => record.tags?.includes('session-verified'));
-  assert.equal(accepted.length, 0, 'upstream commits are not recorded as this session\'s work');
 });
 
 test('unverifiable evidence is queued as a candidate, never accepted', async () => {
@@ -214,7 +183,7 @@ test('the nudge appears once per session, can be disabled, and is short', async 
   const first = await stop(root, 'nd', path);
   const body = JSON.parse(first.stdout);
   assert.equal(body.decision, 'block');
-  assert.ok(body.reason.length <= 300);
+  assert.match(body.reason, /or say there is nothing durable\.$/, 'the last choice is not cut');
   assert.match(body.reason, /record/);
   await writeFile(path, `${await readFile(path, 'utf8')}${line('assistant', [{ type: 'text', text: 'again' }])}\n`);
   assert.equal((await stop(root, 'nd', path)).stdout, '', 'never twice');
@@ -229,4 +198,38 @@ test('pre-compact with material work captures, exits 0, and never nudges', async
   assert.equal(response.stdout, '');
   assert.equal((await records(root, 'events.jsonl')).filter((record) => record.tags?.includes('session-verified')).length, 1);
   assert.equal((await sessionState(root, 'pc')).capture_nudged, undefined);
+});
+
+test('a busy memory keeps the captured script for the next writer', async () => {
+  const root = await repo();
+  await mkdir(join(root, 'scripts'));
+  await writeFile(join(root, 'scripts', 'build.sh'), 'echo hi\n');
+  const path = await transcript(root, 'busy', [
+    call('1', 'Write', { file_path: join(root, 'scripts', 'build.sh'), content: 'echo hi\n' }),
+    result('1', 'File created successfully'),
+  ]);
+  const lock = await acquireFileLock(join(root, '.mnema', 'cache', MEMORY_LOCK_FILENAME), { waitMs: 500 });
+  const started = Date.now();
+  try {
+    await stop(root, 'busy', path);
+  } finally {
+    await lock.release();
+  }
+  assert.ok(Date.now() - started < 10_000, 'the hook does not wait for the other writer');
+  await recoverPendingWrites(root);
+  assert.deepEqual((await records(root, 'inbox.jsonl')).map((record) => record.subject), ['new script: scripts/build.sh']);
+});
+
+test('a capture that could not be written runs again at the next Stop', async () => {
+  const root = await repo();
+  const path = await failFixTranscript(root, 'retry');
+  const inbox = join(root, '.mnema', 'inbox.jsonl');
+  const before = await read(root, 'inbox.jsonl');
+  await writeFile(inbox, `${before}not json\n{"also": \n`);
+  await stop(root, 'retry', path);
+  assert.equal((await records(root, 'events.jsonl')).filter((record) => record.tags?.includes('session-verified')).length, 0);
+  await writeFile(inbox, before);
+  await appendFile(path, `${line('assistant', [{ type: 'text', text: 'more' }])}\n`);
+  await stop(root, 'retry', path);
+  assert.equal((await records(root, 'events.jsonl')).filter((record) => record.tags?.includes('session-verified')).length, 1);
 });

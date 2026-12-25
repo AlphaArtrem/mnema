@@ -949,6 +949,9 @@ test('the Stop hook asks the agent once per session to review low-risk items the
     ['mem_insession_low_a', 'escalate', 'low'],
     ['mem_insession_low_b', 'escalate', 'low'],
   ]);
+  // The next run asks the reviewer again for free; only then is it the agent's turn.
+  assert.deepEqual((await readJsonl(root, 'inbox.jsonl')).filter(isAgentReviewable), []);
+  await runAutoReview(root, { now: NOW, env });
   const inbox = await readJsonl(root, 'inbox.jsonl');
   assert.deepEqual(inbox.filter(isAgentReviewable).map((item) => item.id), ['mem_insession_low_a', 'mem_insession_low_b']);
 
@@ -1015,6 +1018,8 @@ test('offers are project-wide: an id one agent left for a human is never offered
     policy: { auto_review: { ai: { provider: 'claude-cli' }, in_session_limit: 5 } },
     inbox: pendingCandidates('offer', 8),
   });
+  await runAutoReview(root, { now: NOW, env: { ...process.env, MNEMA_CLAUDE_BIN: claude.path } });
+  // The free retry.
   await runAutoReview(root, { now: NOW, env: { ...process.env, MNEMA_CLAUDE_BIN: claude.path } });
 
   // Session A is offered five, accepts three, and deliberately leaves two.

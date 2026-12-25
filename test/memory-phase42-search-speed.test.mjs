@@ -84,7 +84,7 @@ test('the built-in adapters read frozen records without changing them', async ()
     record('rent sweep', 'rentSweep runs every 30 minutes with minClosableAccounts 15.'),
     { ...record('archive chunk', 'A dated report about the daily tip ceiling.'), kind: 'archive', status: 'archive' },
   ]);
-  const lexical = createSqliteFtsAdapter({ useIndex: false });
+  const lexical = createSqliteFtsAdapter();
   const embeddings = createEmbeddingsAdapter({ ...defaultRetrievalConfig().adapters.embeddings, enabled: true, provider: 'local' });
   for (const adapter of [lexical, embeddings]) {
     assert.equal(adapter.readOnly, true, `${adapter.name} is marked read-only`);
@@ -95,12 +95,12 @@ test('the built-in adapters read frozen records without changing them', async ()
   }
 });
 
-test('without the index the lexical adapter ranks archive chunks once and adds no cross-check note', async () => {
+test('the lexical adapter ranks archive chunks with the records and adds no note', async () => {
   const records = [
     record('daily tip ceiling', 'The daily tip ceiling is 2 SOL across all wallets.'),
     { ...record('archive chunk', 'A dated report about the daily tip ceiling.'), kind: 'archive', status: 'archive' },
   ];
-  const adapter = createSqliteFtsAdapter({ useIndex: true, indexEnabled: false });
+  const adapter = createSqliteFtsAdapter();
   const context = { root: await mkdtemp(join(tmpdir(), 'mnema-search-speed-')), corpus: records };
   await adapter.available(context);
   const output = await adapter.search('daily tip ceiling', records, { context, limit: 5 });

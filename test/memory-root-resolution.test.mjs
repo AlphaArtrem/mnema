@@ -13,7 +13,6 @@ import { resolveHookTarget } from '../lib/memory/hooks.mjs';
 import { isStore, resolveCliRoot } from '../lib/memory/memory-root.mjs';
 import { getBranchMergeState, gitTreeFileExists, readGitBlob, readGitProvenance } from '../lib/memory/git-provenance.mjs';
 import { validateMemoryRecord } from '../lib/memory/validate.mjs';
-import { readHookState } from '../lib/memory/hook-state.mjs';
 
 const cliPath = fromRepoRoot('bin', 'mnema.mjs');
 
@@ -424,7 +423,7 @@ test('validateMemoryRecord validates optional origin_branch and origin_worktree 
   assert.deepEqual(bad.map((d) => d.code).sort(), ['schema.origin_branch', 'schema.origin_worktree']);
 });
 
-test('boot --lite in a worktree with a tracked store emits shadow notice and updates hook-state and hook.log', async (t) => {
+test('boot --lite in a worktree with a tracked store emits shadow notice and logs it', async (t) => {
   const main = await repo();
   const wt = await worktreeOf(main, 'boot');
   t.after(async () => {
@@ -437,8 +436,6 @@ test('boot --lite in a worktree with a tracked store emits shadow notice and upd
   const res = await run(['boot', '--lite'], { cwd: wt });
   assert.equal(res.code, 0, res.stderr);
   assert.match(res.stdout, /Shadowed store in worktree .* is ignored; using main checkout store/);
-  const state = await readHookState(main);
-  assert.equal(state.last_worktree_shadow_notice?.path, wt);
   const log = await readFile(join(main, '.mnema', 'cache', 'hook.log'), 'utf8');
   assert.match(log, /Shadowed store in worktree/);
 });

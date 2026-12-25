@@ -221,6 +221,19 @@ test('runClaudeDoctor passes on a healthy Claude reference fixture', async () =>
   assert.match(text, /7\/7 checks passed/);
 });
 
+test('the Claude hooks check names a versioned Homebrew Node path', async () => {
+  const fx = await createHealthyFixture(await tempDir());
+  const settings = JSON.parse(await readFile(fx.settingsPath, 'utf8'));
+  settings.hooks.PostToolUse = [{ hooks: [{ type: 'command', command: `'/opt/homebrew/Cellar/node/26.15.0/bin/node' '${fx.settingsPath}'` }] }];
+  await writeFile(fx.settingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+  const report = await runClaudeDoctor({
+    root: fx.projectRoot, env: fx.env, home: fx.home, claudeDir: fx.claudeDir, settingsPath: fx.settingsPath, now: fx.now,
+    hookStatusFn: fx.hookStatusFn, scheduleStatusFn: fx.scheduleStatusFn, importClaudeAutoFn: fx.importClaudeAutoFn,
+  });
+  assert.ok(report.checks.hooks.cellar_node_paths.some((item) => item.path.includes('/Cellar/node/26.15.0/')));
+  assert.equal(report.checks.hooks.ok, false);
+});
+
 test('hooks check detects missing hooks, non-executable binary, and broken literal script paths', async () => {
   const base = await tempDir();
   const fx = await createHealthyFixture(base);
@@ -284,9 +297,9 @@ test('auto_memory check fails when autoMemoryEnabled or autoDreamEnabled is not 
     hooks: {},
   }, null, 2)}\n`, 'utf8');
 
-  const report = await runClaudeDoctor({
+  const check = (env) => runClaudeDoctor({
     root: fx.projectRoot,
-    env: fx.env,
+    env,
     home: fx.home,
     claudeDir: fx.claudeDir,
     settingsPath: fx.settingsPath,
@@ -296,6 +309,11 @@ test('auto_memory check fails when autoMemoryEnabled or autoDreamEnabled is not 
     importClaudeAutoFn: fx.importClaudeAutoFn,
   });
 
+  // The AW installer sets both, so there an unset one is a fault; standalone it is advice.
+  const standalone = await check(fx.env);
+  assert.equal(standalone.checks.auto_memory.ok, true);
+  assert.equal(standalone.checks.auto_memory.notices.length, 2);
+  const report = await check({ ...fx.env, MNEMA_CLI_NAME: 'aw-memory' });
   assert.equal(report.checks.auto_memory.ok, false);
   assert.equal(report.checks.auto_memory.autoMemoryEnabled, true);
   assert.equal(report.checks.auto_memory.autoDreamEnabled, null);
@@ -322,7 +340,8 @@ test('auto_compact_window check handles missing, invalid, settings.env, and proc
     scheduleStatusFn: fx.scheduleStatusFn,
     importClaudeAutoFn: fx.importClaudeAutoFn,
   });
-  assert.equal(missingReport.checks.auto_compact_window.ok, false);
+  assert.equal(missingReport.checks.auto_compact_window.ok, true);
+  assert.match(missingReport.checks.auto_compact_window.notices[0].message, /No positive autoCompactWindow/);
 
   // Configured via settings.env
   await writeFile(fx.settingsPath, `${JSON.stringify({
@@ -384,6 +403,10 @@ test('scheduler check verifies loaded scheduler, project store non-empty, stalen
   const emptyRepo = join(base, 'empty-repo');
   await createMemoryStore(emptyRepo, { eventsContent: '' });
 
+  // Registered project whose ledger file is gone
+  const lostRepo = join(base, 'lost-repo');
+  await mkdir(join(lostRepo, '.mnema'), { recursive: true });
+
   // Disabled upkeep project (old/no record but enabled: false)
   const disabledRepo = join(base, 'disabled-repo');
   await createMemoryStore(disabledRepo, { policy: { version: 1, upkeep: { enabled: false } } });
@@ -411,6 +434,7 @@ test('scheduler check verifies loaded scheduler, project store non-empty, stalen
         { root: freshRepo, registered_at: new Date(fx.now.getTime() - 2 * 3_600_000).toISOString() },
         { root: staleRepo, registered_at: new Date(fx.now.getTime() - 96 * 3_600_000).toISOString() },
         { root: emptyRepo, registered_at: new Date(fx.now.getTime() - 2 * 3_600_000).toISOString() },
+        { root: lostRepo, registered_at: new Date(fx.now.getTime() - 2 * 3_600_000).toISOString() },
         { root: disabledRepo, registered_at: new Date(fx.now.getTime() - 96 * 3_600_000).toISOString() },
         { root: backoffRepo, registered_at: new Date(fx.now.getTime() - 96 * 3_600_000).toISOString() },
       ],
@@ -424,7 +448,9 @@ test('scheduler check verifies loaded scheduler, project store non-empty, stalen
   assert.equal(byRoot.get(freshRepo).ok, true);
   assert.equal(byRoot.get(freshRepo).grace_period, true);
   assert.equal(byRoot.get(staleRepo).ok, false);
-  assert.equal(byRoot.get(emptyRepo).ok, false);
+  assert.equal(byRoot.get(emptyRepo).ok, true);
+  assert.equal(byRoot.get(emptyRepo).skipped, 'empty memory store');
+  assert.equal(byRoot.get(lostRepo).ok, false, 'a missing ledger file is still a fault');
   assert.equal(byRoot.get(disabledRepo).ok, true);
   assert.equal(byRoot.get(backoffRepo).ok, true);
 });
@@ -521,9 +547,10 @@ test('global_files flags non-AW agents/rules, outside-.agents symlinks, and proj
 
   assert.equal(report.checks.global_files.ok, false);
   const findings = report.checks.global_files.findings;
-  assert.ok(findings.some((f) => f.kind === 'non_aw_agent' && f.file === 'agents/custom-agent.md'));
+  const { notices } = report.checks.global_files;
+  assert.ok(notices.some((f) => f.kind === 'non_aw_agent' && f.file === 'agents/custom-agent.md'));
   assert.ok(!findings.some((f) => f.file.endsWith('.bak')));
-  assert.ok(findings.some((f) => f.kind === 'non_aw_rule' && f.file === 'rules/nested/custom-rule.md'));
+  assert.ok(notices.some((f) => f.kind === 'non_aw_rule' && f.file === 'rules/nested/custom-rule.md'));
   assert.ok(findings.some((f) => f.kind === 'symlink_outside_agents' && f.file === 'agents/leaked-link.md'));
   const pathLeaks = findings.filter((f) => f.kind === 'project_path_leak');
   assert.equal(pathLeaks.length, 2);
@@ -893,8 +920,7 @@ test('extractHookScriptTargets detects f="${VAR:-<path>}" hooks and AW_HOME/AW_U
   assert.equal(report.checks.global_files.claude_dir, awClaudeDir);
   assert.equal(report.checks.hooks.ok, false);
   assert.ok(report.checks.hooks.broken_targets.some((t) => t.path === missingHook && t.reason === 'missing'));
-  assert.equal(report.checks.global_files.ok, false);
-  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'non_aw_agent' && f.file === 'agents/custom-project.md'));
+  assert.ok(report.checks.global_files.notices.some((f) => f.kind === 'non_aw_agent' && f.file === 'agents/custom-project.md'));
 });
 
 async function createCodexFixture(base, { now = new Date('2026-12-13T12:00:00Z'), storeDir = '.mnema', cliName = 'mnema', withRtk = false } = {}) {
@@ -1204,9 +1230,9 @@ test('runAntigravityDoctor detects Cellar Node paths in sibling bundles, missing
   assert.ok(report.checks.rtk.broken_targets.some((item) => item.path.endsWith('missing-rtk')));
 
   assert.equal(report.checks.global_files.ok, false);
-  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'non_aw_agent' && f.file === 'agents/custom.md'));
+  assert.ok(report.checks.global_files.notices.some((f) => f.kind === 'non_aw_agent' && f.file === 'agents/custom.md'));
   assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'missing_global_file' && f.file === 'agents/runner.md'));
-  assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'non_aw_rule' && f.file === 'rules/custom-rule.md'));
+  assert.ok(report.checks.global_files.notices.some((f) => f.kind === 'non_aw_rule' && f.file === 'rules/custom-rule.md'));
   assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'symlink_outside_agents' && f.file === 'references'));
   assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'broken_symlink' && f.file === 'references'));
   assert.ok(report.checks.global_files.findings.some((f) => f.kind === 'missing_skills_entry' && f.file === 'skills.json'));

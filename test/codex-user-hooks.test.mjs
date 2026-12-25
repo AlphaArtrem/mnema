@@ -366,8 +366,8 @@ test('Codex user boot skips project-configured document coverage scans', async (
   await mkdir(root);
   await mkdir(external);
   await initMemoryProject(root);
-  const { markSsotCompactDone } = await import('../lib/memory/ssot-migration.mjs');
-  await markSsotCompactDone(root);
+  const { ensureSsotMigration } = await import('../lib/memory/ssot-migration.mjs');
+  await ensureSsotMigration(root, { background: false });
   await writeStageOrHandoff(root, 'state', 'fixture stage text');
   await writeFile(join(external, 'guide.md'), 'external guide');
   await symlink(external, join(root, 'linked'), 'junction');
@@ -409,6 +409,8 @@ test('Codex user Stop captures once alongside a legacy Stop and keeps the projec
   await applyUserHooks({ target: 'codex', settingsPath: join(root, 'user', 'hooks.json') });
   assert.equal(await readFile(projectHooks, 'utf8'), before);
 
+  await mkdir(join(root, 'bin'), { recursive: true });
+  await writeFile(join(root, 'bin', 'release.sh'), 'echo hi\n');
   const transcriptPath = join(root, 'fixture.jsonl');
   const log = [
     { type: 'session_meta', payload: { id: 'codex-hook-fixture' } },
@@ -478,6 +480,8 @@ for (const trigger of ['manual', 'auto']) {
     await writeAttempt(root, { thread: 'codex-parity', idea: 'Measure hook replay', verdict: 'confirmed', result: '3 of 3 samples' });
 
     const sessionId = `codex-compact-${trigger}`;
+    await mkdir(join(root, 'bin'), { recursive: true });
+    await writeFile(join(root, 'bin', 'compact-check.sh'), 'echo hi\n');
     const transcriptPath = join(root, 'fixture.jsonl');
     const log = [
       { type: 'session_meta', payload: { id: sessionId } },
@@ -561,6 +565,8 @@ test('Codex linked worktree routes card, guard, and captures to main memory whil
   const tool = { ...event, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf build' } };
   const guard = await runHook('pre-tool-use', JSON.stringify(tool), options);
   assert.match(hookContext(guard, 'PreToolUse'), /rm -rf \*/);
+  await mkdir(join(worktree, 'bin'), { recursive: true });
+  await writeFile(join(worktree, 'bin', 'wt-script.sh'), 'echo hi\n');
   const transcriptPath = join(worktree, 'codex-session.jsonl');
   const codexLog = [
     { type: 'session_meta', payload: { id: 'linked' } },

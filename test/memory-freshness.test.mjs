@@ -438,9 +438,9 @@ test('possibly stale records are labeled in boot, search, tool find, doc blocks,
   assert.doesNotMatch(boot.text, /`mem_label_build` [^\n]*POSSIBLY STALE/);
   assert.equal(boot.records.find((item) => item.id === 'mem_label_cache').freshness.state, 'needs_recheck');
 
-  const search = await searchMemory(root, 'cache', { useIndex: false });
+  const search = await searchMemory(root, 'cache');
   assert.match(search.text, /mem_label_cache[^\n]*POSSIBLY STALE/);
-  const tools = await findMemoryTools(root, 'clear cache', { useIndex: false });
+  const tools = await findMemoryTools(root, 'clear cache');
   assert.match(tools.text, /mem_label_cache[^\n]*POSSIBLY STALE/);
 
   await writeFile(join(root, 'README.md'), '# Readme\n\n<!-- mnema:begin scripts -->\n<!-- mnema:end scripts -->\n', 'utf8');
@@ -566,10 +566,12 @@ test('recheck reconfirms, retires, or escalates through the stub AI reviewer, ap
   assert.deepEqual(digest.stale.map((item) => item.id), ['mem_recheck_c']);
   assert.deepEqual(digest.retired.map((item) => item.id), [tombstone.id]);
   assert.match(digest.text, /## Possibly Stale Memory \(1\)/);
-  const tools = await findMemoryTools(root, 'bundle', { useIndex: false });
+  const tools = await findMemoryTools(root, 'bundle');
   assert.deepEqual(tools.matches.retiredWarnings.map((item) => item.id), [tombstone.id]);
 
-  // An unchanged escalation is not re-reviewed; a new check leaves A alone.
+  // A failed call gets one retry. After that an unchanged escalation is not
+  // re-reviewed; a new check leaves A alone.
+  assert.equal((await recheckFreshness(root, { now: LATER, env: cleanEnv() })).counts.escalated, 1);
   const freshnessBefore = await readText(root, 'freshness.jsonl');
   const rerun = await recheckFreshness(root, { now: LATER, env: cleanEnv() });
   assert.equal(rerun.counts.unchanged, 1);
@@ -1014,8 +1016,16 @@ test('the freshness policy section and log are validated strictly', async () => 
   await writeProjectFile(root, 'docs/cache.md', lines('# Cache', 'Automatic now.'));
   await checkFreshness(root, { now: NOW });
   const log = await readJsonl(root, 'freshness.jsonl');
-  const forged = { ...log[0], record_id: 'mem_missing_record', reviewed_by: 'human' };
-  await writeFile(join(root, '.mnema', 'freshness.jsonl'), toJsonl([...log, forged]), 'utf8');
+  // A row about a record this ledger does not have is left out of every read; `validate` still names it.
+  const leftover = { ...log[0], record_id: 'mem_missing_record' };
+  await writeFile(join(root, '.mnema', 'freshness.jsonl'), toJsonl([...log, leftover]), 'utf8');
+  const readable = runCli(['boot', '--root', root]);
+  assert.equal(readable.status, 0, readable.stderr);
+  assert.equal(runCli(['search', 'cache', '--root', root]).status, 0);
+  assert.equal((await checkFreshness(root, { now: LATER })).ok, true, 'new events can still be appended');
+
+  const forged = { ...log[0], reviewed_by: 'human' };
+  await writeFile(join(root, '.mnema', 'freshness.jsonl'), toJsonl([...log, leftover, forged]), 'utf8');
   const validate = runCli(['validate', '--root', root]);
   assert.equal(validate.status, 1);
   assert.match(validate.stderr, /freshness\.missing_record/);

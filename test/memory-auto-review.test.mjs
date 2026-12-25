@@ -472,7 +472,7 @@ test('the anthropic provider calls the Messages API with the env key, retries, a
       assert.equal(result.ai_unavailable.class, 'auth', name);
     } else {
       assert.equal(result.items[0].decision, decision, name);
-      assert.equal(result.items[0].model, 'claude-haiku-4-5-20251001', `${name}: low risk uses the default model`);
+      assert.equal(result.items[0].model, 'claude-haiku-5-5', `${name}: low risk uses the default model`);
     }
 
     const { url, init } = calls[0];
@@ -480,7 +480,7 @@ test('the anthropic provider calls the Messages API with the env key, retries, a
     assert.equal(init.headers['x-api-key'], FAKE_KEY);
     assert.equal(init.headers['anthropic-version'], '2023-06-01');
     const body = JSON.parse(init.body);
-    assert.equal(body.model, 'claude-haiku-4-5-20251001');
+    assert.equal(body.model, 'claude-haiku-5-5');
     assert.equal(body.output_config.format.type, 'json_schema');
     assert.match(body.messages[0].content, /^<review_data>/);
     assert.ok(!init.body.includes(FAKE_KEY), `${name}: the key is only in the header`);

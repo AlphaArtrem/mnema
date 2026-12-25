@@ -88,6 +88,8 @@ async function codexTranscript(base) {
 
 test('a Codex user Stop hook captures without writing through symlinked team files', unixOnly, async (t) => {
   const { base, root, outside } = await hostileProject(t);
+  await mkdir(join(root, 'bin'), { recursive: true });
+  await writeFile(join(root, 'bin', 'release.sh'), 'echo hi\n');
   const input = { hook_event_name: 'Stop', session_id: 'team-safety', turn_id: '1', cwd: root, transcript_path: await codexTranscript(base) };
   const result = await runHook('stop', JSON.stringify(input), { cwd: root, env: cleanEnv(), codexUser: true, spawnImpl: () => ({}) });
   assert.equal(result.exitCode, 0);

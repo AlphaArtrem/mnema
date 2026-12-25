@@ -598,8 +598,8 @@ test('boot context leads with current state, the operator boundary, traps, hando
 
 test('boot silences coverage nags when doc_import.upkeep is false or retired_from_loop is true, and reports when enabled', async () => {
   const root = await docsProject();
-  const { markSsotCompactDone } = await import('../lib/memory/ssot-migration.mjs');
-  await markSsotCompactDone(root);
+  const { ensureSsotMigration } = await import('../lib/memory/ssot-migration.mjs');
+  await ensureSsotMigration(root, { background: false });
   // Default doc_import.upkeep is false: changed/incomplete nags are silenced.
   await writeFile(join(root, 'docs', 'traps.md'), `${DOCS['docs/traps.md']}- Another trap.\n`, 'utf8');
   await writeFile(join(root, '.mnema', 'inbox.jsonl'), toJsonl([record('mem_import_doc_pending0001', { status: 'candidate', tags: ['doc-fact'], review: { state: 'unreviewed', reviewed_by: null, reviewed_at: null } })]), 'utf8');
@@ -614,6 +614,9 @@ test('boot silences coverage nags when doc_import.upkeep is false or retired_fro
   const policyPath = join(root, '.mnema', 'policy.yaml');
   const currentPolicy = JSON.parse(await readFile(policyPath, 'utf8'));
   await writeFile(policyPath, JSON.stringify({ ...currentPolicy, doc_import: { upkeep: true } }, null, 2), 'utf8');
+  const covPath = join(root, '.mnema', 'doc-coverage.json');
+  const { retired_from_loop: _retired, ...cov } = JSON.parse(await readFile(covPath, 'utf8'));
+  await writeFile(covPath, JSON.stringify(cov, null, 2), 'utf8');
   const later = await bootMemory(root);
   assert.match(later.text, /changed since import: `docs\/traps\.md`; 1 doc fact\(s\) await review/);
   // The nag is volatile: SessionStart stays clean, the first prompt of the session carries it.
@@ -624,8 +627,6 @@ test('boot silences coverage nags when doc_import.upkeep is false or retired_fro
   assert.match(start.context, /internal docs are for humans: read or write them only when the user asks/);
 
   // retired_from_loop: true silences them even when doc_import.upkeep is true.
-  const covPath = join(root, '.mnema', 'doc-coverage.json');
-  const cov = JSON.parse(await readFile(covPath, 'utf8'));
   await writeFile(covPath, JSON.stringify({ ...cov, retired_from_loop: true }, null, 2), 'utf8');
   const retiredBoot = await bootMemory(root);
   assert.doesNotMatch(retiredBoot.text, /changed since import|extraction unfinished/);

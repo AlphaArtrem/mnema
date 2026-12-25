@@ -82,7 +82,30 @@ test('antigravity agy CLI on PATH is detected as both app CLI and aiCli', { skip
   const { apps, aiClis } = await detectEnvironment(base(s));
   assert.deepEqual(apps.antigravity.cli, { found: true, path: agy });
   assert.equal(apps.antigravity.detected, true);
-  assert.deepEqual(aiClis.agy, { found: true, path: agy });
+  assert.deepEqual(aiClis.agy, { found: true, path: agy, source: 'path' });
+});
+
+test('an app CLI that only the reviewer search finds counts as installed', { skip: process.platform === 'win32' && 'needs POSIX exec bits and a ":" PATH' }, async (t) => {
+  const s = await sandbox(t);
+  const elsewhere = join(s.home, 'tools');
+  await mkdir(elsewhere, { recursive: true });
+  const agy = await fakeBinary(elsewhere, 'agy');
+  const local = join(s.home, '.claude', 'local');
+  await mkdir(local, { recursive: true });
+  const claude = await fakeBinary(local, 'claude');
+  const options = base(s);
+  const { apps } = await detectEnvironment({ ...options, env: { ...options.env, MNEMA_AGY_BIN: agy } });
+  assert.deepEqual(apps.antigravity.cli, { found: true, path: agy });
+  assert.deepEqual(apps['claude-code'].cli, { found: true, path: claude });
+});
+
+test('an app CLI on PATH stays installed when its reviewer is switched off', { skip: process.platform === 'win32' && 'needs POSIX exec bits and a ":" PATH' }, async (t) => {
+  const s = await sandbox(t);
+  const claude = await fakeBinary(s.bin, 'claude');
+  const options = base(s);
+  const { apps, aiClis } = await detectEnvironment({ ...options, env: { ...options.env, MNEMA_CLAUDE_BIN: 'none' } });
+  assert.equal(aiClis.claude.found, false);
+  assert.deepEqual(apps['claude-code'].cli, { found: true, path: claude });
 });
 
 test('GitHub Copilot CLI binary on PATH is detected under apps.copilot', { skip: process.platform === 'win32' && 'needs POSIX exec bits and a ":" PATH' }, async (t) => {
