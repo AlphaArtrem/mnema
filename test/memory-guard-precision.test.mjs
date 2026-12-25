@@ -622,3 +622,13 @@ test('accepting the record of a retired script keeps its warning', () => {
     assert.deepEqual([found.current.length, found.retiredWarnings.length], [0, 1], 'and tool find lists it as retired');
   }
 });
+
+test('a record that cites lines of a file matches an action on that file', () => {
+  const action = { paths: ['src/parser.mjs'] };
+  for (const suffix of ['', ':40', ':40-52', '#L40', '#L40-L52', '#L40-52']) {
+    const record = memoryRecord('mem_lines', { statement: `The cache in \`src/parser.mjs${suffix}\` is never cleared.` });
+    assert.equal(evaluateGuard([record], policy, action).outcome, 'warn', suffix);
+  }
+  const folder = memoryRecord('mem_cited', { statement: 'Known issue in `src`, see `src/parser`.', evidence: [{ kind: 'file', ref: 'src/parser/a.mjs:12', quote: 'x', observed_at: T0 }] });
+  assert.equal(evaluateGuard([folder], policy, { paths: ['src/parser/a.mjs'] }).outcome, 'warn', 'cited evidence is in scope with its lines');
+});
