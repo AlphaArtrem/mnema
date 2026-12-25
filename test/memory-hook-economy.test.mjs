@@ -62,14 +62,13 @@ test('first-prompt status retries when catch-up and task memory consume its spac
   const root = await project(t);
   await seed(root, ['quartzparser', 'quartzbindings'], { subject: (topic) => `${topic} ${'specifics '.repeat(14)}`.trim() });
   const { thread } = await createThread(root, { title: 'Parser' });
-  // The catch-up fills its own 2,200 characters, and two full task lines take the rest of the 3,000.
+  // The resume line, a full catch-up and two full task lines use up the 3,000 characters.
   await appendThreadEvent(root, thread.id, { text: 'goal of the work '.repeat(40) });
   for (const session of ['a', 'b', 'c']) {
-    await appendThreadEvent(root, thread.id, { kind: 'checkpoint', session, text: 'prior work '.repeat(66) });
+    await appendThreadEvent(root, thread.id, { kind: 'checkpoint', session, text: 'prior work '.repeat(64) });
   }
-  await updateHookSession(root, 'session', (entry) => ({ ...entry, thread: thread.id }));
   await writeFile(memoryPaths(root).inbox, await fs.readFile(memoryPaths(root).events));
-  const first = context(await task(root, 'quartzparser quartzbindings'));
+  const first = context(await task(root, `resume ${thread.id} quartzparser quartzbindings`));
   assert.match(first, /Recent work on this thread/);
   assert.match(first, /Project memory relevant to this request/);
   assert.ok(first.length > 2900, `the budget is used up (${first.length})`);

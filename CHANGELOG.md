@@ -62,6 +62,10 @@ First public release.
 
 ### Changed
 
+- Fewer, clearer guard warnings. A command that only names a directory (`ls scripts/lib`), and any mention of `.aw`, `.git`, `.claude` or `.mnema`, no longer warns, unless the record names that directory with a trailing slash or cites it (state folders never count). Files, edits, scripts being run, and every rule that blocks or asks a human are unchanged. The hook now prints what the record says instead of the first 50 characters of its subject, and says it again after a compaction, because the summary drops it.
+- Accepting the record of a retired script keeps its guard warning and its place among the retired tools; it used to become an ordinary current tool.
+- An edit in another linked worktree of the project is matched by its path in that worktree, by guard globs and by path rules, whichever checkout the session runs in.
+- The Codex prompt hook prints the same line as `search`, with the stale, disputed, agent-recorded and retired labels.
 - Session cards label a record that failed its recheck, keep the handoff's next command and failing tests when space is short, and teach `file:path:line` evidence. Attempt counts separate running from stale. The attempts footer in the session card is one short line.
 - A recheck takes records that were never escalated first, and an unchanged escalation no longer uses up its limit.
 
