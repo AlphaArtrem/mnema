@@ -32,11 +32,11 @@ const env = { ...process.env, MNEMA_CLI_NAME: 'aw-memory' };
 const codex = { app: 'codex', env };
 const task = (root, prompt, options = codex) => userPromptSubmitHook(root, { session_id: 'session', prompt }, options);
 
-async function seed(root, topics) {
+async function seed(root, topics, { subject = (topic) => topic } = {}) {
   await appendMemoryRecords(root, topics.map((topic) => ({
     schema_version: 'project-memory.event.v1',
     id: `mem_${topic}`, type: 'trap', scope: 'project',
-    subject: topic, statement: `${topic} ${'details '.repeat(30)}`,
+    subject: subject(topic), statement: `${topic} ${'details '.repeat(30)}`,
     status: 'accepted', valid_from: '2026-01-01T00:00:00Z', valid_until: null,
     supersedes: [], superseded_by: [],
     evidence: [{ kind: 'file', ref: 'src/parser.mjs', quote: 'parser detail', observed_at: '2026-01-01T00:00:00Z' }],
@@ -60,15 +60,19 @@ test('prompt memory remembers multiple emitted topics until compact or clear', a
 
 test('first-prompt status retries when catch-up and task memory consume its space', async (t) => {
   const root = await project(t);
-  await seed(root, ['quartzparser', 'quartzbindings']);
+  await seed(root, ['quartzparser', 'quartzbindings'], { subject: (topic) => `${topic} ${'specifics '.repeat(14)}`.trim() });
   const { thread } = await createThread(root, { title: 'Parser' });
-  for (const session of ['a', 'b']) {
-    await appendThreadEvent(root, thread.id, { kind: 'checkpoint', session, text: 'prior work '.repeat(175) });
+  // The catch-up fills its own 2,200 characters, and two full task lines take the rest of the 3,000.
+  await appendThreadEvent(root, thread.id, { text: 'goal of the work '.repeat(40) });
+  for (const session of ['a', 'b', 'c']) {
+    await appendThreadEvent(root, thread.id, { kind: 'checkpoint', session, text: 'prior work '.repeat(66) });
   }
   await updateHookSession(root, 'session', (entry) => ({ ...entry, thread: thread.id }));
   await writeFile(memoryPaths(root).inbox, await fs.readFile(memoryPaths(root).events));
   const first = context(await task(root, 'quartzparser quartzbindings'));
   assert.match(first, /Recent work on this thread/);
+  assert.match(first, /Project memory relevant to this request/);
+  assert.ok(first.length > 2900, `the budget is used up (${first.length})`);
   assert.doesNotMatch(first, /^Memory: .*candidates\.$/m);
   const next = context(await task(root, 'unrelated'));
   assert.match(next, /^Memory: .*candidates\.$/m);
