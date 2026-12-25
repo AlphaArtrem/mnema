@@ -210,3 +210,29 @@ test('show prints the warnings search prints', async () => {
   const [{ id }] = await memory.ledger();
   assert.match((await memory.run('show', id)).stdout, /^mem_\w+ experiment accepted\nagent-recorded \(unreviewed\)\n/);
 });
+
+test('record handoff checks its evidence, and keeps it with the tags and confidence', async () => {
+  const memory = await project();
+  const base = ['record', 'handoff', '--subject', 'session handoff', '--statement', 'Next command: npm test', '--tags', 'limits', '--confidence', 'medium'];
+  const refused = await memory.run(...base, '--evidence', 'file:docs/none.md');
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.stdout + refused.stderr, /evidence\.unverified|could not be verified/);
+  assert.deepEqual(await memory.ledger(), []);
+  const done = await memory.run(...base, '--evidence', 'file:docs/limits.md:3');
+  assert.equal(done.code, 0, done.stderr);
+  const [saved] = await memory.ledger();
+  assert.ok(saved.evidence.some(({ ref }) => ref === 'docs/limits.md:3'));
+  assert.ok(saved.review.verification, 'fingerprint');
+  await memory.doc(CHANGED);
+  assert.deepEqual((await memory.check()).possibly_stale, [saved.id], 'and a later change to the line is flagged');
+  assert.deepEqual([saved.tags, saved.confidence], [['handoff', 'limits'], 'medium']);
+});
+
+test('a stage write leaves a fact about one module alone, even when it is tagged stage', async () => {
+  const fact1 = fact('mem_scoped', { type: 'state', scope: 'module', subject: 'billing rollout', tags: ['stage'] });
+  const memory = await project({ records: [fact1] });
+  assert.equal((await memory.run('stage', 'Building the parser.')).code, 0);
+  const ledger = await memory.ledger();
+  assert.equal(ledger.find(({ id }) => id === 'mem_scoped').status, 'accepted');
+  assert.deepEqual(ledger.at(-1).supersedes, []);
+});

@@ -91,7 +91,10 @@ test('text that is already masked is accepted by the strict pattern too', () => 
   for (const marker of ['[REDACTED]', '[redacted]', '"[redacted:a1b2c3]"', '[REDACTED].']) {
     assert.deepEqual(findRedactionIssues({ text: `password: ${marker}` }), [], marker);
   }
-  assert.ok(findRedactionIssues({ text: `password: [redacted]${VALUE}` }).length > 0, 'a marker glued to a value hides nothing');
+  for (const text of ['password=[redacted], next', '{"password":"[redacted]","a":1}', 'password=[redacted]&page=2']) assert.deepEqual(findRedactionIssues({ text }), [], text);
+  for (const joint of ['', ',', ';', '.', ')', '&']) {
+    assert.ok(findRedactionIssues({ text: `password=[redacted]${joint}${VALUE}` }).length > 0, `a value after "${joint}" is still found`);
+  }
 });
 
 test('a plain password= is left for the strict pattern, so a new record is refused rather than quietly masked', () => {
@@ -105,5 +108,10 @@ test('labelled matching stays fast on long input', () => {
   redactSecrets('password_'.repeat(20_000));
   redactSecrets('a-'.repeat(100_000));
   redactSecrets(`Bearer ${'a.'.repeat(100_000)}`);
+  redactSecrets('eyJ-'.repeat(50_000));
+  redactSecrets(`eyJ${'a'.repeat(9)}.`.repeat(15_000));
+  redactSecrets(`bearer${' '.repeat(200_000)}`);
+  redactSecrets('bearer '.repeat(30_000));
+  redactSecrets(`${'1 '.repeat(32)}x `.repeat(3_000));
   assert.ok(performance.now() - started < 3_000);
 });

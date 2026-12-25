@@ -267,3 +267,53 @@ test('one cache asks git about a branch once', async (t) => {
   assert.equal(cache('feat'), cache(' feat '));
   assert.equal((await cache('feat')).branchOnly, true);
 });
+
+test('a change that differs only in white space does not count as merged', async (t) => {
+  const { root, feat } = await repo(t);
+  await commit(feat, { 'conf.yml': 'a:\n  b: 1\n  c: 2\n' }, 'one');
+  await commit(root, { 'conf.yml': 'a:\n  b: 1\nc: 2\n' }, 'another shape');
+  assert.equal(await mergedState(root), false);
+});
+
+test('reading evidence and comparing branches runs no clean filter and fetches nothing', async (t) => {
+  const { base, root, feat } = await repo(t);
+  const ran = join(base, 'ran');
+  const program = join(base, 'program.sh');
+  await writeFile(program, `#!/bin/sh\necho ran >> '${ran}'\ncat\n`);
+  await chmod(program, 0o755);
+  await commit(root, { '.gitattributes': '*.md filter=x\n' }, 'attributes');
+  git(feat, 'merge', '-q', '--ff-only', 'main');
+  git(root, 'config', 'filter.x.clean', program);
+  assert.equal(await provenance.isUncommittedIn(feat, 'limits.md'), false);
+  await put(feat, 'limits.md', 'limit is 11\n');
+  assert.equal(await provenance.isUncommittedIn(feat, 'limits.md'), true, 'edited');
+  await put(feat, 'new.md', 'x\n');
+  assert.equal(await provenance.isUncommittedIn(feat, 'new.md'), true, 'untracked');
+  assert.equal(await provenance.isUncommittedIn(feat, 'none.md'), false, 'missing');
+  assert.equal(existsSync(ran), false, 'no filter ran');
+
+  // A clone without file contents, whose remote names a program of its own.
+  git(root, 'config', '--unset', 'filter.x.clean');
+  git(feat, 'checkout', '-q', '--', '.');
+  await commit(feat, { 'b.txt': 'b\n' }, 'work');
+  git(root, 'config', 'uploadpack.allowFilter', 'true');
+  const clone = join(base, 'clone');
+  git(base, 'clone', '-q', '--no-local', '--filter=blob:none', `file://${root}`, clone);
+  git(clone, 'branch', 'feat', 'origin/feat');
+  await commit(clone, { 'b.txt': 'other\n' }, 'touches the same file');
+  git(clone, 'config', 'remote.origin.uploadpack', program);
+  assert.equal(await mergedState(clone), false);
+  assert.equal(existsSync(ran), false, 'no upload program ran');
+});
+
+test('new evidence of a correction is read where the correction is made', async (t) => {
+  const { root, feat } = await repo(t, { memory: true });
+  const first = await recordMemoryCandidate(root, { type: 'result', subject: 'limit', statement: 'the limit is 10', evidence: [{ kind: 'file', ref: 'limits.md:1' }] }, { evidenceDir: root });
+  assert.equal(first.ok, true, JSON.stringify(first.diagnostics));
+  await commit(feat, { 'only-here.md': 'limit is 12\n' }, 'one');
+  const amended = await runCli(['amend', first.record.id, '--statement', 'the limit is 12', '--evidence', 'file:only-here.md:1', '--reviewer', 'agent'], feat);
+  assert.equal(amended.code, 0, amended.stderr);
+  const current = (await readMemoryLedger(root)).records.find((record) => record.supersedes?.includes(first.record.id));
+  assert.equal(current.origin_branch, 'feat');
+  assert.equal(current.origin_worktree, feat);
+});
