@@ -142,6 +142,7 @@ function usageBody() {
     '                 reports project memory status (auto-initializes uninitialized git repos unless excluded or headless)',
     '  mnema bootstrap-repo [--path <dir>] (--name <name> | --decline) [--root <dir>] [--json]',
     '                 turns a non-git folder into a git repo with project memory, or records --decline',
+    '                 (in a git repo --decline stops memory from being created there on its own)',
     '  mnema append [--candidate] [--root <dir>] [--file <json-or-jsonl>]',
     '                 writes straight to the accepted ledger (events.jsonl); with --candidate the records go to the',
     '                 inbox instead, as unreviewed candidates (any status or review decision in them is dropped)',

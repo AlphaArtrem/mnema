@@ -81,7 +81,7 @@ test('export writes a checksummed bundle without cache or projections, and impor
   const imported = await runCli(['import', 'bundle', bundle, '--root', target, '--json']);
   assert.equal(imported.code, 0, imported.stderr);
   assert.deepEqual(JSON.parse(imported.stdout).files, {
-    'events.jsonl': 'written', 'inbox.jsonl': 'written', 'freshness.jsonl': 'unchanged', 'policy.yaml': 'written', 'schemas.lock.json': 'written',
+    'events.jsonl': 'written', 'inbox.jsonl': 'written', 'freshness.jsonl': 'unchanged', 'events.archive.jsonl': 'unchanged', 'policy.yaml': 'written', 'schemas.lock.json': 'written',
   });
   for (const file of ['events.jsonl', 'inbox.jsonl', 'policy.yaml', 'schemas.lock.json']) {
     assert.equal(await readFile(memoryFile(target, file), 'utf8'), await readFile(memoryFile(source, file), 'utf8'), `${file} round-trips byte-for-byte`);
@@ -149,7 +149,7 @@ test('import never clobbers existing records and merges into a compatible projec
   const merged = await runCli(['import', 'bundle', bundle, '--root', target, '--json']);
   assert.equal(merged.code, 0, merged.stderr);
   assert.deepEqual(JSON.parse(merged.stdout).files, {
-    'events.jsonl': 'appended', 'inbox.jsonl': 'written', 'freshness.jsonl': 'unchanged', 'policy.yaml': 'kept_existing', 'schemas.lock.json': 'unchanged',
+    'events.jsonl': 'appended', 'inbox.jsonl': 'written', 'freshness.jsonl': 'unchanged', 'events.archive.jsonl': 'unchanged', 'policy.yaml': 'kept_existing', 'schemas.lock.json': 'unchanged',
   });
   assert.equal(await readFile(memoryFile(target, 'events.jsonl'), 'utf8'), `${smaller}${before}`);
   assert.equal(await readFile(memoryFile(target, 'policy.yaml'), 'utf8'), targetPolicy);

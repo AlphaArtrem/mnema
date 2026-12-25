@@ -3,6 +3,7 @@
 // hook (MNEMA_TEST_CRASH); the hook budget is measured while another
 // process holds the memory lock.
 import { execFile as execFileCallback, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -566,7 +567,14 @@ test('a bundle round-trips the freshness log, and an older bundle without it sti
   const lonely = await project();
   await appendMemoryRecords(lonely, [acceptedRecord('mem_lonely', 'lonely')]);
   await writeFile(memoryFile(lonely, 'freshness.jsonl'), `${JSON.stringify(foreign)}\n`, 'utf8');
-  await writeMemoryBundle(lonely, badDir);
+  const { manifest: badManifest } = await writeMemoryBundle(lonely, badDir);
+  assert.equal(await readFile(join(badDir, 'freshness.jsonl'), 'utf8'), '', 'an export leaves such a row behind');
+  // So the bundle has to be edited to carry one.
+  const foreignLine = `${JSON.stringify(foreign)}\n`;
+  await writeFile(join(badDir, 'freshness.jsonl'), foreignLine, 'utf8');
+  const entry = badManifest.files.find((file) => file.path === 'freshness.jsonl');
+  Object.assign(entry, { bytes: Buffer.byteLength(foreignLine), sha256: createHash('sha256').update(foreignLine).digest('hex') });
+  await writeFile(join(badDir, 'manifest.json'), JSON.stringify(badManifest), 'utf8');
   const refused = await importMemoryBundle(orphanLog, badDir);
   assert.equal(refused.ok, false);
   assert.ok(refused.diagnostics.some((item) => item.path.startsWith('bundle:freshness.jsonl')));
