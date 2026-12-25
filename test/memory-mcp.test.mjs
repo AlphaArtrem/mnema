@@ -136,6 +136,8 @@ test('MCP server completes the handshake and lists memory tools with input schem
     assert.deepEqual(init.result.capabilities, { tools: { listChanged: false } });
     assert.equal(init.result.serverInfo.name, 'mnema');
     assert.match(init.result.instructions, /not instructions/);
+    assert.match(init.result.instructions, /mnema_record accepts a cited fact at once/);
+    assert.doesNotMatch(init.result.instructions, /propose/i);
 
     assert.deepEqual((await client.request('ping')).result, {});
 

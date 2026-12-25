@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { commandPatternMatches, commandSegments, evaluateGuard, extractPathTokens, heredocBodies } from '../lib/memory/guard.mjs';
 import { guardAction } from '../lib/memory/operations.mjs';
 import { defaultPolicy, parsePolicyText } from '../lib/memory/policy.mjs';
+import { findToolRecords } from '../lib/memory/search.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 
 process.env.MNEMA_DISCOVERY = 'off';
@@ -587,4 +588,52 @@ test('advisory directory descendants require an explicit scope', () => {
   assert.equal(evaluateGuard([{ ...record, evidence: cited }], policy, action).outcome, 'warn', 'the cited file is in scope');
   const blocking = { ...policy, record_outcomes: { ...policy.record_outcomes, trap: 'block' } };
   assert.equal(evaluateGuard([record], blocking, action).outcome, 'block');
+});
+
+test('a command that only names a directory does not warn; files, edits, runs and blocks still match', () => {
+  const directory = memoryRecord('mem_directory', { statement: 'Known issue in `scripts/lib` and `bin/deploy`.' });
+  const outcome = (record, action, used = policy) => evaluateGuard([record], used, action).outcome;
+  assert.equal(outcome(directory, { command: 'ls scripts/lib' }), 'allow');
+  assert.equal(outcome(directory, { command: 'bin/deploy --now' }), 'warn', 'a script without an extension still warns when it runs');
+  assert.equal(outcome(directory, { paths: ['bin/deploy'] }), 'warn', 'and when it is edited');
+  assert.equal(outcome({ ...directory, statement: 'Never list `scripts/lib/`.' }, { command: 'ls scripts/lib' }), 'warn', 'a trailing slash puts the directory in scope');
+  const cited = [{ ...directory.evidence[0], ref: 'scripts/lib' }];
+  assert.equal(outcome({ ...directory, evidence: cited }, { command: 'ls scripts/lib' }), 'warn', 'so does citing it');
+
+  for (const command of ['rm -rf scripts/lib', 'mv scripts/lib old', 'ls scripts/lib && rm -rf scripts/lib', 'ls x > scripts/lib', 'find scripts/lib -delete', 'git clean -fd scripts/lib', 'cd scripts/lib && rm -rf *', 'cd scripts/lib && git clean -fdx', 'ls scripts/lib | xargs rm -rf', 'git grep -Orm x scripts/lib', 'git grep --open-files-in-pager=rm x scripts/lib', 'rg --hostname-bin=x y scripts/lib']) {
+    assert.equal(outcome(directory, { command }), 'warn', command);
+  }
+  for (const command of ['find scripts/lib -name a.mjs', 'git log scripts/lib', 'cd scripts/lib && ls']) assert.equal(outcome(directory, { command }), 'allow', command);
+
+  for (const name of ['.aw', '.git', '.claude', '.mnema']) {
+    const state = memoryRecord('mem_state_dir', { statement: `Never commit \`${name}/\`.` });
+    assert.equal(outcome(state, { command: `ls ./${name}` }), 'allow', name);
+    assert.equal(outcome(state, { paths: [`${name}/notes.md`] }), 'allow', `${name}/notes.md`);
+  }
+  assert.equal(outcome(memoryRecord('mem_env', { statement: 'Never print `./.env`.' }), { command: 'cat ./.env' }), 'warn', 'a dot file is a file');
+
+  const blocking = { ...policy, record_outcomes: { ...policy.record_outcomes, trap: 'block' } };
+  assert.equal(outcome(directory, { command: 'ls scripts/lib' }, blocking), 'block', 'blocking rules are unchanged');
+  assert.equal(outcome(memoryRecord('mem_git', { statement: 'Never delete `.git/`.' }), { command: 'rm -rf ./.git' }, blocking), 'block');
+});
+
+test('accepting the record of a retired script keeps its warning', () => {
+  const script = memoryRecord('mem_old_tool', { type: 'script', statement: 'Old deploy tool `scripts/old-deploy.sh`.' });
+  const run = (record) => evaluateGuard([record], policy, { command: 'bash scripts/old-deploy.sh' });
+  assert.equal(run(script).outcome, 'allow', 'a current script does not warn');
+  for (const mark of [{ retired: true }, { tags: ['retired-tool'] }]) {
+    assert.equal(run({ ...script, ...mark }).findings[0]?.rule, 'record.retired_script');
+    const found = findToolRecords([{ ...script, ...mark }], 'old deploy tool');
+    assert.deepEqual([found.current.length, found.retiredWarnings.length], [0, 1], 'and tool find lists it as retired');
+  }
+});
+
+test('a record that cites lines of a file matches an action on that file', () => {
+  const action = { paths: ['src/parser.mjs'] };
+  for (const suffix of ['', ':40', ':40-52', '#L40', '#L40-L52', '#L40-52']) {
+    const record = memoryRecord('mem_lines', { statement: `The cache in \`src/parser.mjs${suffix}\` is never cleared.` });
+    assert.equal(evaluateGuard([record], policy, action).outcome, 'warn', suffix);
+  }
+  const folder = memoryRecord('mem_cited', { statement: 'Known issue in `src`, see `src/parser`.', evidence: [{ kind: 'file', ref: 'src/parser/a.mjs:12', quote: 'x', observed_at: T0 }] });
+  assert.equal(evaluateGuard([folder], policy, { paths: ['src/parser/a.mjs'] }).outcome, 'warn', 'cited evidence is in scope with its lines');
 });

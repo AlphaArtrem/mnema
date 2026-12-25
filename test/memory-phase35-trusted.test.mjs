@@ -20,7 +20,7 @@ import { withAiOff } from './helpers/policy.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { runDocImport } from '../lib/memory/doc-import.mjs';
 import { runAutoReview, mayAcceptWithoutAi } from '../lib/memory/auto-review.mjs';
-import { searchMemory } from '../lib/memory/operations.mjs';
+import { runReviewAction, searchMemory } from '../lib/memory/operations.mjs';
 import { defaultPolicy, validatePolicy } from '../lib/memory/policy.mjs';
 import { normalizeDocImportConfig, validateDocImportConfig } from '../lib/memory/doc-import-config.mjs';
 import { analyzeTrustedSections, headingIdentity, normalizeStampAt } from '../lib/memory/trusted-sections.mjs';
@@ -844,4 +844,20 @@ test('the same heading re-verified under a new id is still the same section (ide
   const entries = DEFAULT_ENTRY;
   assert.equal(headingIdentity('Limits — verified 2026-10-06T02:21Z against the box config (`a9fca731`)', entries), 'Limits');
   assert.equal(headingIdentity('Limits — verified 2026-10-09T11:00Z against the box config (`b7c6d5e4`)', entries), 'Limits');
+});
+
+test('re-stamp: a fact a person corrected is kept and named, not retired', async () => {
+  const root = await fixtureProject();
+  await importDocs(root);
+  await review(root, { noAi: true });
+  const [first] = (await jsonl(root, 'events.jsonl')).filter((record) => record.trusted);
+  const amended = await runReviewAction(root, { action: 'amend', id: first.id, reviewer: 'human', edits: { confidence: 'medium' } });
+  assert.equal(amended.ok, true, JSON.stringify(amended.diagnostics));
+
+  await writeFile(join(root, STATE), stateDoc({ ...NEW_STAMP, values: ['Worker pool size: 16'] }), 'utf8');
+  const result = await importDocs(root);
+  assert.deepEqual(result.trusted_retired[0].kept, [amended.new]);
+  assert.equal(result.trusted_retired[0].retired.length, 2);
+  assert.match(result.text, new RegExp(`Kept 1 fact\\(s\\) a person reviewed[^\\n]*${amended.new}`));
+  assert.equal((await jsonl(root, 'events.jsonl')).find((record) => record.id === amended.new).status, 'accepted');
 });

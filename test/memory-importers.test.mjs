@@ -680,6 +680,8 @@ test('amend replaces an accepted record with a reviewed successor in one step', 
 
 test('amend with --evidence replaces the evidence, and chains when the successor is amended', async () => {
   const { projectRoot, events } = await amendProject();
+  await mkdir(join(projectRoot, 'docs'), { recursive: true });
+  await writeFile(join(projectRoot, 'docs', 'limits.md'), '# Limits\n\nThe widget\nlimit is sixty now.\n', 'utf8');
   await runCli([
     'amend', 'mem_amend_target', '--statement', 'The widget limit is sixty.',
     '--evidence', 'file:docs/limits.md:3-4', '--quote', 'limit is sixty', '--reviewer', 'agent', '--root', projectRoot,

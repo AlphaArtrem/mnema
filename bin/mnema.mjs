@@ -10,15 +10,13 @@ import {
   parseMemoryInput,
   readArchivedIds,
   readMemoryInput,
-  readMemoryInbox,
   readMemoryLedger,
 } from '../lib/memory/store.mjs';
 import { rebuildMemoryIndex } from '../lib/memory/indexer.mjs';
-import { findArchiveChunk } from '../lib/memory/archive-index.mjs';
 import { recoverPendingWrites } from '../lib/memory/write-layer.mjs';
 import { describeRepair, repairMemory } from '../lib/memory/self-repair.mjs';
 import { formatDiagnostics, validateFreshnessEvents, validateMemoryRecords } from '../lib/memory/validate.mjs';
-import { DISPUTE_REPORT_LIMIT, annotateDisputes, annotatePendingCorrections, describeDisputeEras, memoryDoctorReport, pendingCorrections, writeMemoryProjections } from '../lib/memory/projections.mjs';
+import { DISPUTE_REPORT_LIMIT, describeDisputeEras, memoryDoctorReport, writeMemoryProjections } from '../lib/memory/projections.mjs';
 import {
   appendImportCandidates,
   autoReviewPayload,
@@ -89,17 +87,17 @@ import { recordWorktreeShadowNotice } from '../lib/memory/hook-state.mjs';
 import { headlessWriteRefusal } from '../lib/memory/headless-guard.mjs';
 import { resolveSince, runBackgroundAutoReview, runTriage } from '../lib/memory/auto-review.mjs';
 import { runBackgroundFreshness } from '../lib/memory/freshness.mjs';
-import { annotateWithFreshness } from '../lib/memory/freshness-state.mjs';
 import { aiStatus, resetAvailability, setKey } from '../lib/memory/ai-status.mjs';
 import { foldSupersession, readJsonlFile } from '../lib/memory/store.mjs';
-import { findArchived, runRetention } from '../lib/memory/retention.mjs';
+import { runRetention } from '../lib/memory/retention.mjs';
 import { markSsotCompactDone } from '../lib/memory/ssot-migration.mjs';
 import { buildBootCard } from '../lib/memory/boot-card.mjs';
 import { cliName, resolveBrand, resolveStoreLayout } from '../lib/memory/layout.mjs';
 import { applyMcp, parseMcpClientList } from '../lib/memory/mcp-install.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
-import { buildResumeBrief, formatResumeList, listResumable } from '../lib/memory/resume.mjs';
-import { appendThreadEvent, closeThread, createThread, forkThread, listThreads, readThread, sweepThreads } from '../lib/memory/threads.mjs';
+import { buildResumeBrief, formatResumeList, listResumable, openThreadNote } from '../lib/memory/resume.mjs';
+import { isRecordId, openRecords, renderRecord } from '../lib/memory/open-record.mjs';
+import { appendThreadEvent, closeThread, createThread, forkThread, isEventId, listThreads, readThread, sweepThreads } from '../lib/memory/threads.mjs';
 import { currentHandoff, currentHandoffStatus, currentStage, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, resolveBranchOnlyBranches, writeAttempt } from '../lib/memory/attempts.mjs';
 import {
@@ -149,16 +147,19 @@ function usageBody() {
     '                 inbox instead, as unreviewed candidates (any status or review decision in them is dropped)',
     '  mnema amend <accepted-id> [--statement <text>] [--subject <text>] [--type <type>] [--scope <scope>]',
     '                  [--confidence <level>] [--tags <tag[,tag]>] [--evidence <kind:ref> [--quote <text>]]...',
-    '                  [--reason <text>] --reviewer agent|human [--root <dir>] [--json]',
+    '                  [--reason <text>] [--as-of <date|none>] --reviewer agent|human [--root <dir>] [--json]',
     '                 corrects a current accepted record: appends an accepted successor that supersedes it and marks',
-    '                 the old one superseded, in one step; at least one change is required; evidence is kept unless --evidence is given. --reviewer',
+    '                 the old one superseded, in one step; at least one change is required; evidence is kept unless --evidence is given,',
+    '                 and new evidence must verify. --as-of dates the fact, or with none says it is not about one day. --reviewer',
     '                 is required unless a person is at an interactive terminal (then human). Never hand-edit',
     '                 events.jsonl; a candidate in the inbox is changed with review edit instead',
     '  mnema validate [--root <dir>] [--file <json-or-jsonl> | --stdin]',
     '                 --file and --stdin check records without writing: one JSON object, a JSON array, or JSONL;',
     '                 supersedes and superseded_by may name records already in the project ledger',
     '  mnema list [--root <dir>] [--status <status[,status]>] [--all] [--json]',
-    '  mnema show <id> [<id>...] [--root <dir>] [--json]  (also archive chunk ids, mem_archive_...)',
+    '  mnema show <id> [<id>...] [--root <dir>] [--json [--annotate]]  (also archive chunk ids, mem_archive_...)',
+    '                 also opens archived records and inbox candidates (marked unreviewed); --annotate adds the',
+    '                 freshness and dispute labels to --json',
     '  mnema boot [--root <dir>] [--task <text>] [--include-candidates] [--budget <chars>] [--no-rerank] [--explain] [--lite] [--json]',
     '                 --explain without a task reports why each briefing section chose what it did',
     '                 --lite prints the small session card (stage, handoff, a few traps and decisions)',
@@ -271,8 +272,9 @@ function usageBody() {
     '  mnema thread sweep [--root <dir>] [--json]',
     '                 folds worker shards and spooled events into the thread journals and removes threads idle over 30 days',
     '  mnema resume [<id>] [--limit <n>] [--root <dir>] [--json]',
-    '                 no id lists open threads, newest activity first; with an id prints that thread\'s brief.',
-    '                 To continue in another app, send "resume <id>" as its first prompt',
+    '                 no id lists open threads, newest activity first; with an id opens what it names: a thread\'s',
+    '                 brief (thr_...), a note and its thread (evt_...), or a memory record (mem_..., as show).',
+    '                 To continue in another app, send "resume <thread id>" as its first prompt',
     '  mnema close-session [--summary <file|->] [--decision <text>]... [--learned <text>]...',
     '                  [--trap <text>]... [--failed <text>]... [--invariant <text>]... [--script <text>]...',
     '                  [--artifact <text>]... [--next <text>]... [--changed <text>]... [--regenerate <text>]...',
@@ -570,6 +572,10 @@ function parseArgs(argv) {
       continue;
     }
 
+    if (arg === '--annotate') {
+      options.annotate = true;
+      continue;
+    }
     if (arg === '--explain') {
       options.explain = true;
       continue;
@@ -833,7 +839,7 @@ function parseArgs(argv) {
 
     if (arg === '--as-of') {
       options.asOf = rest[++index];
-      if (options.asOf === undefined) throw new Error('--as-of requires a timestamp like 2026-09-18T00:00:00Z');
+      if (options.asOf === undefined) throw new Error('--as-of requires a timestamp like 2026-09-18T00:00:00Z (amend: a day, or none)');
       continue;
     }
 
@@ -1186,68 +1192,32 @@ async function commandList(options) {
   }
 }
 
-function renderShowRecord(record) {
-  const labels = [
-    record.freshness?.state === 'needs_recheck' ? '[maybe stale]' : '',
-    record.disputed || record.pending_correction ? '[disputed]' : '',
-  ].filter(Boolean);
-  const lines = [[record.id, record.type, record.status, ...labels].join(' ')];
-  const dates = ['created_at', 'updated_at', 'valid_from', 'valid_until', 'as_of']
-    .filter((field) => record[field])
-    .map((field) => `${field} ${record[field]}`);
-  if (dates.length) lines.push(dates.join(' · '));
-  lines.push(record.subject, record.statement);
-  const reasons = new Map((record.review?.verification?.evidence ?? []).map(({ index, reason }) => [index, reason]));
-  for (const [index, { kind, ref }] of (record.evidence ?? []).entries()) {
-    const reason = reasons.get(index);
-    lines.push(`- ${kind}:${ref}${reason ? ` (${reason})` : ''}`);
+// Opens the records or exits with the one-line reason.
+async function openRecordsOrExit(options, ids) {
+  // --json prints the stored record as it is, unless --annotate asks for the labels.
+  const opened = await openRecords(options.root, ids, { annotated: !options.json || Boolean(options.annotate), checkoutRoot: options.checkoutRoot });
+  if (!opened.ok) printDiagnosticsAndExit(opened.diagnostics);
+  for (const { id, record, place } of opened.found) {
+    if (!record) {
+      const hint = /^(?:thr|evt)_/.test(id) ? ` (a thread or note id: run ${cliName()} resume ${id})` : '';
+      process.stderr.write(`Memory record not found: ${id}${hint}\n`);
+      process.exit(1);
+    }
+    if (place === 'archive') process.stderr.write(`${id} (archived)\n`);
+    if (place === 'inbox') process.stderr.write(`${id} (candidate: unreviewed, not accepted as fact)\n`);
   }
-  for (const field of ['supersedes', 'superseded_by']) {
-    if (record[field]?.length) lines.push(`${field} ${record[field].join(', ')}`);
-  }
-  return lines.join('\n');
-}
-
-async function findShowRecord(root, records, id) {
-  // An archive chunk (derived from an archive-class doc) is not in the ledger.
-  const record = records.find((candidate) => candidate.id === id) ?? await findArchiveChunk(root, id);
-  if (record) return record;
-  // Retention moves long-inactive records out of events.jsonl into the cold archive.
-  const archived = await findArchived(root, id);
-  if (archived) process.stderr.write(`${id} (archived)\n`);
-  return archived;
+  return opened.found;
 }
 
 async function commandShow(options) {
   const ids = options.positional;
   if (!ids[0]) throw new Error('show requires a memory record id');
-
-  const ledger = await readMemoryLedger(options.root);
-  if (ledger.diagnostics.length > 0) printDiagnosticsAndExit(ledger.diagnostics);
-
-  let records = ledger.records;
-  if (!options.json) {
-    // Neither an invalid freshness log nor one that cannot be read may prevent reading the underlying record.
-    const fresh = await annotateWithFreshness(options.root, records).catch(() => null);
-    if (fresh?.ok) records = fresh.records;
-    // Inbox annotations are optional so an unreadable inbox cannot hide the record.
-    const inbox = await readMemoryInbox(options.root).catch(() => null);
-    if (inbox && inbox.diagnostics.length === 0) {
-      records = annotatePendingCorrections(records, pendingCorrections([...records, ...inbox.records]));
-    }
-    records = annotateDisputes(records);
-  }
-  const output = [];
-  for (const id of ids) {
-    const record = await findShowRecord(options.root, records, id);
-    if (!record) {
-      process.stderr.write(`Memory record not found: ${id}\n`);
-      process.exit(1);
-    }
-    output.push(options.json ? record : renderShowRecord(record));
-  }
+  const found = await openRecordsOrExit(options, ids);
   // One id prints the record itself, several an array: either way stdout is one JSON value.
-  process.stdout.write(`${options.json ? JSON.stringify(output.length === 1 ? output[0] : output, null, 2) : output.join('\n\n')}\n`);
+  const records = found.map(({ record }) => record);
+  process.stdout.write(options.json
+    ? `${JSON.stringify(ids.length === 1 ? records[0] : records, null, 2)}\n`
+    : `${found.map(({ record, place }) => renderRecord(record, { place })).join('\n\n')}\n`);
 }
 
 // With --explain, --json output adds the per-adapter retrieval report to the
@@ -1304,6 +1274,7 @@ async function commandSearch(options) {
     federated: Boolean(options.federated),
     sharedStore: options.store,
     compact: !options.full,
+    checkoutRoot: options.checkoutRoot,
   }));
 
   if (options.json) {
@@ -1653,6 +1624,7 @@ async function commandReview(options) {
     supersedes: splitList(options.supersedes),
     from: splitList(options.from),
     edits,
+    evidenceDir: options.evidenceDir,
   }));
 
   if (action === 'list' && options.json) {
@@ -1677,6 +1649,8 @@ async function commandAmend(options) {
     edits,
     evidence: options.evidence,
     reason: options.reason,
+    asOf: options.asOf,
+    evidenceDir: options.evidenceDir,
   }));
 
   if (options.json) process.stdout.write(`${JSON.stringify({ ok: true, old: result.old, new: result.new, record: result.record }, null, 2)}\n`);
@@ -1773,7 +1747,7 @@ async function commandThread(options) {
       if (!options.text) throw new Error('thread note needs --text');
       const result = await appendThreadEvent(options.root, needId(), { kind: 'note', text: options.text, app }, { worker: options.worker });
       const cut = result.cut ? `; only the first ${result.cut.kept} of ${result.cut.length} characters were kept, send the rest in another note` : '';
-      print(result, `Noted ${result.id} (${result.via})${cut}`);
+      print({ ...result, thread: id }, `Noted ${result.id} (${result.via})${cut}\nTo hand over, send: ${cliName()} resume ${id}`);
     } else if (subcommand === 'close') {
       const result = await closeThread(options.root, needId(), { app });
       print(result, `Closed ${result.id}`);
@@ -1789,12 +1763,22 @@ async function commandThread(options) {
   });
 }
 
-// `resume`: lists resumable threads, or prints one thread's brief.
+// `resume`: lists resumable threads, or opens the thread, note or record an id names.
 async function commandResume(options) {
   const [id] = options.positional;
   const now = new Date();
   await withOneLineErrors(async () => {
     if (options.limit !== undefined && !(options.limit > 0)) throw new Error('--limit requires a positive integer');
+    if (isRecordId(id)) {
+      const [{ record, place }] = await openRecordsOrExit(options, [id]);
+      process.stdout.write(options.json ? `${JSON.stringify({ ok: true, record }, null, 2)}\n` : `${renderRecord(record, { place })}\n`);
+      return;
+    }
+    if (isEventId(id)) {
+      const { thread, event, text } = await openThreadNote(options.root, id, { now });
+      process.stdout.write(options.json ? `${JSON.stringify({ ok: true, thread, event }, null, 2)}\n` : `${text}\n`);
+      return;
+    }
     if (id) {
       const brief = await buildResumeBrief(options.root, id, { now });
       process.stdout.write(options.json ? `${JSON.stringify({ ok: true, thread: brief.thread, brief: brief.text }, null, 2)}\n` : `${brief.text}\n`);
