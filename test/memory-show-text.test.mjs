@@ -49,7 +49,7 @@ test('show prints full details for multiple ids and keeps the legacy JSON with -
   assert.match(stdout, /second\.txt.*file unchanged/);
   assert.match(stdout, /supersedes.*mem_previous/i);
   assert.match(stdout, /superseded.by.*mem_second/i);
-  assert.match(stdout, /^mem_second.*result.*accepted.*\[maybe stale\].*\[disputed\]/m);
+  assert.match(stdout, /^mem_second result accepted\nPOSSIBLY STALE \([^\n]*\)\nPENDING CORRECTION \([^\n]*mem_correction[^\n]*\)$/m);
   assert.match(stdout, /New measurement/);
   assert.equal((await show(record.id, '--json')).stdout, JSON.stringify(record, null, 2) + '\n');
   assert.equal((await show(second.id, '--json')).stdout, JSON.stringify(second, null, 2) + '\n');
@@ -57,10 +57,10 @@ test('show prints full details for multiple ids and keeps the legacy JSON with -
   await assert.rejects(show('mem_missing'), { code: 1 });
 
   await writeFile(inbox, 'invalid JSON\n');
-  assert.match((await show(second.id)).stdout, /^mem_second.*\[maybe stale\]/m);
+  assert.match((await show(second.id)).stdout, /^mem_second result accepted\nPOSSIBLY STALE /m);
   await rename(inbox, `${inbox}.invalid`);
   await mkdir(inbox);
-  assert.match((await show(second.id)).stdout, /^mem_second.*\[maybe stale\]/m);
+  assert.match((await show(second.id)).stdout, /^mem_second result accepted\nPOSSIBLY STALE /m);
   await rm(join(root, '.mnema', 'freshness.jsonl'), { force: true });
   await mkdir(join(root, '.mnema', 'freshness.jsonl'));
   assert.match((await show(second.id)).stdout, /New measurement/, 'an unreadable freshness log does not hide a record');

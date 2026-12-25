@@ -147,9 +147,10 @@ function usageBody() {
     '                 inbox instead, as unreviewed candidates (any status or review decision in them is dropped)',
     '  mnema amend <accepted-id> [--statement <text>] [--subject <text>] [--type <type>] [--scope <scope>]',
     '                  [--confidence <level>] [--tags <tag[,tag]>] [--evidence <kind:ref> [--quote <text>]]...',
-    '                  [--reason <text>] --reviewer agent|human [--root <dir>] [--json]',
+    '                  [--reason <text>] [--as-of <date|none>] --reviewer agent|human [--root <dir>] [--json]',
     '                 corrects a current accepted record: appends an accepted successor that supersedes it and marks',
-    '                 the old one superseded, in one step; at least one change is required; evidence is kept unless --evidence is given. --reviewer',
+    '                 the old one superseded, in one step; at least one change is required; evidence is kept unless --evidence is given,',
+    '                 and new evidence must verify. --as-of dates the fact, or with none says it is not about one day. --reviewer',
     '                 is required unless a person is at an interactive terminal (then human). Never hand-edit',
     '                 events.jsonl; a candidate in the inbox is changed with review edit instead',
     '  mnema validate [--root <dir>] [--file <json-or-jsonl> | --stdin]',
@@ -838,7 +839,7 @@ function parseArgs(argv) {
 
     if (arg === '--as-of') {
       options.asOf = rest[++index];
-      if (options.asOf === undefined) throw new Error('--as-of requires a timestamp like 2026-09-18T00:00:00Z');
+      if (options.asOf === undefined) throw new Error('--as-of requires a timestamp like 2026-09-18T00:00:00Z (amend: a day, or none)');
       continue;
     }
 
@@ -1622,6 +1623,7 @@ async function commandReview(options) {
     supersedes: splitList(options.supersedes),
     from: splitList(options.from),
     edits,
+    evidenceDir: options.evidenceDir,
   }));
 
   if (action === 'list' && options.json) {
@@ -1646,6 +1648,8 @@ async function commandAmend(options) {
     edits,
     evidence: options.evidence,
     reason: options.reason,
+    asOf: options.asOf,
+    evidenceDir: options.evidenceDir,
   }));
 
   if (options.json) process.stdout.write(`${JSON.stringify({ ok: true, old: result.old, new: result.new, record: result.record }, null, 2)}\n`);

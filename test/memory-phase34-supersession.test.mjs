@@ -13,12 +13,13 @@
 // Each test checks the outcome and that the ledger validates afterwards.
 // Hermetic: discovery off, temp projects only, no network, no model.
 import { execFile as execFileCallback } from 'node:child_process';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { runAutoReview } from '../lib/memory/auto-review.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { runReviewAction } from '../lib/memory/operations.mjs';
 import { retireAcceptedRecord, projectReviewQueue, reviewCandidate } from '../lib/memory/review.mjs';
@@ -324,4 +325,19 @@ test('5: rejecting a reconciliation candidate leaves its target accepted and unl
   assert.equal(rejected.status, 'rejected');
   assert.deepEqual(rejected.supersedes, []);
   assert.deepEqual(await inboxOf(root), []);
+});
+
+test('auto-review leaves a candidate whose target was replaced meanwhile to a person', async () => {
+  const root = await fixtureProject({
+    records: [accepted('mem_target', { status: 'superseded', valid_until: '2026-12-01T00:00:00Z', superseded_by: ['mem_head'] }), accepted('mem_head', { supersedes: ['mem_target'] })],
+    inbox: [reconcileCandidate('mem_late', 'mem_target', { type: 'result' })],
+  });
+  await mkdir(join(root, 'docs'));
+  await writeFile(join(root, 'docs', 'limits.md'), '1\n2\n3\n4\ncited text\n', 'utf8');
+  const result = await runAutoReview(root, { noAi: true, dryRun: true, now: NOW });
+  assert.equal(result.ok, true, describe(result));
+  const [item] = result.items;
+  const stage = item.stages.find(({ stage: name }) => name === 'duplicates');
+  assert.equal(stage.status, 'escalate', describe(item));
+  assert.match(stage.detail, /supersedes mem_target, which something else already replaced/);
 });
