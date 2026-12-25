@@ -489,7 +489,7 @@ test('MCP federated search matches the CLI and sharing stays CLI-only', async ()
 
   const { tools, results: [plain, federated] } = await callSearchTool(root, [
     { query: 'retry' },
-    { query: 'retry', federated: true },
+    { query: 'retry', federated: true, full: true },
   ]);
   const search = tools.find((tool) => tool.name === 'mnema_search');
   assert.equal(search.inputSchema.properties.federated.type, 'boolean');
@@ -498,7 +498,7 @@ test('MCP federated search matches the CLI and sharing stays CLI-only', async ()
   assert.equal(plain.isError, undefined);
   assert.equal('federated' in plain.structuredContent, false, 'off unless requested');
 
-  const cliText = await runCli(['search', 'retry', '--root', root, '--federated']);
+  const cliText = await runCli(['search', 'retry', '--root', root, '--federated', '--full']);
   const cliJson = await json(['search', 'retry', '--root', root, '--federated']);
   assert.equal(federated.content[0].text, cliText.stdout);
   assert.deepEqual(federated.structuredContent.records, cliJson.records);

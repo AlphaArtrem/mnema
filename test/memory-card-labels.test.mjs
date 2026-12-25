@@ -64,7 +64,7 @@ test('both card loaders keep freshness and corrections, with current traps first
     assert.deepEqual(inputs.traps.map((item) => item.title.split(':')[0]), ['Database danger', 'Archive danger', 'Slow terminal']);
     assert.equal(inputs.traps[1].freshness.state, 'needs_recheck');
     const card = render(inputs);
-    assert.match(card, /Archive danger: Never delete the only archive\. \[maybe stale\]/);
+    assert.match(card, /Archive danger: Never delete the only archive\.(?: \(mem_stale_trap\))? \[maybe stale\]/);
     assert.ok(card.length <= budget);
     assert.equal(card, render(inputs));
   }

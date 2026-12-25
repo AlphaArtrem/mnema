@@ -62,6 +62,10 @@ First public release.
 
 ### Changed
 
+- A question with "before", "old" or "earlier" in it is no longer read as a question about the past, so current facts keep their place in the results.
+- The session card always has room for the newest trap, shows each trap's id, and drops the repeated stage and handoff reminder before it drops a trap.
+- A search result line ends with the first file or test the fact cites. Over MCP, `mnema_search` sends the main fields and evidence references of each match; pass `full: true` for whole records.
+- An MCP server with a fixed root (`--root` or `MNEMA_ROOT`) names its project in its instructions and in the `mnema_boot` and `mnema_record` results.
 - Bundles carry the cold archive (`events.archive.jsonl`), so an imported memory can still be read. A bundle that names archived records but has no archive is refused with that reason. An older Mnema refuses a bundle that has one.
 - `mnema doctor --harness` separates faults from advice. Your own agent and rule files are notices. Without the AW installer, so are missing user-level hooks when project hooks exist, a missing scheduler, and the auto-memory and compact-window settings. A registered project whose ledger is still empty is skipped.
 - `stage`, `handoff`, `attempt`, `record` and `list` refuse an option they do not use. `list --limit 5` used to print the whole ledger.
@@ -143,6 +147,11 @@ First public release.
 
 ### Fixed
 
+- An MCP server started in a linked worktree uses the main checkout's memory for every tool, as the command line does, and checks cited files in the worktree. Only `mnema_boot` did, so a fact could be saved where the next session did not look.
+- `mnema_status` no longer runs the store upgrade in a folder that only the client named.
+- Attempts no longer take places in `boot --task`, and words no record holds no longer push topic words out of a long query.
+- A newer fact is ranked below an older "applied" one only when it quotes a pending line from a file. An ordinary word such as "draft" used to be enough.
+- Federated search shows the other project's stale, disputed and pending-correction labels.
 - `mnema stage show` and `mnema handoff show` (also `get`, `current`, `status`) print the current one. They used to record the word and replace it. A lone `list`, `set` or `clear` is refused.
 - `stage`, `handoff` and `attempt` refuse a `--root` that does not exist, and warn when commands run in that folder would use another project's memory.
 - Nightly upkeep no longer puts back git hooks you removed, or skipped with `scaffold --hooks none`. `mnema hooks install --hooks git` turns them on again.

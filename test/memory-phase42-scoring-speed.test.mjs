@@ -8,7 +8,9 @@
 // trade the last places of a truncated ranking. So: every position's score
 // must match the recorded one to a relative 1e-12, and within each run of tied
 // scores the set of ids must match, except the last run, which the top-40 cut
-// may truncate. Hermetic: temp projects, no network.
+// may truncate. Seven rankings with `maxTerms` were recorded again when words no
+// record holds stopped taking the place of known ones (review round 7).
+// Hermetic: temp projects, no network.
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
