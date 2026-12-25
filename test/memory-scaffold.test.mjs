@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import {
   PLACEHOLDER_NOTE,
-  PROPOSAL_PATH,
+  proposalPath,
   renderAgentProtocolSection,
   scaffoldProject,
 } from '../lib/memory/scaffold.mjs';
@@ -140,6 +140,8 @@ const EXISTING_PROJECT = {
   'dist/bundle.js': 'console.log("generated");\n',
   '.mnema/policy.yaml': EXISTING_POLICY,
 };
+
+const PROPOSAL_PATH = proposalPath();
 
 test('the reference template repeats the canonical agent protocol section', async () => {
   const template = await readFile(templatePath, 'utf8');

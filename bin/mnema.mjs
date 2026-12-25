@@ -81,7 +81,7 @@ import { applyInstructions, instructionsStatus, proposeInstructions } from '../l
 import { antigravityEmptyStdout, copilotEmptyStdout, cursorEmptyStdout, opencodeEmptyStdout, runHookCli, writeHookLog } from '../lib/memory/hooks.mjs';
 import { renderHarnessDoctorText, runHarnessDoctor } from '../lib/memory/harness-doctor.mjs';
 import { armBackgroundHardStop, backgroundHardStopSeconds, hardStopProcess } from '../lib/memory/background-hard-stop.mjs';
-import { isRedirected, isStore, resolveCliRoot, rootRefusal } from '../lib/memory/memory-root.mjs';
+import { checkExplicitRoot, isRedirected, isStore, resolveCliRoot, rootRefusal } from '../lib/memory/memory-root.mjs';
 import { bootstrapRepo, projectStatus } from '../lib/memory/auto-init.mjs';
 import { recordWorktreeShadowNotice } from '../lib/memory/hook-state.mjs';
 import { headlessWriteRefusal } from '../lib/memory/headless-guard.mjs';
@@ -458,12 +458,44 @@ function parseEvidenceArg(value) {
   return { kind: value.slice(0, separator), ref: value.slice(separator + 1) };
 }
 
+// The options each of these commands reads. Any other known option is refused
+// instead of ignored, so `list --limit 5` never prints the whole ledger.
+const COMMAND_FLAGS = {
+  stage: [],
+  handoff: ['--file', '--stdin', '--check'],
+  attempt: ['--thread', '--verdict', '--result', '--ref', '--closes', '--all'],
+  record: ['--subject', '--statement', '--scope', '--confidence', '--tags', '--evidence', '--quote', '--supersedes', '--candidate', '--created-by'],
+  list: ['--status', '--all'],
+};
+
+function refuseUnusedFlags(command, flags) {
+  if (!Object.hasOwn(COMMAND_FLAGS, command)) return;
+  const known = [...COMMAND_FLAGS[command], '--root', '--json'];
+  const unused = [...new Set(flags)].filter((flag) => flag !== '--help' && !known.includes(flag));
+  if (unused.length > 0) throw new Error(`${command} does not support ${unused.join(', ')}; it takes ${known.join(', ')}`);
+}
+
+const READ_WORDS = new Set(['show', 'get', 'current', 'status']);
+const REFUSED_WORDS = new Set(['list', 'set', 'clear']);
+
+// `stage show` means "print it", not "record the text 'show'". Runs before the
+// root is chosen, because reads and writes resolve it differently.
+function normalizeStageWords(command, options) {
+  if (!['stage', 'handoff'].includes(command) || options.positional.length !== 1) return;
+  const word = options.positional[0].trim().toLowerCase();
+  if (READ_WORDS.has(word)) options.positional = [];
+  else if (REFUSED_WORDS.has(word)) {
+    throw new Error(`${command} has no "${word}" subcommand: \`${cliName()} ${command}\` prints the current one, \`${cliName()} ${command} "<text>"\` records a new one`);
+  }
+}
+
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  const options = { root: process.cwd(), positional: [] };
+  const options = { root: process.cwd(), positional: [], flags: [] };
 
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index];
+    if (arg.startsWith('--')) options.flags.push(arg);
 
     // `setup` has its own flags; a few (--ai, --schedule, --status) mean
     // something else for other commands, so they are only read here.
@@ -1662,7 +1694,6 @@ async function commandAmend(options) {
 // record it; bare, they print the current one.
 async function commandStageOrHandoff(options, kind) {
   const name = kind === 'state' ? 'stage' : 'handoff';
-  if (kind === 'state' && options.check) throw new Error('stage does not support --check');
   let text;
   if (options.positional.length > 0) text = options.positional.join(' ');
   else if (kind === 'handoff' && options.file) text = await readFile(options.file, 'utf8');
@@ -2063,7 +2094,7 @@ async function commandMigrate(options) {
   try {
     result = await migrateMemory(options.root, { apply: Boolean(options.apply), only: options.only });
   } catch (error) {
-    if (error.diagnostics?.length > 0) printDiagnosticsAndExit([{ code: 'migrate.unreadable', path: '.mnema', message: error.message }, ...error.diagnostics]);
+    if (error.diagnostics?.length > 0) printDiagnosticsAndExit([{ code: 'migrate.unreadable', path: resolveStoreLayout().dirPosix, message: error.message }, ...error.diagnostics]);
     throw error;
   }
   if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -2521,6 +2552,9 @@ async function main() {
     return;
   }
 
+  refuseUnusedFlags(command, options.flags);
+  normalizeStageWords(command, options);
+
   const isGlobalUpkeep = command === 'upkeep' && Boolean(options.all);
   if (!isGlobalUpkeep) {
     // Without --root, find the project's memory instead of trusting cwd, so a
@@ -2538,19 +2572,28 @@ async function main() {
     options.root = resolution.root;
     const rootError = rootRefusal(resolution, command, options.positional, options);
     if (rootError) {
-      process.stderr.write(`mnema: ${rootError}\n`);
+      process.stderr.write(`${cliName()}: ${rootError}\n`);
       process.exit(1);
     }
-    if (resolution.warning) process.stderr.write(`mnema: ${resolution.warning}\n`);
-    if (resolution.shadowedTop) process.stderr.write(`mnema: using nested store ${resolution.root}; the toplevel ${resolution.shadowedTop} also has memory\n`);
+    if (resolution.warning) process.stderr.write(`${cliName()}: ${resolution.warning}\n`);
+    if (resolution.shadowedTop) process.stderr.write(`${cliName()}: using nested store ${resolution.root}; the toplevel ${resolution.shadowedTop} also has memory\n`);
 
     // A headless AI reviewer may read memory but never write it
     // (headless-guard.mjs); checked before anything else touches the store.
     const writes = headlessWriteTarget(command, options);
     const refusal = writes ? headlessWriteRefusal(writes) : null;
     if (refusal) printDiagnosticsAndExit(refusal);
+    // These three start a store where there is none, so a wrong --root would hide what they save.
+    if (writes && options.rootGiven && ['stage', 'handoff', 'attempt'].includes(command)) {
+      const check = await checkExplicitRoot(options.root);
+      if (check.error) {
+        process.stderr.write(`${cliName()}: ${check.error}\n`);
+        process.exit(1);
+      }
+      if (check.warning) process.stderr.write(`${cliName()}: ${check.warning}\n`);
+    }
     // stderr only: JSON callers parse stdout.
-    if (writes && isRedirected(resolution)) process.stderr.write(`mnema: using project memory at ${resolution.root} (${resolution.reason})\n`);
+    if (writes && isRedirected(resolution)) process.stderr.write(`${cliName()}: using project memory at ${resolution.root} (${resolution.reason})\n`);
 
     // An interrupted write or spooled hook captures are recovered before any
     // command reads memory (write-layer.mjs). Setup commands skip it.

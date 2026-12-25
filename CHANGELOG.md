@@ -62,6 +62,10 @@ First public release.
 
 ### Changed
 
+- Bundles carry the cold archive (`events.archive.jsonl`), so an imported memory can still be read. A bundle that names archived records but has no archive is refused with that reason. An older Mnema refuses a bundle that has one.
+- `mnema doctor --harness` separates faults from advice. Your own agent and rule files are notices. Without the AW installer, so are missing user-level hooks when project hooks exist, a missing scheduler, and the auto-memory and compact-window settings. A registered project whose ledger is still empty is skipped.
+- `stage`, `handoff`, `attempt`, `record` and `list` refuse an option they do not use. `list --limit 5` used to print the whole ledger.
+- Memory reports list at most 50 evidence gaps in Markdown (`--json` has them all), and no longer count a stage, handoff or attempt as weakly evidenced.
 - The nightly freshness recheck leaves at least half of the run's reviewer calls and time for candidates that wait for a reviewer. It ran first and could use them all.
 - A freshness recheck that cites a whole file shares a reviewer call with others of that file when its stored quote is in exactly one place. Such records needed a call each.
 - A reviewer call that fails during a recheck is retried once in a later run before the record waits for a human, and a call cut short by the time limit is not counted as a failure. The same free retry now comes before an agent is asked to review a candidate in its session.
@@ -139,6 +143,14 @@ First public release.
 
 ### Fixed
 
+- `mnema stage show` and `mnema handoff show` (also `get`, `current`, `status`) print the current one. They used to record the word and replace it. A lone `list`, `set` or `clear` is refused.
+- `stage`, `handoff` and `attempt` refuse a `--root` that does not exist, and warn when commands run in that folder would use another project's memory.
+- Nightly upkeep no longer puts back git hooks you removed, or skipped with `scaffold --hooks none`. `mnema hooks install --hooks git` turns them on again.
+- `mnema bootstrap-repo --decline` works inside a git repository and holds for every checkout of it, until you ask for memory there.
+- A missing ledger in a project that had one is reported at session start and by `mnema status`, instead of a new empty one taking its place silently.
+- Freshness rows left over from records that are no longer in the ledger do not block reads, and federated search reads projects with archived records.
+- `close-session` cites a commit only for an item that names the commit or one of its files.
+- Messages, reports and proposals name the command and the store directory in use. Under another name or `MNEMA_STORE_DIR` they said `mnema` and `.mnema/`, and `scaffold` and `instructions propose` created a `.mnema/` folder there. A proposal saved in the old place is still applied.
 - A record from a branch that is not merged is checked against that branch, not against the file in the current checkout, and is reviewed in a call of its own.
 - Record text is shown on one line and cannot close the data block around it.
 - Capture from a user-level hook (Codex, Cursor, Copilot, OpenCode, Antigravity) adds to the review queue only. It could also write the project's launcher pin and team files.
