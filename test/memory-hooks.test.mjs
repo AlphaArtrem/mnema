@@ -1147,6 +1147,12 @@ test('scaffold installs hooks by default, reports them, and skips them with --ho
   assert.equal(again.code, 0, again.stderr);
   await assert.rejects(stat(join(withHooks, '.git', 'mnema-git-hooks-off')), { code: 'ENOENT' }, 'installed git hooks stay on, so upkeep repairs them');
 
+  const off = await mkdtemp(join(tmpdir(), 'mnema-hooks-off-'));
+  await git(off, ['init', '-q']);
+  await git(off, ['config', 'core.hooksPath', '/dev/null']);
+  const noHooks = await runCli(['scaffold', 'adopt-existing', '--import', 'none', '--hooks', 'none', '--root', off, '--json']);
+  assert.equal(noHooks.code, 0, noHooks.stderr);
+
   const bad = await runCli(['scaffold', 'adopt-existing', '--hooks', 'claude,none', '--root', without]);
   assert.equal(bad.code, 1);
 });

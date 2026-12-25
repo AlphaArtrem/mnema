@@ -1,6 +1,6 @@
 // What search, boot, the session card and the MCP server show, and where from.
 import { execFile as execFileCallback } from 'node:child_process';
-import { access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -162,6 +162,35 @@ test('a copied .git pointer never opens another project, in any tool', async () 
   }
 });
 
+test('a copied or broken .git pointer changes nothing in the repository it names', async () => {
+  const root = await project([record('secret')], { git: true });
+  await execFile('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'start'], { cwd: root });
+  const worktree = join(await mkdtemp(join(tmpdir(), 'mnema-pointer-wt-')), 'wt');
+  await execFile('git', ['worktree', 'add', '-q', '-b', 'side', worktree], { cwd: root });
+  const home = await mkdtemp(join(tmpdir(), 'mnema-pointer-home-'));
+  const env = { ...process.env, HOME: home, MNEMA_HOME: home, MNEMA_AUTO_INIT_ALLOW_TMP: '1', MNEMA_DISCOVERY: 'off' };
+  // The fixture's own setup wrote these; only a new write may bring them back.
+  await rm(join(root, '.git', 'mnema-bin'), { force: true });
+  await execFile('git', ['config', '--remove-section', 'merge.mnema-ledger'], { cwd: root }).catch(() => {});
+  const config = await readFile(join(root, '.git', 'config'), 'utf8');
+  const pointers = [await readFile(join(worktree, '.git'), 'utf8'), `gitdir: ${join(root, '.git')}\n`, `gitdir: ${join(root, 'missing')}\n`];
+  for (const pointer of pointers) {
+    const copy = await mkdtemp(join(tmpdir(), 'mnema-pointer-'));
+    await writeFile(join(copy, '.git'), pointer);
+    const options = { env, rootOrigin: 'client' };
+    const declined = await callMemoryTool(copy, findTool('mnema_bootstrap_repo'), { decline: true }, options);
+    assert.ok(!JSON.stringify(declined).includes(root), `decline ${pointer}`);
+    const started = await callMemoryTool(copy, findTool('mnema_bootstrap_repo'), { name: 'demo' }, options);
+    assert.ok(started.isError, `bootstrap ${pointer}`);
+    const fresh = await mkdtemp(join(tmpdir(), 'mnema-pointer-'));
+    await writeFile(join(fresh, '.git'), pointer);
+    const status = await callMemoryTool(fresh, findTool('mnema_status'), {}, options);
+    assert.ok(!status.isError, `status ${pointer}`);
+    assert.equal(await readFile(join(root, '.git', 'config'), 'utf8'), config);
+    await assert.rejects(access(join(root, '.git', 'mnema-bin')), { code: 'ENOENT' }, pointer);
+  }
+});
+
 test('in a submodule every tool uses the memory of the project around it, but a copied pointer does not', async () => {
   const commit = (cwd) => execFile('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'start'], { cwd });
   const lib = await mkdtemp(join(tmpdir(), 'mnema-lib-'));
@@ -174,6 +203,11 @@ test('in a submodule every tool uses the memory of the project around it, but a 
   await mkdir(copy);
   await writeFile(join(copy, '.git'), `gitdir: ${join(root, '.git', 'modules', 'vendor', 'lib')}\n`);
   const env = { ...process.env, MNEMA_AUTO_INIT_ALLOW_TMP: '1', MNEMA_DISCOVERY: 'off' };
+  const seesOuter = async (dir) => (await callMemoryTool(dir, findTool('mnema_search'), { query: 'outer' }, { env, rootOrigin: 'client' })).structuredContent?.records?.length === 1;
+  await execFile('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'vendor/odd #dir'], { cwd: root });
+  assert.ok(await seesOuter(join(root, 'vendor', 'odd #dir')), 'a path git quotes');
+  await execFile('git', ['sparse-checkout', 'set', 'src'], { cwd: join(root, 'vendor', 'odd #dir') });
+  assert.ok(await seesOuter(join(root, 'vendor', 'odd #dir')), 'a sparse checkout');
   for (const origin of ['client', 'cwd', 'flag']) {
     for (const [name, args] of [['mnema_boot', { task: 'outer' }], ['mnema_search', { query: 'outer' }]]) {
       const found = await callMemoryTool(inside, findTool(name), args, { env, rootOrigin: origin });

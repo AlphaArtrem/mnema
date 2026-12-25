@@ -81,7 +81,8 @@ First public release.
 - `close-session` keeps both facts when a new item only starts with the same words as a current one: it lengthens the new subject and names the other record. It prints what it did replace.
 - Recording a statement that was replaced earlier names the current record and suggests `mnema amend`. A statement that waits for a human cannot be written past that review with `mnema record`.
 - The guard says a memory "shares words with" an action when the match comes from the local word comparison, and reports how many records it could not compare.
-- An MCP client's folder with a copied `.git` pointer file no longer opens the memory of the repository it names. `mnema_boot` and `mnema_status` checked less than the other tools. In a real submodule every tool now uses the memory of the project around it; search and record said there was none.
+- An MCP client's folder with a copied `.git` pointer file no longer opens the memory of the repository it names. `mnema_boot` and `mnema_status` checked less than the other tools. In a real submodule every tool now uses the memory of the project around it; search and record said there was none, also for a sparse checkout or a path git quotes. Such a pointer can no longer make `mnema_bootstrap_repo` decline memory for that repository, nor setup write inside its `.git`; one that names a missing folder no longer makes `mnema_status` fail.
+- `mnema scaffold --hooks none` works when `core.hooksPath` is not a folder, such as `/dev/null`.
 - Search result lines escape a closing tag in the subject and the cited path, as they do in the statement.
 - `mnema scaffold --hooks none` in a clone that already has the git hooks leaves them on, so nightly upkeep still repairs them.
 - A verified capture that could not be written (for example while the review inbox had a damaged line) runs again at the next Stop. It was marked as done.

@@ -17,7 +17,7 @@ import { reviewDigest, runAutoReview } from '../lib/memory/auto-review.mjs';
 import { checkFreshness, recheckFreshness } from '../lib/memory/freshness.mjs';
 import { checkDocsDrift, closeSession, guardAction, memoryReport, searchMemory } from '../lib/memory/operations.mjs';
 import { runHook } from '../lib/memory/hooks.mjs';
-import { semanticGuardFindings, warmSemanticCache, lexicalAgreement } from '../lib/memory/semantic.mjs';
+import { semanticGuardFindings, warmSemanticCache, lexicalAgreement, sameWording } from '../lib/memory/semantic.mjs';
 import { stemWord, cacheEntryKey, embedWithCache, readAutoResolution } from '../lib/memory/retrieval-adapters/embeddings.mjs';
 import {
   DEFAULT_VOYAGE_MODEL,
@@ -570,6 +570,14 @@ test('search falls back to the local provider when the provider fails and says s
 // Auto-review
 
 const BUILD_CONCEPTS = [['build', 'compil'], ['releas', 'ship'], ['cache'], ['clear', 'clean'], ['command', 'script'], ['automat', 'itself']];
+
+test('only the same wording merges without a reviewer', () => {
+  assert.ok(sameWording('Clear the build cache before release.', 'clear build cache before the release'));
+  for (const [left, right] of [
+    ['latency < 5 ms', 'latency > 5 ms'], ['write it in C++', 'write it in C#'], ['returns -1', 'returns 1'],
+    ['the cache was enabled', 'the cache is enabled'], ['3 workers, 5 retries', '5 workers, 3 retries'],
+  ]) assert.ok(!sameWording(left, right), `${left} / ${right}`);
+});
 
 test('auto-review merges semantic near-duplicates and escalates unconfirmed ones', async () => {
   const existing = accepted('mem_build_rule', { subject: 'build command', statement: 'Run npm run build before every release.' });

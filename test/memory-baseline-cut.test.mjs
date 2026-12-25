@@ -168,7 +168,7 @@ test('stub embeddings: a near-duplicate is rejected, a merely similar candidate 
     embeddings: true,
     events: [accepted('mem_known_trap', { type: 'trap', subject: 'cache purge', statement: 'Always clear the build cache before release.' })],
     inbox: [
-      record('mem_pre_dup', { type: 'trap', subject: 'cache purge', statement: 'Always clear the build cache before each release.' }),
+      record('mem_pre_dup', { type: 'trap', subject: 'cache purge', statement: 'Always clear the build cache before the release.' }),
       record('mem_pre_similar', { type: 'trap', subject: 'cache purge', statement: 'Build the release notes after cache warmup.' }),
     ],
   });
