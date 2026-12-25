@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -78,6 +78,8 @@ test('codex user stop in a safe initialized repo captures candidates; trusted te
   const home = await fixture(t);
   gitRepo(root);
   await initMemoryProject(root);
+  await mkdir(join(root, 'bin'), { recursive: true });
+  await writeFile(join(root, 'bin', 'x.sh'), 'echo hi\n');
   const transcript = join(root, 't.jsonl');
   await writeFile(transcript, [
     { type: 'session_meta', payload: { id: 'sid' } },

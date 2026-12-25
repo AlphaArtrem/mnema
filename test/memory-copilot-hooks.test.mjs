@@ -411,6 +411,8 @@ test('Copilot runtime: sessionStart, resume budget, userPromptSubmitted, preTool
     JSON.stringify({ type: 'tool.execution_start', data: { toolCallId: 'c3', toolName: 'bash', arguments: JSON.stringify({ command: 'npm run lint' }) } }),
     JSON.stringify({ type: 'tool.execution_complete', data: { toolCallId: 'c3', success: false, error: { message: 'Missing eslint config' } } }),
   ].join('\n') + '\n';
+  await mkdir(join(root, 'scripts'), { recursive: true });
+  await writeFile(join(root, 'scripts', 'build-check.sh'), 'echo hi\n');
   await writeFile(transcriptPath, lines, 'utf8');
 
   const parsedTranscript = parseTranscript(lines, { root });
@@ -430,8 +432,8 @@ test('Copilot runtime: sessionStart, resume budget, userPromptSubmitted, preTool
   const stopOut = JSON.parse(stopRes.stdout);
   assert.equal(stopOut.decision, 'block');
   assert.match(stopOut.reason, /not in project memory/);
-  const inboxText = await readFile(memoryPaths(root).inbox, 'utf8');
-  assert.match(inboxText, /scripts\/build-check\.sh/);
+  // The script exists, so it is accepted directly.
+  assert.match(await readFile(memoryPaths(root).events, 'utf8'), /scripts\/build-check\.sh/);
 
   // 4. --copilot-user pre-compact returns {}
   const compactUser = await runHook('pre-compact', JSON.stringify({

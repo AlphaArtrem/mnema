@@ -247,15 +247,15 @@ test('a branch fact leaves main\'s fact current, and both are told apart', async
   assert.ok(!(await runCli(['search', 'request limit'], root)).stdout.includes('(branch only)'));
 });
 
-test('closing a session on a branch keeps main\'s fact and says so', async (t) => {
+test('closing a session on a branch keeps main\'s fact and names it', async (t) => {
   const { root, feat } = await repo(t, { memory: true });
-  // A session's subject is the first eight words of its text.
+  // Both texts start with the same eight words.
   const text = (limit) => `For every client of this service the limit is ${limit}.`;
   const [onMain] = (await closeSession(root, { decisions: [text(10)] }, { semantic: false })).accepted;
   await commit(feat, { 'limits.md': 'limit is 20\n' }, 'raise');
   const closed = await closeSession(root, { decisions: [text(20)] }, { evidenceDir: feat, semantic: false });
   assert.equal(closed.ok, true, JSON.stringify(closed.diagnostics));
-  assert.match(closed.text, new RegExp(`Kept current too: ${onMain.id}`));
+  assert.match(closed.text, new RegExp(`starts like ${onMain.id}, which stays current`));
   const kept = (await readMemoryLedger(root)).records.find(({ id }) => id === onMain.id);
   assert.equal(kept.status, 'accepted');
 });

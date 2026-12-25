@@ -667,7 +667,7 @@ test('a path-less guard match warns from meaning, capped at warn, within the hoo
   assert.equal(full.findings.length, 1);
   assert.equal(full.findings[0].rule, 'semantic.similar_record');
   assert.deepEqual(full.findings[0].record_ids, ['mem_restore_operator']);
-  assert.match(full.text, /operator-only action `mem_restore_operator` is semantically similar to this action \(cosine 0\.\d+, local\)/);
+  assert.match(full.text, /operator-only action `mem_restore_operator` shares words with this action \(cosine 0\.\d+, local\)/);
   assert.match(full.text, /semantic: Semantic matches are suggestions from meaning/);
   assert.deepEqual(full.records.map((item) => item.id), ['mem_restore_operator']);
 
@@ -690,7 +690,7 @@ test('a path-less guard match warns from meaning, capped at warn, within the hoo
   assert.equal(warm.status, 'used');
   const hot = await runHook('pre-tool-use', hookInput, { root, env: cleanEnv() });
   assert.equal(hot.exitCode, 0, 'semantic matches never block');
-  assert.match(hot.stdout, /semantically similar/);
+  assert.match(hot.stdout, /shares words with/);
   const timed = await semanticGuardFindings(root, { version: 1, ...policy }, [OPERATOR], { command }, { mode: 'cache-only' });
   assert.equal(timed.status, 'used');
   assert.ok(timed.elapsed_ms <= 150, `cache-only step took ${timed.elapsed_ms}ms`);
@@ -745,12 +745,12 @@ test('in warn-only mode the hook shows a semantic-only match only when it is str
   await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify(strongPolicy), 'utf8');
   assert.equal((await guardAction(root, { command })).findings[0].strong, true);
   const strong = await runHook('pre-tool-use', hookInput('strong'), { root, env: cleanEnv() });
-  assert.match(strong.stdout, /semantically similar/);
+  assert.match(strong.stdout, /shares words with/);
 
   // block-capable mode keeps showing weak matches (the pre-Phase-37 behaviour).
   await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify({ ...weakPolicy, mode: 'block-capable' }), 'utf8');
   const capable = await runHook('pre-tool-use', hookInput('capable'), { root, env: cleanEnv() });
-  assert.match(capable.stdout, /semantically similar/);
+  assert.match(capable.stdout, /shares words with/);
 });
 
 // ---------------------------------------------------------------------------

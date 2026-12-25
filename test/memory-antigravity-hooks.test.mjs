@@ -847,6 +847,9 @@ test('Stop incrementally captures Antigravity scripts & recurring failures and e
   await writeFile(join(root, '.mnema', 'policy.yaml'), JSON.stringify(withAiOff(defaultPolicy())), 'utf8');
   const tx = join(root, 'transcript.jsonl');
 
+  await mkdir(join(root, 'scripts'), { recursive: true });
+  await writeFile(join(root, 'scripts', 'check-env.mjs'), 'echo hi\n');
+
   // Turn 1: one failed build + new script
   await writeFile(tx, `${[
     plannerStep(1, [
@@ -874,8 +877,8 @@ test('Stop incrementally captures Antigravity scripts & recurring failures and e
   assert.deepEqual(parseAntigravityStdout(first), {});
   const inboxPath = join(root, '.mnema', 'inbox.jsonl');
   let inbox = (await readFile(inboxPath, 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
-  assert.equal(inbox.length, 1, 'script captured on first Stop; single failure only remembered');
-  assert.match(inbox[0].statement, /scripts\/check-env\.mjs/);
+  assert.equal(inbox.length, 0, 'a single failure is only remembered');
+  assert.match(await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8'), /scripts\/check-env\.mjs/, 'the script exists, so it is accepted on the first Stop');
 
   // Turn 2: same build command fails again -> recurring failure captured incrementally!
   await appendFile(tx, `${[
@@ -886,7 +889,7 @@ test('Stop incrementally captures Antigravity scripts & recurring failures and e
   const second = await runHook('stop', stopPayload(), { antigravity: true, env: { MNEMA_CAPTURE_NUDGE: '0' }, cwd: root });
   assert.deepEqual(parseAntigravityStdout(second), {});
   inbox = (await readFile(inboxPath, 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
-  assert.equal(inbox.length, 2, 'recurring failure added on second Stop');
+  assert.equal(inbox.length, 1, 'recurring failure added on second Stop');
   assert.ok(inbox.some((item) => item.type === 'failure' && /npm run build/.test(item.subject)));
   const log = await readFile(join(root, '.mnema', 'cache', HOOK_LOG_FILENAME), 'utf8');
   assert.match(log, /antigravity transcript, new lines: 1 command\(s\)/);

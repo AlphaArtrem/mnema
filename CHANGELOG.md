@@ -62,6 +62,12 @@ First public release.
 
 ### Changed
 
+- A record says how far its evidence was checked. "NOT CHECKED" means nothing it cites can be checked, or that the cited file exists but the claim was not compared with it. Such a record no longer gets the lower acceptance threshold that checked evidence earns; records of the script importer keep it, because the file is the claim there.
+- Semantic review never merges two records whose numbers, units or negations differ, or when its judge has no calls left. They go to review instead.
+- `close-session` keeps both facts when a new item only starts with the same words as a current one: it lengthens the new subject and names the other record. It prints what it did replace.
+- Recording a statement that was replaced earlier names the current record and suggests `mnema amend`. A statement that waits for a human cannot be written past that review with `mnema record`.
+- The guard says a memory "shares words with" an action when the match comes from the local word comparison, and reports how many records it could not compare.
+- A new script is captured only while its file exists. When another program is writing to memory, the hook queues the capture instead of waiting.
 - Capture no longer records a session's commits. Those records repeated `git log`, and most apps never made them.
 - A branch merged by squash or rebase counts as merged while its local branch still exists: its facts lose the "(branch only)" label, and freshness checks read them from the main checkout instead of the leftover worktree. The comparison takes at most two seconds in total at a session start; when it fails or runs out of time, or when conflicts were resolved by hand in the squash, the branch stays unmerged. White space counts in that comparison, so a re-indented change is not taken for a merge.
 - `mnema search` and `mnema show` (and `mnema_search`, `mnema_resume`) mark a fact from an unmerged branch with `[branch: <name>] (branch only)`, as the session card does.
@@ -128,6 +134,8 @@ First public release.
 
 ### Fixed
 
+- Record text is shown on one line and cannot close the data block around it.
+- Capture from a user-level hook (Codex, Cursor, Copilot, OpenCode, Antigravity) adds to the review queue only. It could also write the project's launcher pin and team files.
 - The reminder to record work is no longer cut before its last choice, that there is nothing durable to record.
 - A memory write is recognised by the command that runs. A search for "record", or a commit message that mentions it, no longer counts as one, and saving a handoff now does.
 - Failure capture is more careful. A failed chain (`npm run lint && npm test`) names no command, because it does not say which part failed; `cd app && npm test` still names `npm test`. The npm banner is not taken for the error, a call the user declined is not a failure, and a Codex command that is still running is neither a pass nor a failure until its result arrives.

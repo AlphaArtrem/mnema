@@ -2,7 +2,7 @@
 // postToolUse, and Stop/pre-compact promote same-session ground truth directly
 // to accepted records. Trivial turns must cost nothing.
 import { execFile as execFileCallback } from 'node:child_process';
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -10,6 +10,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeToolEvent, postToolUseHook, preCompactHook, sessionCaptureHook } from '../lib/memory/hooks.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
+import { acquireFileLock } from '../lib/memory/lock.mjs';
+import { MEMORY_LOCK_FILENAME, recoverPendingWrites } from '../lib/memory/write-layer.mjs';
 import { readHookState, updateHookSession } from '../lib/memory/hook-state.mjs';
 import { parseTranscript, resolvedFailures } from '../lib/memory/transcript.mjs';
 
@@ -196,4 +198,24 @@ test('pre-compact with material work captures, exits 0, and never nudges', async
   assert.equal(response.stdout, '');
   assert.equal((await records(root, 'events.jsonl')).filter((record) => record.tags?.includes('session-verified')).length, 1);
   assert.equal((await sessionState(root, 'pc')).capture_nudged, undefined);
+});
+
+test('a busy memory keeps the captured script for the next writer', async () => {
+  const root = await repo();
+  await mkdir(join(root, 'scripts'));
+  await writeFile(join(root, 'scripts', 'build.sh'), 'echo hi\n');
+  const path = await transcript(root, 'busy', [
+    call('1', 'Write', { file_path: join(root, 'scripts', 'build.sh'), content: 'echo hi\n' }),
+    result('1', 'File created successfully'),
+  ]);
+  const lock = await acquireFileLock(join(root, '.mnema', 'cache', MEMORY_LOCK_FILENAME), { waitMs: 500 });
+  const started = Date.now();
+  try {
+    await stop(root, 'busy', path);
+  } finally {
+    await lock.release();
+  }
+  assert.ok(Date.now() - started < 10_000, 'the hook does not wait for the other writer');
+  await recoverPendingWrites(root);
+  assert.deepEqual((await records(root, 'inbox.jsonl')).map((record) => record.subject), ['new script: scripts/build.sh']);
 });
