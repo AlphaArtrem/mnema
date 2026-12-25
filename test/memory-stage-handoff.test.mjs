@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,13 +6,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { foldSupersession } from '../lib/memory/latest-wins.mjs';
-import { currentHandoff, currentHandoffStatus, currentStage, HANDOFF_REQUIRED_FIELDS, handoffCompleteness, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
+import { currentHandoff, currentHandoffStatus, currentStage, HANDOFF_REQUIRED_FIELDS, handoffCompleteness, handoffForCheckout, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 
 const cliPath = fromRepoRoot('bin', 'mnema.mjs');
 
-function run(args, { input } = {}) {
+function run(args, { input, cwd } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [cliPath, ...args], { env: { ...process.env, MNEMA_SCHEDULE: 'off' } });
+    const child = spawn(process.execPath, [cliPath, ...args], { cwd, env: { ...process.env, MNEMA_SCHEDULE: 'off' } });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; });
@@ -307,4 +307,53 @@ test('a short label inside another field\'s list is that field\'s text', () => {
   assert.deepEqual(handoffCompleteness('- Failing tests:\n  - none\n- Next: ship').present, ['open tasks', 'failing tests']);
   assert.deepEqual(handoffCompleteness('- Stage: P4\n- Next: ship').present, ['stage', 'open tasks']);
   assert.deepEqual(handoffCompleteness('Failing tests:\n- none\nNext: ship').present, ['open tasks', 'failing tests']);
+});
+
+test('a handoff from another unmerged branch does not hide this checkout\'s own', async () => {
+  const root = await project();
+  const git = (...args) => execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=T', ...args], { cwd: root, stdio: 'pipe' });
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git('commit', '-qm', 'start');
+  const worktree = join(await mkdtemp(join(tmpdir(), 'mnema-handoff-wt-')), 'side');
+  git('worktree', 'add', '-q', '-b', 'side', worktree);
+  await writeFile(join(worktree, 'side.txt'), 'side\n');
+  execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=T', 'add', '-A'], { cwd: worktree });
+  execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '-qm', 'side'], { cwd: worktree });
+
+  const write = async (text, cwd, at) => {
+    const result = await writeStageOrHandoff(root, 'handoff', text, { evidenceDir: cwd, now: new Date(at) });
+    assert.equal(result.ok, true);
+    return result.record.id;
+  };
+  const own = await write('Next command: npm run main-work', root, '2026-09-01T10:00:00Z');
+  const other = await write('Next command: npm run side-work', worktree, '2026-09-02T10:00:00Z');
+
+  const bare = await run(['handoff'], { cwd: root });
+  assert.match(bare.stdout, /main-work/);
+  assert.match(bare.stdout, new RegExp(`Newer handoff from unmerged branch side \\(2026-09-02\\): .*show ${other}`));
+  const checked = JSON.parse((await run(['handoff', '--check', '--json'], { cwd: root })).stdout);
+  assert.equal(checked.handoff.id, own);
+  assert.equal(checked.handoff.newer.id, other);
+  const card = (await run(['boot', '--lite'], { cwd: root })).stdout;
+  assert.match(card, /main-work/);
+  assert.match(card, /Newer handoff from unmerged branch side/);
+  assert.doesNotMatch(card, /side-work/);
+
+  const side = (await run(['handoff'], { cwd: worktree })).stdout;
+  assert.match(side, /side-work/);
+  assert.doesNotMatch(side, /Newer handoff/);
+
+  // Merged, the newer one is the project's again. The ledger never changed.
+  git('merge', '-q', '--no-edit', 'side');
+  assert.match((await run(['handoff'], { cwd: root })).stdout, /side-work/);
+  assert.equal((await ledger(root)).filter((record) => record.type === 'handoff' && record.status === 'accepted').length, 1);
+});
+
+test('with only another branch\'s handoff, that one is shown', async () => {
+  const records = [{ id: 'mem_a', type: 'handoff', status: 'accepted', statement: 'Side work.', created_at: '2026-09-01T10:00:00Z', origin_branch: 'side', superseded_by: [] }];
+  const shown = await handoffForCheckout(records, async () => ({ branchOnly: true }));
+  assert.equal(shown.id, 'mem_a');
+  assert.equal(shown.branchOnly, true);
+  assert.equal(shown.newer, undefined);
 });

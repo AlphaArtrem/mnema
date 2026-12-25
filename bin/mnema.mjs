@@ -91,13 +91,14 @@ import { aiStatus, resetAvailability, setKey } from '../lib/memory/ai-status.mjs
 import { foldSupersession, readJsonlFile } from '../lib/memory/store.mjs';
 import { runRetention } from '../lib/memory/retention.mjs';
 import { markSsotCompactDone } from '../lib/memory/ssot-migration.mjs';
-import { buildBootCard } from '../lib/memory/boot-card.mjs';
+import { buildBootCard, newerHandoffLine } from '../lib/memory/boot-card.mjs';
 import { cliName, resolveBrand, resolveStoreLayout } from '../lib/memory/layout.mjs';
 import { applyMcp, parseMcpClientList } from '../lib/memory/mcp-install.mjs';
 import { loadBootCardInputs } from '../lib/memory/boot-card-data.mjs';
 import { buildResumeBrief, formatResumeList, listResumable, openThreadNote } from '../lib/memory/resume.mjs';
 import { isRecordId, openRecords, renderRecord } from '../lib/memory/open-record.mjs';
 import { appendThreadEvent, closeThread, createThread, forkThread, isEventId, listThreads, readThread, sweepThreads } from '../lib/memory/threads.mjs';
+import { createBranchMergeCache } from '../lib/memory/evidence-verify.mjs';
 import { currentHandoff, currentHandoffStatus, currentStage, writeStageOrHandoff } from '../lib/memory/stage-handoff.mjs';
 import { ATTEMPT_CARD_DAYS, IDEA_MAX_CHARS, REF_MAX_CHARS, RESULT_MAX_CHARS, buildAttemptsCard, listAttempts, resolveBranchOnlyBranches, writeAttempt } from '../lib/memory/attempts.mjs';
 import {
@@ -1700,8 +1701,9 @@ async function commandStageOrHandoff(options, kind) {
   else if (kind === 'handoff' && options.stdin) text = await readStdin();
 
   if (text === undefined) {
+    const checkout = { branchMergeCache: createBranchMergeCache(options.checkoutRoot ?? options.root) };
     if (kind === 'handoff' && options.check) {
-      const { handoff: current, status } = await currentHandoffStatus(options.root);
+      const { handoff: current, status } = await currentHandoffStatus(options.root, checkout);
       if (options.json) {
         process.stdout.write(`${JSON.stringify({ ok: status.complete, complete: status.complete, missing: status.missing, present: status.present, handoff: current }, null, 2)}\n`);
       } else if (!current) {
@@ -1714,10 +1716,10 @@ async function commandStageOrHandoff(options, kind) {
       if (!status.complete) process.exitCode = 2;
       return;
     }
-    const current = kind === 'state' ? await currentStage(options.root) : await currentHandoff(options.root);
+    const current = kind === 'state' ? await currentStage(options.root) : await currentHandoff(options.root, checkout);
     if (options.json) process.stdout.write(`${JSON.stringify({ ok: true, [name]: current }, null, 2)}\n`);
     else if (!current) process.stdout.write(`No ${name} recorded.\n`);
-    else process.stdout.write(`${current.text}\n(${current.created_at}, ${current.id})\n`);
+    else process.stdout.write(`${current.text}\n(${current.created_at}, ${current.id})\n${current.newer ? `${newerHandoffLine(current)}\n` : ''}`);
     return;
   }
 

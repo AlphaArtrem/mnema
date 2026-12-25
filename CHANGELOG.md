@@ -147,6 +147,7 @@ First public release.
 
 ### Fixed
 
+- A handoff written in another worktree no longer hides this checkout's own. While that branch is unmerged, the session card, `mnema handoff` and `mnema handoff --check` show the newest handoff from this branch or a merged one, and one line names the newer one. How handoffs are saved did not change.
 - An MCP server started in a linked worktree uses the main checkout's memory for every tool, as the command line does, and checks cited files in the worktree. Only `mnema_boot` did, so a fact could be saved where the next session did not look.
 - `mnema_status` no longer runs the store upgrade in a folder that only the client named.
 - Attempts no longer take places in `boot --task`, and words no record holds no longer push topic words out of a long query.
