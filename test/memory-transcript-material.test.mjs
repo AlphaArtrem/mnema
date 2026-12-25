@@ -2,13 +2,13 @@
 // post-tool-use hook): parser tracking, Stop capture nudge and subagent-stop.
 import { spawnSync, execFile as execFileCallback } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
-import { parseTranscript } from '../lib/memory/transcript.mjs';
+import { isRecordCommand, parseTranscript } from '../lib/memory/transcript.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
 import { readHookState } from '../lib/memory/hook-state.mjs';
 import { ensureShim } from '../lib/memory/hook-install.mjs';
@@ -26,7 +26,11 @@ const claudeUse = (id, name, input) => ({ type: 'assistant', message: { content:
 const claudeResult = (id, isError = false) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: isError ? 'fatal: nope' : 'ok' }] } });
 const claudeEdit = (id = 'e1') => [claudeUse(id, 'Edit', { file_path: '/p/a.js' }), claudeResult(id)];
 const claudeShell = (id, command, isError = false) => [claudeUse(id, 'Bash', { command }), claudeResult(id, isError)];
-const material = (lines) => parseTranscript(jsonl(lines)).material;
+const fullMaterial = (lines, root = null) => parseTranscript(jsonl(lines), { root }).material;
+const material = (lines) => {
+  const { commitOnly: _commitOnly, ...rest } = fullMaterial(lines);
+  return rest;
+};
 
 test('claude: edit is unrecorded; a later record clears it; a later edit sets it again', () => {
   assert.deepEqual(material(claudeEdit()), { unrecorded: true, recorded: false, reasons: ['edit:edit'] });
@@ -224,4 +228,55 @@ test('cursor stop then session-end: the unchanged transcript is not captured twi
   assert.deepEqual(JSON.parse(end.stdout), {});
   const after = Object.values((await readHookState(root)).sessions).find((s) => s.transcript_path === transcript);
   assert.equal(after.captured_at, before.captured_at, 'session-end skipped the unchanged transcript');
+});
+
+test('a memory write is recognised by what the command runs, not by words in it', () => {
+  const yes = ['aw-memory record trap --subject x', 'cd p && .aw/bin/aw-memory close-session --summary x', 'node bin/mnema.mjs record result --subject x',
+    'AW=.aw/bin/aw-memory; $AW attempt "x" --verdict confirmed', 'aw-memory handoff --stdin <<E\nStage: x\nE', 'aw-memory handoff "Next command: x"'];
+  const no = ['aw-memory search "how to record a trap"', 'echo "aw-memory record trap"', 'grep -rn "mnema record" src', 'aw-memory record --help',
+    'aw-memory handoff', 'aw-memory handoff --check', 'aw-memory attempt --thread x', 'aw-memory stage "parser"', 'git commit -m "mnema record fixes"'];
+  for (const command of yes) assert.equal(isRecordCommand(command), true, command);
+  for (const command of no) assert.equal(isRecordCommand(command), false, command);
+});
+
+test('a commit after the record is no new work; a commit alone says so', () => {
+  const record = claudeShell('r1', 'mnema record result --subject x');
+  assert.equal(fullMaterial([...claudeEdit(), ...record, ...claudeShell('g1', 'git commit -m x')]).unrecorded, false);
+  assert.equal(fullMaterial([...claudeEdit(), ...record, ...claudeEdit('e2'), ...claudeShell('g1', 'git commit -m x')]).unrecorded, true);
+  assert.equal(fullMaterial(claudeShell('g1', 'git commit -m x')).commitOnly, true);
+  assert.equal(fullMaterial([...claudeEdit(), ...claudeShell('g1', 'git commit -m x')]).commitOnly, false);
+});
+
+test('edits in temporary and Claude plan folders are not project work', () => {
+  const edit = (path) => [claudeUse('e1', 'Write', { file_path: path }), claudeResult('e1')];
+  const root = join(tmpdir(), 'project');
+  for (const path of [join(tmpdir(), 'x.py'), '/tmp/x.py', '/private/tmp/x.py', join(homedir(), '.claude', 'plans', 'p.md')]) {
+    const parsed = parseTranscript(jsonl(edit(path)), { root });
+    assert.deepEqual([parsed.material.unrecorded, parsed.files], [false, []], path);
+  }
+  for (const path of [join(root, 'a.js'), '/other/repo/a.js']) assert.equal(fullMaterial(edit(path), root).unrecorded, true, path);
+});
+
+test('codex: a command that is still running is neither a pass nor a failure until its result arrives', () => {
+  const start = [
+    codexLine({ type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: JSON.stringify({ cmd: 'npm test' }) }),
+    codexLine({ type: 'function_call_output', call_id: 'c1', output: 'Process running with session ID 7\nOutput:\nstarting' }),
+  ];
+  const poll = (code) => [
+    codexLine({ type: 'function_call', name: 'write_stdin', call_id: 'c2', arguments: JSON.stringify({ session_id: 7, chars: '' }) }),
+    codexLine({ type: 'function_call_output', call_id: 'c2', output: `Process exited with code ${code}\nOutput:\nFAIL db.test.js` }),
+  ];
+  const parse = (lines) => parseTranscript(jsonl(lines));
+  assert.deepEqual([parse(start).failures, parse(start).passed], [[], []]);
+  assert.deepEqual(parse([...start, ...poll(1)]).failures.map(({ command }) => command), ['npm test']);
+  assert.deepEqual(parse([...start, ...poll(0)]).passed, ['npm test']);
+});
+
+test('a failed chain names no command, setup beside one command does not hide it, and npm banners are not the error', () => {
+  const failed = (command, content) => parseTranscript(jsonl([
+    claudeUse('c1', 'Bash', { command }), { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'c1', is_error: true, content }] } },
+  ])).failures;
+  const output = 'Exit code 1\n> demo@1.0.0 test\n> node --test\nError: db is down';
+  assert.deepEqual(failed('npm run lint && npm test', output), []);
+  assert.deepEqual(failed('cd app && npm test 2>&1 | tail -5', output).map(({ error }) => error), ['Error: db is down']);
 });

@@ -756,7 +756,7 @@ test('the transcript parser reads Codex code-mode sessions from their completed 
   assert.equal(parseTranscript(both, { root }).failures[0].count, 1);
 });
 
-test('stop captures transcript failures and new scripts as candidates only, idempotently', async () => {
+test('stop captures transcript failures as candidates only, idempotently', async () => {
   // Hooks start auto-review by default; this test is about capture alone.
   const root = await project({ policy: { auto_review: { trigger: [] } } });
   const eventsBefore = await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8');
@@ -768,11 +768,10 @@ test('stop captures transcript failures and new scripts as candidates only, idem
   const first = runHook('stop', input, { env: cleanEnv({ MNEMA_CAPTURE_NUDGE: '0' }) });
   assert.deepEqual([first.code, first.stdout], [0, ''], first.stderr);
   const inbox = await readInbox(root);
-  assert.equal(inbox.length, 2);
+  assert.equal(inbox.length, 1, 'the new script is not on disk, so it is not recorded');
   const byType = Object.fromEntries(inbox.map((record) => [record.type, record]));
   assert.match(byType.failure.statement, /^Command `npm run build` failed 2 time\(s\) across 1 session\(s\): Error: Cannot find module/);
   assert.equal(byType.failure.subject, 'command failure: npm run build');
-  assert.match(byType.artifact.statement, /scripts\/new-tool\.mjs/);
   for (const record of inbox) {
     assert.equal(record.status, 'candidate');
     assert.equal(record.review.state, 'unreviewed');
@@ -781,7 +780,7 @@ test('stop captures transcript failures and new scripts as candidates only, idem
   }
   assert.ok(byType.failure.evidence.some((entry) => entry.kind === 'command' && entry.ref === 'npm run build'), 'the failure cites its command');
   assert.equal(await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8'), eventsBefore, 'accepted memory is untouched');
-  assert.match(await hookLog(root), /stop info captured 2 candidate/);
+  assert.match(await hookLog(root), /stop info captured 1 candidate/);
 
   // Repeated Stop over the same transcript is debounced.
   const inboxBytes = await readFile(join(root, '.mnema', 'inbox.jsonl'), 'utf8');
@@ -1399,7 +1398,12 @@ test('hooks and helpers honor MNEMA_CLI_NAME across session-start, prompts, guar
     assert.equal(docPlan.ask, false);
     assert.match(docPlan.why, /retired/i);
     assert.match(inSessionReviewReason([{ id: 'mem_1', type: 'decision', subject: 'test' }], 1), /^aw-memory: 1 low-risk memory candidate/);
-    assert.match(inSessionReviewReason([{ id: 'mem_1', type: 'decision', subject: 'test' }], 1), /`aw-memory review list`/);
+    const evidence = ['a', 'b', 'c', 'd'].map((name) => ({ kind: 'file', ref: `src/${name}.mjs:1` }));
+    const asked = inSessionReviewReason([{ id: 'mem_1', type: 'decision', subject: 'test', statement: `We keep one queue. ${'x'.repeat(400)}`, evidence }], 1);
+    assert.match(asked, /We keep one queue\. x+\.\.\.\n/, 'the statement, clipped');
+    assert.match(asked, /evidence: file:src\/a\.mjs:1, file:src\/b\.mjs:1, file:src\/c\.mjs:1\n/);
+    assert.match(asked, /open the cited evidence/);
+    assert.doesNotMatch(asked, /review list/, 'what to review is already here');
   } finally {
     if (prev === undefined) delete process.env.MNEMA_CLI_NAME;
     else process.env.MNEMA_CLI_NAME = prev;
@@ -1687,7 +1691,9 @@ test('Phase 2 Slice 2: default docs_access block covers reads+edits, shell mutat
   const unlockedEdit = await runHookDirect('pre-tool-use', JSON.stringify({ ...toolInput(root, 'Edit', { file_path: join(root, 'docs', 'internal.md'), new_string: 'ok' }), session_id: 'p2-s1' }), { root });
   assert.equal(unlockedEdit.exitCode, 0);
 
-  // 5. Stop hook never emits decision:block for doc updates and auto-capture writes candidates only
+  // 5. Stop hook never emits decision:block for doc updates; a new script is recorded once, by verified capture
+  await mkdir(join(root, 'scripts'), { recursive: true });
+  await writeFile(join(root, 'scripts', 'deploy.sh'), '#!/bin/sh\n');
   await writeFile(join(root, '.mnema', 'doc-coverage.json'), JSON.stringify({ docs: { 'docs/internal.md': { fact_ids: ['mem_doc_cov'], complete: true } } }), 'utf8');
   const txPath = join(root, 'stop-tx.jsonl');
   await writeFile(txPath, [
@@ -1706,6 +1712,6 @@ test('Phase 2 Slice 2: default docs_access block covers reads+edits, shell mutat
   });
   assert.equal(stopRes.exitCode, 0);
   assert.equal(stopRes.stdout, '');
-  const inbox = await readInbox(root);
-  assert.ok(inbox.length > 0 && inbox.every((rec) => rec.status === 'candidate'));
+  const saved = [...await readInbox(root), ...(await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line))];
+  assert.deepEqual(saved.filter((rec) => /deploy\.sh/.test(rec.statement)).map((rec) => [rec.type, rec.tags.includes('session-verified')]), [['script', true]]);
 });

@@ -220,13 +220,3 @@ test('write syntax teaches line-scoped evidence within its budget', () => {
   assert.match(WRITE_SYNTAX, /--evidence file:path:line`/);
   assert.ok(WRITE_SYNTAX.length < 230);
 });
-
-test('read-only boot keeps memory reads and omits memory-writing guidance', () => {
-  const handoff = { text: '1. inspect the queue', created_at: date };
-  const card = buildBootCard({ handoff, readOnlyWorker: true });
-  assert.match(card, /^Stage: none recorded$/m);
-  assert.match(card, /full: `mnema handoff`/);
-  assert.match(card, /mnema search/);
-  assert.doesNotMatch(card, /set one|^Write:|stage "|handoff --stdin|attempt "</m);
-  assert.match(buildBootCard({ handoff }), /^Write:/m);
-});

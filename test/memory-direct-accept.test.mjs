@@ -312,17 +312,17 @@ test('closeSession accepts directly on verified evidence and queues only when ca
   assert.equal((await readJsonl(join(root, '.mnema', 'inbox.jsonl'))).length, 2);
   assert.equal(await readFile(join(root, '.mnema', 'events.jsonl'), 'utf8'), eventsBefore);
 
-  // Direct closeSession fails closed on unverified file evidence (e.g., deleted file cited via commits window).
+  // A file git reports as deleted cannot be cited, so it is not required as evidence.
   await execFile('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'add', 'app.mjs'], { cwd: root });
   await execFile('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'Bump port'], { cwd: root });
   const { rm } = await import('node:fs/promises');
   await rm(join(root, 'app.mjs'));
-  const unverifiedClose = await closeSession(root, {
+  const deletedClose = await closeSession(root, {
     decisions: ['Removed app.mjs after verification.'],
     commits: 1,
   }, { now: NOW, semantic: false });
-  assert.equal(unverifiedClose.ok, false);
-  assert.equal(unverifiedClose.diagnostics[0].code, 'evidence.unverified');
+  assert.equal(deletedClose.ok, true, JSON.stringify(deletedClose.diagnostics));
+  assert.equal(deletedClose.accepted[0].evidence.some(({ kind }) => kind === 'file'), false);
 });
 
 test('boot-card WRITE_SYNTAX and in-session-review wording reflect direct acceptance', () => {

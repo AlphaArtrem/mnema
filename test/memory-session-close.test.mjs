@@ -503,7 +503,7 @@ test('caller-built items keep their own subject and an id that ignores the state
   assert.ok(first.candidates[0].evidence.some((entry) => entry.kind === 'command' && entry.ref === 'node scripts/build.mjs'));
 });
 
-test('closeSession dry_run previews events.jsonl and fails closed on unverified file evidence, while candidate dry_run previews inbox.jsonl', async () => {
+test('closeSession dry_run previews events.jsonl, also for a deleted file, while candidate dry_run previews inbox.jsonl', async () => {
   const root = await gitProject();
   const eventsBefore = await readFile(memoryFile(root, 'events.jsonl'), 'utf8');
   const inboxBefore = await readFile(memoryFile(root, 'inbox.jsonl'), 'utf8');
@@ -523,19 +523,18 @@ test('closeSession dry_run previews events.jsonl and fails closed on unverified 
   assert.equal(await readFile(memoryFile(root, 'events.jsonl'), 'utf8'), eventsBefore);
   assert.equal(await readFile(memoryFile(root, 'inbox.jsonl'), 'utf8'), inboxBefore);
 
-  // Deleted/unverified cited file in dry_run fails closed with evidence.unverified.
+  // A deleted file cannot be cited, so it is not required as evidence.
   await git(root, ['add', 'app.mjs']);
   await git(root, ['commit', '-q', '-m', 'update app']);
   const { rm } = await import('node:fs/promises');
   await rm(join(root, 'app.mjs'));
 
-  const unverifiedDry = await closeSession(root, {
+  const deletedDry = await closeSession(root, {
     decisions: ['Removed app.mjs after commit.'],
     commits: 1,
     dry_run: true,
   }, { semantic: false });
-  assert.equal(unverifiedDry.ok, false);
-  assert.equal(unverifiedDry.diagnostics[0].code, 'evidence.unverified');
+  assert.equal(deletedDry.ok, true, JSON.stringify(deletedDry.diagnostics));
   assert.equal(await readFile(memoryFile(root, 'events.jsonl'), 'utf8'), eventsBefore);
   assert.equal(await readFile(memoryFile(root, 'inbox.jsonl'), 'utf8'), inboxBefore);
 
