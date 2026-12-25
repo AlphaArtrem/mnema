@@ -8,6 +8,8 @@ First public release.
 
 ### Added
 
+- Stages, handoffs, thread notes and stored prompts keep memory ids (`mem_handoff_…`, `mem_attempt_…`) and shorten a bare 40-character commit SHA to its first seven characters, as GitHub shows it. Both were replaced by `[redacted]`, so a handoff could not name the record or commit it was about. Labelled values (`token=<40 hex>`) stay masked.
+- New text is also masked for prefixed and JSON-style secret labels (`DB_PASSWORD=`, `client_secret=`, `"password": "…"`), GitHub fine-grained tokens, JSON web tokens, Google API keys and bearer tokens. Only the value is replaced. Code that names a secret without holding one (`readSecret("db")`, `$DB_PASSWORD`, `process.env.X`) is left alone, and records already stored stay valid. Text that is already masked (`password: [redacted]`) is accepted. Thread notes and titles are now masked before they are stored; they were stored as written.
 - `mnema handoff` names the fields that are missing as soon as it is written (`missing` in JSON). `Next:`, `Open:`, `Remaining:` and similar lines count as the open tasks, and a stage saved with `mnema stage` within 24 hours of the handoff counts as its stage, so the context reminder no longer calls such a handoff incomplete.
 - `mnema attempt --closes <id>` finishes a running attempt that was recorded under a different idea. The id must be a current running attempt of the same thread. The similar-idea warning names the option and the id, and the output lists every record it superseded (`closed` in JSON).
 - `mnema show <id> [<id>…]` prints the full record as text: status, freshness, disputes, dates, statement, each evidence entry with its check result, and supersession links. `--json` prints the stored record, or an array for several ids.
