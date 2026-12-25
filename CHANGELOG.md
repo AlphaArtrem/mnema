@@ -42,7 +42,7 @@ First public release.
 - `subagent-stop` hook: a subagent that edited files or committed without recording gets the same reminder as the main Stop, once, when it finishes (`decision: block` with the `record`/`close-session` wording, so it has one more turn to record). Unrecorded work is tracked per subagent from `agent_id` on post-tool-use events (`agents[<id>]` in the session's hook state, at most 20 kept); a `record`, `attempt` or `close-session` inside the subagent clears it. No flag, no `agent_id`, `stop_hook_active`, `MNEMA_CAPTURE_NUDGE=0`, malformed input or any error allows the stop silently, and the hook never reads a transcript, runs git or calls a model. Installed as `SubagentStop` for Claude Code, and for Copilot CLI together with `SubagentStart` and `PreCompact` (Claude Code names Copilot accepts). Codex and Cursor are not wired yet: no Codex `SubagentStop` was found, and Cursor's `subagentStop` output schema is unverified.
 - Session-verified capture (`lib/memory/session-capture.mjs`): post-tool-use hooks on all six native-hook apps flag a session that edits files or runs `git commit|merge|pull|rebase|cherry-pick|revert`, and a successful `record`, `attempt` or `close-session` clears the flag. When the flag is set, Stop, session-end and pre-compact record what the session proved, with no model call: a command that failed and then passed after edits becomes a `result` citing the changed files, and new scripts become `script` records. Records whose file or commit evidence verifies are accepted directly (`accepted_by: agent-direct`, tags `session-verified`, `auto-capture`); the rest go to the inbox. These records know what was fixed, not why, so they do not clear the flag. A commit of work that was already recorded does not set it again, and edits in temporary folders or Claude's plan folder never do. A session that still has unrecorded material work gets one Stop reminder per session on trusted hooks (opt out with `MNEMA_CAPTURE_NUDGE=0`). Read-only and chat-only sessions write nothing and get no extra output.
 - `post-merge` git hook, installed next to `post-commit`: after a merge or `git pull`, the merged commits (`ORIG_HEAD..HEAD`, at most 50) are imported like a commit, and freshness runs. `doctor` checks it for staleness.
-- Context usage for Copilot (`session.usage_record` in `~/.copilot/session-state/<id>/events.jsonl`) and OpenCode (`session_v2` token columns in `opencode.db`, `readOpenCodeContextUsage`), and an `includeSidechain` option for Claude subagent usage.
+- Context usage for Copilot (`session.usage_record` in `~/.copilot/session-state/<id>/events.jsonl`), and an `includeSidechain` option for Claude subagent usage.
 - Claude Code harness doctor (`mnema doctor --harness claude [--json]`, `lib/memory/harness-doctor.mjs`): runs seven read-only checks across user-level Claude hooks and configured hook script targets, `autoMemoryEnabled`/`autoDreamEnabled` flags, `autoCompactWindow` configuration, global upkeep scheduler and registered project freshness, pending `claude-auto` notes, global `~/.claude/` file leaks, and recent `hook.log` / transcript `hook_non_blocking_error` entries while honoring `MNEMA_STORE_DIR`, `MNEMA_CLI_NAME`, and off-limits path exclusions.
 - Claude Code auto-memory importer (`mnema import claude-auto [--claude-dir <dir>] [--dry-run] [--json]`): decodes Claude project slugs via session JSONL `cwd` or filesystem walk, resolves linked worktrees to their main git checkout, redacts secrets, splits long notes into candidate records tagged `claude-auto-memory` and `imported`, deduplicates via a SHA-256 content-hash ledger, and archives each migrated `memory/` directory to `memory.migrated-to-aw-<YYYY-MM-DD>` only after a clean write.
 - Antigravity CLI (`agy`) as an AI reviewer, next to Claude Code and Codex. It runs headless (`agy -p --output-format json --mode plan`) in a throwaway folder. It is used only when picked (`--ai agy-cli`), because its tools cannot be switched off.
@@ -62,6 +62,7 @@ First public release.
 
 ### Changed
 
+- The `anthropic` reviewer's names `haiku` and `opus` now mean Claude Haiku 5.5 and Claude Opus 5.6, and `sonnet` works too (Claude Sonnet 5.6). A full model id in the policy is used as written.
 - A question with "before", "old" or "earlier" in it is no longer read as a question about the past, so current facts keep their place in the results.
 - The session card always has room for the newest trap, shows each trap's id, and drops the repeated stage and handoff reminder before it drops a trap.
 - A search result line ends with the first file or test the fact cites. Over MCP, `mnema_search` sends the main fields and evidence references of each match; pass `full: true` for whole records.
@@ -145,8 +146,24 @@ First public release.
 - `mnema hooks status` and `mnema setup --status` (plus the interactive app picker) now detect user-level hooks for Claude Code, Codex, Cursor, and Antigravity, reporting `installed (user-level)` and `connected (user-level)` when no project-level hooks or project MCP entry are present while keeping project-level `installed` and uninstall planning unchanged.
 - `mnema ai status` no longer prints the false warning `(no auto_review section: hooks do not trigger auto-review)` when `policy.yaml` omits `auto_review`; it now reports `(using defaults; no auto_review section)`.
 
+### Removed
+
+- The SQLite search index. It only confirmed the in-memory ranking and never changed a result. Upkeep and `mnema maintain` delete an index file that is left over. `mnema index rebuild`, `--no-index` and the policy key `retrieval.lexical_index` are still accepted and do nothing.
+- Code without a caller: the document update planner, the OpenCode context reader, and hook state for worktree notices that nothing read.
+
 ### Fixed
 
+- A store upgrade that fails in one step still runs the other steps, names the failed ones in `cache/hook.log` and in the upkeep result, and tries again after an hour. It used to count as done.
+- An upgrade keeps policy choices the owner made after an earlier upgrade.
+- The context watchdog follows the window the session really has: 75% and 85% of it, also when Claude Code's auto-compact window is set to less. Thresholds you set yourself still win.
+- Scheduled upkeep reports the CLI path that its script really calls, and logs a line when that file is gone.
+- Nightly upkeep plans compaction and writes no report nobody asked for. `mnema compact --apply` still does the work.
+- Archiving keeps a record that a current record refers to by the same rule in every path, and keeps retired scripts and workflows that have no end date.
+- A record that is in both the inbox and the ledger is read once.
+- A reconcile limited to some documents keeps the gaps already known in the others, and a run that finds nothing is saved too. The gap note is not shown for documents that left the loop.
+- A worktree inside a folder excluded from auto-init reports the main checkout's store.
+- Setup lists Claude Code, Codex or Antigravity as installed when the reviewer search finds it, for example through `MNEMA_CLAUDE_BIN` or `~/.claude/local`.
+- `mnema doctor --harness claude` also reports hooks that call a versioned Homebrew Node path, as the checks for the other apps did.
 - A handoff written in another worktree no longer hides this checkout's own. While that branch is unmerged, the session card, `mnema handoff` and `mnema handoff --check` show the newest handoff from this branch or a merged one, and one line names the newer one. How handoffs are saved did not change.
 - An MCP server started in a linked worktree uses the main checkout's memory for every tool, as the command line does, and checks cited files in the worktree. Only `mnema_boot` did, so a fact could be saved where the next session did not look.
 - `mnema_status` no longer runs the store upgrade in a folder that only the client named.

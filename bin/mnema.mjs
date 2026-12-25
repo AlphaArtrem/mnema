@@ -12,7 +12,6 @@ import {
   readMemoryInput,
   readMemoryLedger,
 } from '../lib/memory/store.mjs';
-import { rebuildMemoryIndex } from '../lib/memory/indexer.mjs';
 import { recoverPendingWrites } from '../lib/memory/write-layer.mjs';
 import { describeRepair, repairMemory } from '../lib/memory/self-repair.mjs';
 import { formatDiagnostics, validateFreshnessEvents, validateMemoryRecords } from '../lib/memory/validate.mjs';
@@ -174,11 +173,10 @@ function usageBody() {
     '                 search and boot --task only',
     '  mnema tool find <query> [--root <dir>] [--include-candidates] [--limit <n>] [--json]',
     '                 boot, search, and tool find also take [--adapters <embeddings,code-graph|none>] [--explain]',
-    '                 [--no-index]; --adapters overrides policy.yaml retrieval adapters for one call',
+    '                 --adapters overrides policy.yaml retrieval adapters for one call',
     '  mnema guard --cmd <command> [--path <path>]... [--script <name>]... [--tag <tag>]...',
     '                 [--precondition <text>]... [--root <dir>] [--json]',
     '                 exit 0 allow/warn, 2 block/needs_human, 3 needs_review, 1 error',
-    '  mnema index rebuild [--root <dir>]',
     '  mnema import docs [paths...] [--include <glob>]... [--exclude <glob>]... [--ai auto|off] [--placeholder]',
     '                 [--time-budget <s>] [--dry-run] [--root <dir>] [--json]',
     '                 typed facts (decision, trap, invariant, operator_action, script, workflow, open_question,',
@@ -580,8 +578,8 @@ function parseArgs(argv) {
       continue;
     }
 
+    // Accepted without effect: there is no index any more.
     if (arg === '--no-index') {
-      options.noIndex = true;
       continue;
     }
 
@@ -1300,7 +1298,6 @@ async function commandSearch(options) {
     includeCandidates: options.includeCandidates,
     historical: options.historical,
     limit: options.limit,
-    useIndex: !options.noIndex,
     includeArchive: !options.noArchive,
     rerank: !options.noRerank,
     adapters: options.adapters,
@@ -1329,7 +1326,6 @@ async function commandTool(options) {
   const result = unwrap(await findMemoryTools(options.root, query, {
     includeCandidates: options.includeCandidates,
     limit: options.limit,
-    useIndex: !options.noIndex,
     adapters: options.adapters,
     explain: options.explain,
   }));
@@ -1410,22 +1406,12 @@ async function commandCloseSession(options) {
   }
 }
 
+// Kept so that scripts which call it do not fail.
 async function commandIndex(options) {
   const subcommand = options.positional[0];
   if (subcommand !== 'rebuild') throw new Error('index requires the rebuild subcommand');
 
-  const records = await readValidatedCorpusRecords(options.root);
-  const result = await rebuildMemoryIndex(options.root, records);
-  if (!result.ok) {
-    process.stderr.write(`${result.reason}\n`);
-    process.exit(1);
-  }
-
-  process.stdout.write(`Rebuilt project memory index at ${relative(process.cwd(), result.path)} (${result.records} record(s)).\n`);
-  const retrieval = await loadRetrievalConfig(options.root);
-  if (retrieval.ok && !retrieval.config.lexical_index) {
-    process.stdout.write('retrieval.lexical_index is off: search will not use this index unless it is enabled, and upkeep removes it.\n');
-  }
+  process.stdout.write('Nothing to rebuild: search ranks in memory and no longer uses an index file.\n');
 }
 
 async function appendNewImportCandidates(options, records) {
@@ -2343,6 +2329,7 @@ function renderScheduledUpkeepAll(result) {
   for (const entry of result.results) {
     const detail = entry.repair_error ?? entry.error ?? entry.reason ?? entry.upkeep?.summary ?? '';
     lines.push(`- \`${entry.root}\`: ${entry.status}${detail ? ` (${detail})` : ''}`);
+    if (entry.migration_errors) lines.push(`  - store upgrade incomplete: ${entry.migration_errors.join('; ')}`);
   }
   lines.push('');
   return lines.join('\n');
@@ -2353,6 +2340,9 @@ async function commandUpkeepAll(options) {
   if (options.background) {
     try {
       const result = await runScheduledUpkeepAll({ dryRun: Boolean(options.dryRun), context, now: new Date() });
+      for (const entry of result.results.filter((item) => item.migration_errors)) {
+        process.stderr.write(`${cliName()} upkeep --all: ${entry.root}: store upgrade incomplete: ${entry.migration_errors.join('; ')}\n`);
+      }
       if (!result.ok) {
         for (const entry of result.results.filter((item) => !item.ok)) {
           const reason = entry.repair_error ?? entry.error ?? entry.upkeep?.summary ?? 'upkeep failed';

@@ -221,6 +221,19 @@ test('runClaudeDoctor passes on a healthy Claude reference fixture', async () =>
   assert.match(text, /7\/7 checks passed/);
 });
 
+test('the Claude hooks check names a versioned Homebrew Node path', async () => {
+  const fx = await createHealthyFixture(await tempDir());
+  const settings = JSON.parse(await readFile(fx.settingsPath, 'utf8'));
+  settings.hooks.PostToolUse = [{ hooks: [{ type: 'command', command: `'/opt/homebrew/Cellar/node/26.15.0/bin/node' '${fx.settingsPath}'` }] }];
+  await writeFile(fx.settingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+  const report = await runClaudeDoctor({
+    root: fx.projectRoot, env: fx.env, home: fx.home, claudeDir: fx.claudeDir, settingsPath: fx.settingsPath, now: fx.now,
+    hookStatusFn: fx.hookStatusFn, scheduleStatusFn: fx.scheduleStatusFn, importClaudeAutoFn: fx.importClaudeAutoFn,
+  });
+  assert.ok(report.checks.hooks.cellar_node_paths.some((item) => item.path.includes('/Cellar/node/26.15.0/')));
+  assert.equal(report.checks.hooks.ok, false);
+});
+
 test('hooks check detects missing hooks, non-executable binary, and broken literal script paths', async () => {
   const base = await tempDir();
   const fx = await createHealthyFixture(base);

@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromRepoRoot } from './helpers/paths.mjs';
 import { initMemoryProject } from '../lib/memory/store.mjs';
-import { markSsotCompactDone } from '../lib/memory/ssot-migration.mjs';
+import { ensureSsotMigration } from '../lib/memory/ssot-migration.mjs';
 import { defaultPolicy } from '../lib/memory/policy.mjs';
 import { recordMemoryCandidate } from '../lib/memory/operations.mjs';
 import { buildBootCard, buildStatusLine, handoffSteps } from '../lib/memory/boot-card.mjs';
@@ -50,8 +50,9 @@ async function project() {
   const policy = { ...defaultPolicy(), doc_import: { upkeep: true, classes: { archive: ['docs/reports/**'], transient: ['**/handoff*.md'] } },
     // The hook runs below must not start background upkeep: it races the status line.
     upkeep: { catch_up_hours: 0 } };
+  // Upgraded first: the upgrade turns document upkeep off, and this project turned it on since.
+  await ensureSsotMigration(root, { background: false, now: NOW });
   await writeFile(join(root, '.mnema', 'policy.yaml'), `${JSON.stringify(policy, null, 2)}\n`, 'utf8');
-  await markSsotCompactDone(root, { now: NOW });
   const files = { 'docs/guide.md': '# Guide\n\nRun the build first.\n', 'docs/handoff-next.md': '# Handoff\n\nTransient notes.\n' };
   for (let index = 0; index < 4; index += 1) files[`docs/reports/2025-12-0${index + 1}-report.md`] = REPORT;
   for (const [path, text] of Object.entries(files)) {

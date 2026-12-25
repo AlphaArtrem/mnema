@@ -379,7 +379,7 @@ test('B25-6: free inventory candidates are swept first, so a one-call reviewer b
   assert.equal(result.timing.ai_calls, 1);
 
   // Which is the point: the lookup now answers with a described entry point.
-  const found = await findMemoryTools(root, 'retire a record', { useIndex: false });
+  const found = await findMemoryTools(root, 'retire a record');
   assert.equal(found.matches.current[0].subject, 'scripts/retire record');
   assert.match(found.matches.current[0].statement, /Retire a record and write its tombstone/);
 });
@@ -433,7 +433,7 @@ test('D4: tool find falls back to the script itself when only a placeholder is a
     evidence: [{ kind: 'file', ref: 'scripts/qualify-record.mjs:1', quote: 'Qualify a source record', observed_at: T0 }],
   });
   const root = await scriptProject({ events: [legacy] });
-  const found = await findMemoryTools(root, 'qualify a source record', { useIndex: false });
+  const found = await findMemoryTools(root, 'qualify a source record');
   const [match] = found.matches.current;
   assert.equal(match.id, legacy.id);
   assert.match(match.statement, /Script `node scripts\/qualify-record\.mjs`: Qualify a source record against the current floors and print the verdict/);

@@ -204,7 +204,8 @@ test('upkeep runs every step in order and writes projections, docs blocks, diges
   assert.equal(stepByName(result, 'projections').status, 'written');
   assert.equal(stepByName(result, 'doc-blocks').status, 'updated');
   assert.equal(stepByName(result, 'docs-drift').status, 'drift');
-  assert.equal(stepByName(result, 'compaction').status, 'written');
+  // Nightly upkeep only counts: `compact` writes the files.
+  assert.equal(stepByName(result, 'compaction').status, 'planned');
   assert.equal(stepByName(result, 'digest').status, 'written');
   assert.equal(stepByName(result, 'report').status, 'written');
   assert.equal(result.needs_review, 1);
@@ -214,9 +215,10 @@ test('upkeep runs every step in order and writes projections, docs blocks, diges
 
   // Outputs.
   const projections = await readdir(join(memory, 'projections'));
-  for (const file of ['current-state.md', 'review-digest.md', 'report.html', 'compacted-history.jsonl', 'compacted-history.md']) {
+  for (const file of ['current-state.md', 'review-digest.md', 'report.html']) {
     assert.ok(projections.includes(file), file);
   }
+  assert.equal(projections.some((file) => file.startsWith('compacted-history')), false);
   assert.match(await readFile(join(memory, 'projections', 'current-state.md'), 'utf8'), /scripts\/build\.mjs/);
   assert.match(await readFile(join(memory, 'projections', 'review-digest.md'), 'utf8'), /mem_candidate_talk/);
   assert.ok(await exists(join(memory, 'cache', 'embeddings', 'local.idx.json')));

@@ -220,7 +220,7 @@ test('search works without sqlite3, git, or a working embedding command', async 
   const degraded = await cliJson(['search', 'src/format/numbers.ts helpers', '--root', root, '--explain'], noTools);
   assert.equal(degraded.records[0].id, 'mem_retrieval_0006');
   const status = Object.fromEntries(degraded.retrieval.adapters.map((adapter) => [adapter.name, adapter]));
-  assert.match(status['sqlite-fts'].detail, /in-memory lexical scoring \(sqlite3 command is not available\)/);
+  assert.match(status['sqlite-fts'].detail, /in-memory lexical scoring/);
   assert.equal(status.embeddings.status, 'failed');
   assert.match(status.embeddings.detail, /mnema-missing-embedder/);
   assert.equal(status['code-graph'].status, 'used');

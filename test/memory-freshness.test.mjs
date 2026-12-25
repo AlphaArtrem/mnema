@@ -438,9 +438,9 @@ test('possibly stale records are labeled in boot, search, tool find, doc blocks,
   assert.doesNotMatch(boot.text, /`mem_label_build` [^\n]*POSSIBLY STALE/);
   assert.equal(boot.records.find((item) => item.id === 'mem_label_cache').freshness.state, 'needs_recheck');
 
-  const search = await searchMemory(root, 'cache', { useIndex: false });
+  const search = await searchMemory(root, 'cache');
   assert.match(search.text, /mem_label_cache[^\n]*POSSIBLY STALE/);
-  const tools = await findMemoryTools(root, 'clear cache', { useIndex: false });
+  const tools = await findMemoryTools(root, 'clear cache');
   assert.match(tools.text, /mem_label_cache[^\n]*POSSIBLY STALE/);
 
   await writeFile(join(root, 'README.md'), '# Readme\n\n<!-- mnema:begin scripts -->\n<!-- mnema:end scripts -->\n', 'utf8');
@@ -566,7 +566,7 @@ test('recheck reconfirms, retires, or escalates through the stub AI reviewer, ap
   assert.deepEqual(digest.stale.map((item) => item.id), ['mem_recheck_c']);
   assert.deepEqual(digest.retired.map((item) => item.id), [tombstone.id]);
   assert.match(digest.text, /## Possibly Stale Memory \(1\)/);
-  const tools = await findMemoryTools(root, 'bundle', { useIndex: false });
+  const tools = await findMemoryTools(root, 'bundle');
   assert.deepEqual(tools.matches.retiredWarnings.map((item) => item.id), [tombstone.id]);
 
   // A failed call gets one retry. After that an unchanged escalation is not

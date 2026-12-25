@@ -18,7 +18,6 @@ import {
   readThread,
   sweepThread,
   sweepThreads,
-  threadForBranch,
 } from '../lib/memory/threads.mjs';
 
 process.env.MNEMA_DISCOVERY = 'off';
@@ -61,10 +60,8 @@ test('create, list and show a thread', async () => {
     const shown = await readThread(root, thread.id);
     assert.equal(shown.events.length, 1);
     assert.equal(shown.events[0].text, 'started');
-    assert.equal((await threadForBranch(root, 'feat/m3')).id, thread.id);
     await closeThread(root, thread.id);
     assert.equal((await listThreads(root, { status: 'open' })).length, 0);
-    assert.equal(await threadForBranch(root, 'feat/m3'), null);
     const forked = await forkThread(root, thread.id, { title: 'Follow up' });
     assert.equal(forked.thread.branch, 'feat/m3');
     assert.equal((await readThread(root, forked.thread.id)).events[0].parent, thread.id);

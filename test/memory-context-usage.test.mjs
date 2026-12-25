@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { readContextUsage, readOpenCodeContextUsage } from '../lib/memory/context-usage.mjs';
+import { readContextUsage } from '../lib/memory/context-usage.mjs';
 
 const jsonl = (rows) => rows.map((r) => JSON.stringify(r)).join('\n') + '\n';
 const withDir = async (fn) => {
@@ -30,17 +30,4 @@ test('copilot usage_record gives latest context and compaction resets it', async
   assert.deepEqual(await readContextUsage(file), { ctx: 250, window: null, app: 'copilot', estimated: false });
   writeFileSync(file, jsonl([usage(250), { type: 'session.compaction_complete', data: { success: true, postCompactionTokens: 40 } }]));
   assert.equal((await readContextUsage(file)).ctx, 40);
-}));
-
-test('opencode session_v2 tokens are summed; failures return null', async (t) => withDir(async (dir) => {
-  let DatabaseSync;
-  try { ({ DatabaseSync } = await import('node:sqlite')); } catch { t.skip('node:sqlite unavailable'); return; }
-  const dbPath = join(dir, 'opencode.db');
-  const db = new DatabaseSync(dbPath);
-  db.exec('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, tokens_input INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER)');
-  db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?)').run('ses_1', 100, 200, 30);
-  db.close();
-  assert.deepEqual(await readOpenCodeContextUsage('ses_1', { dbPath }), { ctx: 330, window: null, app: 'opencode', estimated: false });
-  assert.equal(await readOpenCodeContextUsage('missing', { dbPath }), null);
-  assert.equal(await readOpenCodeContextUsage('ses_1', { dbPath: join(dir, 'nope.db') }), null);
 }));

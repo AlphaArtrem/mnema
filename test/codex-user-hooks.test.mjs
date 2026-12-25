@@ -366,8 +366,8 @@ test('Codex user boot skips project-configured document coverage scans', async (
   await mkdir(root);
   await mkdir(external);
   await initMemoryProject(root);
-  const { markSsotCompactDone } = await import('../lib/memory/ssot-migration.mjs');
-  await markSsotCompactDone(root);
+  const { ensureSsotMigration } = await import('../lib/memory/ssot-migration.mjs');
+  await ensureSsotMigration(root, { background: false });
   await writeStageOrHandoff(root, 'state', 'fixture stage text');
   await writeFile(join(external, 'guide.md'), 'external guide');
   await symlink(external, join(root, 'linked'), 'junction');

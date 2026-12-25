@@ -420,8 +420,8 @@ test('anthropic provider maps short CLI aliases haiku/opus to full model IDs whi
   const defaults = normalizeAutoReviewConfig({}).ai;
 
   const anthropicDefault = await resolveAiReviewer({ ...defaults, provider: 'anthropic' }, { context });
-  assert.equal(anthropicDefault.models.model, 'claude-haiku-4-5-20251001');
-  assert.equal(anthropicDefault.models.escalation_model, 'claude-opus-4-6');
+  assert.equal(anthropicDefault.models.model, 'claude-haiku-5-5');
+  assert.equal(anthropicDefault.models.escalation_model, 'claude-opus-5-6');
 
   const anthropicExplicit = await resolveAiReviewer({
     ...defaults,
@@ -431,6 +431,9 @@ test('anthropic provider maps short CLI aliases haiku/opus to full model IDs whi
   }, { context });
   assert.equal(anthropicExplicit.models.model, 'claude-sonnet-4-5');
   assert.equal(anthropicExplicit.models.escalation_model, 'claude-opus-4-1');
+
+  const anthropicSonnet = await resolveAiReviewer({ ...defaults, provider: 'anthropic', model: 'sonnet' }, { context });
+  assert.equal(anthropicSonnet.models.model, 'claude-sonnet-5-6');
 
   const claudeCliDefault = await resolveAiReviewer({ ...defaults, provider: 'claude-cli' }, { context });
   assert.equal(claudeCliDefault.models.model, 'haiku');
