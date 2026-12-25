@@ -219,3 +219,17 @@ test('a busy memory keeps the captured script for the next writer', async () => 
   await recoverPendingWrites(root);
   assert.deepEqual((await records(root, 'inbox.jsonl')).map((record) => record.subject), ['new script: scripts/build.sh']);
 });
+
+test('a capture that could not be written runs again at the next Stop', async () => {
+  const root = await repo();
+  const path = await failFixTranscript(root, 'retry');
+  const inbox = join(root, '.mnema', 'inbox.jsonl');
+  const before = await read(root, 'inbox.jsonl');
+  await writeFile(inbox, `${before}not json\n{"also": \n`);
+  await stop(root, 'retry', path);
+  assert.equal((await records(root, 'events.jsonl')).filter((record) => record.tags?.includes('session-verified')).length, 0);
+  await writeFile(inbox, before);
+  await appendFile(path, `${line('assistant', [{ type: 'text', text: 'more' }])}\n`);
+  await stop(root, 'retry', path);
+  assert.equal((await records(root, 'events.jsonl')).filter((record) => record.tags?.includes('session-verified')).length, 1);
+});

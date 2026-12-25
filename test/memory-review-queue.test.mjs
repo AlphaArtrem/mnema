@@ -106,8 +106,8 @@ const recheck = async (root) => {
 };
 
 test('upkeep leaves half the reviewer calls for candidates that wait, and none when nothing waits', async () => {
-  const perStep = async (inbox) => {
-    const root = await project({ max_reviews_per_run: 4, batch_size: 1 });
+  const perStep = async (inbox, calls = 4) => {
+    const root = await project({ max_reviews_per_run: calls, batch_size: 1 });
     await stale(root, many('old', 6));
     await save(root, 'inbox.jsonl', inbox);
     const result = await runUpkeep(root, { now: NOW });
@@ -117,6 +117,7 @@ test('upkeep leaves half the reviewer calls for candidates that wait, and none w
   };
   assert.deepEqual(await perStep(many('new', 4)), [2, 2]);
   assert.deepEqual(await perStep([]), [4, 0]);
+  assert.deepEqual(await perStep(many('new', 4), 1), [0, 1], 'a single call goes to a waiting candidate');
 });
 
 test('a failed recheck call is retried once, then the flag stands', async () => {

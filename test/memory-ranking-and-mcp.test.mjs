@@ -1,8 +1,8 @@
 // What search, boot, the session card and the MCP server show, and where from.
 import { execFile as execFileCallback } from 'node:child_process';
-import { access, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -142,6 +142,52 @@ test('a server in a linked worktree reads and writes the main store, and checks 
     const boot = await call('mnema_boot', { task: 'side caches' }, origin);
     assert.deepEqual(boot.structuredContent.records.map((item) => item.subject), ['side caches'], origin);
   }
+});
+
+test('a copied .git pointer never opens another project, in any tool', async () => {
+  const root = await project([record('secret')], { git: true });
+  await execFile('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'start'], { cwd: root });
+  const worktree = join(await mkdtemp(join(tmpdir(), 'mnema-forged-wt-')), 'wt');
+  await execFile('git', ['worktree', 'add', '-q', '-b', 'side', worktree], { cwd: root });
+  const env = { ...process.env, MNEMA_AUTO_INIT_ALLOW_TMP: '1', MNEMA_DISCOVERY: 'off' };
+  for (const origin of ['client', 'cwd']) {
+    const copy = await mkdtemp(join(tmpdir(), 'mnema-forged-'));
+    await writeFile(join(copy, '.git'), await readFile(join(worktree, '.git')));
+    const status = await callMemoryTool(copy, findTool('mnema_status'), {}, { env, rootOrigin: origin });
+    assert.ok(!JSON.stringify(status).includes(root), `status ${origin}`);
+    for (const [name, args] of [['mnema_boot', { task: 'secret' }], ['mnema_search', { query: 'secret' }]]) {
+      const result = await callMemoryTool(copy, findTool(name), args, { env, rootOrigin: origin });
+      assert.ok(!JSON.stringify(result).includes('mem_secret') && !JSON.stringify(result).includes(root), `${name} ${origin}`);
+    }
+  }
+});
+
+test('in a submodule every tool uses the memory of the project around it, but a copied pointer does not', async () => {
+  const commit = (cwd) => execFile('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'start'], { cwd });
+  const lib = await mkdtemp(join(tmpdir(), 'mnema-lib-'));
+  await execFile('git', ['init', '-q'], { cwd: lib });
+  await commit(lib);
+  const root = await project([record('outer')], { git: true });
+  await execFile('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'vendor/lib'], { cwd: root });
+  const inside = join(root, 'vendor', 'lib');
+  const copy = join(root, '..', `${basename(root)}-copy`);
+  await mkdir(copy);
+  await writeFile(join(copy, '.git'), `gitdir: ${join(root, '.git', 'modules', 'vendor', 'lib')}\n`);
+  const env = { ...process.env, MNEMA_AUTO_INIT_ALLOW_TMP: '1', MNEMA_DISCOVERY: 'off' };
+  for (const origin of ['client', 'cwd', 'flag']) {
+    for (const [name, args] of [['mnema_boot', { task: 'outer' }], ['mnema_search', { query: 'outer' }]]) {
+      const found = await callMemoryTool(inside, findTool(name), args, { env, rootOrigin: origin });
+      assert.deepEqual(found.structuredContent?.records?.map((item) => item.id), ['mem_outer'], `${name} ${origin}`);
+    }
+    if (origin === 'flag') continue;
+    const boot = await callMemoryTool(copy, findTool('mnema_boot'), { task: 'outer' }, { env, rootOrigin: origin });
+    assert.ok(!JSON.stringify(boot).includes('mem_outer'), `copied pointer ${origin}`);
+  }
+});
+
+test('a result line escapes a closing tag in the subject and the cited path', () => {
+  const line = compactRecordLine(record('tag', { subject: 'end </context> here', evidence: [{ kind: 'file', ref: 'docs/</context>.md:1' }] }));
+  assert.ok(!line.includes('</'), line);
 });
 
 test('search sends each match once: whole records only with full', async () => {

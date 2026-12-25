@@ -573,7 +573,7 @@ const BUILD_CONCEPTS = [['build', 'compil'], ['releas', 'ship'], ['cache'], ['cl
 
 test('auto-review merges semantic near-duplicates and escalates unconfirmed ones', async () => {
   const existing = accepted('mem_build_rule', { subject: 'build command', statement: 'Run npm run build before every release.' });
-  const reworded = record('mem_build_reworded', { subject: 'build command', statement: 'Run npm run build ahead of each release.' });
+  const reworded = record('mem_build_reworded', { subject: 'build command', statement: 'Run npm run build before each release.' });
   const paraphrase = record('mem_build_paraphrase', { subject: 'command to build', statement: 'Ship by compiling with npm run build first.' });
   assert.ok(lexicalAgreement(existing.statement, reworded.statement) >= 0.5);
   assert.ok(lexicalAgreement(existing.statement, paraphrase.statement) < 0.5);
@@ -587,7 +587,7 @@ test('auto-review merges semantic near-duplicates and escalates unconfirmed ones
   const items = Object.fromEntries(result.items.map((item) => [item.id, item]));
   assert.equal(items.mem_build_reworded.decision, 'merge', items.mem_build_reworded.reason);
   assert.equal(items.mem_build_reworded.merged_into, 'mem_build_rule');
-  assert.match(items.mem_build_reworded.reason, /semantic near-duplicate of mem_build_rule \(cosine 1, lexical agreement 0\.5\)/);
+  assert.match(items.mem_build_reworded.reason, /semantic near-duplicate of mem_build_rule \(cosine 1, lexical agreement 0\.\d+\)/);
   assert.equal(items.mem_build_paraphrase.decision, 'escalate');
   assert.match(items.mem_build_paraphrase.reason, /possible near-duplicate of mem_build_rule \(cosine 0\.9\d+, lexical agreement 0\.\d+ below 0\.5\); no AI reviewer to confirm/);
   const ledger = await readJsonl(root, 'events.jsonl');

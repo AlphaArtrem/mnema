@@ -92,6 +92,16 @@ test('a near-duplicate with another number is never merged, with or without a re
   assert.equal((await check({ reviewer: says('supports') }, old, 'requests time out after 30 seconds')).decision, 'merge');
 });
 
+test('without a reviewer only the same wording merges; any other difference waits for review', async () => {
+  for (const [left, right] of [
+    ['the pool runs 3 workers and 5 retries', 'the pool runs 5 workers and 3 retries'],
+    ['the pool runs three workers per host', 'the pool runs five workers per host'],
+    ['the query cache is enabled by default', 'the query cache is disabled by default'],
+    ['migrations run before the deploy step', 'migrations run after the deploy step'],
+  ]) assert.equal((await check({}, left, right)).decision, 'escalate', `${left} / ${right}`);
+  assert.equal((await check({}, 'Run the build before every release.', 'run the build before each release')).decision, 'merge');
+});
+
 test('when the checks of a run are used up the candidate waits for the next run', async () => {
   const statement = 'the request timeout is 30 seconds';
   const spent = { ...context(), reviewer: says('supports'), aiRemaining: 0 };
