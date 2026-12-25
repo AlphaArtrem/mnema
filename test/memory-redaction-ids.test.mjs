@@ -92,7 +92,7 @@ test('text that is already masked is accepted by the strict pattern too', () => 
     assert.deepEqual(findRedactionIssues({ text: `password: ${marker}` }), [], marker);
   }
   for (const text of ['password=[redacted], next', '{"password":"[redacted]","a":1}', 'password=[redacted]&page=2']) assert.deepEqual(findRedactionIssues({ text }), [], text);
-  for (const joint of ['', ',', ';', '.', ')', '&']) {
+  for (const joint of ['', ',', ';', '.', ')', '&', "'", '"', '\\n']) {
     assert.ok(findRedactionIssues({ text: `password=[redacted]${joint}${VALUE}` }).length > 0, `a value after "${joint}" is still found`);
   }
 });

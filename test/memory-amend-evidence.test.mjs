@@ -236,3 +236,13 @@ test('a stage write leaves a fact about one module alone, even when it is tagged
   assert.equal(ledger.find(({ id }) => id === 'mem_scoped').status, 'accepted');
   assert.deepEqual(ledger.at(-1).supersedes, []);
 });
+
+test('recording the same handoff twice writes one record', async () => {
+  const memory = await project();
+  const args = ['record', 'handoff', '--subject', 'parser work', '--statement', 'Next command: npm test', '--evidence', 'file:docs/limits.md:3'];
+  await memory.run(...args);
+  await memory.run(...args);
+  assert.equal((await memory.ledger()).length, 1);
+  await memory.run(...args, '--tags', 'parser');
+  assert.equal((await memory.ledger()).filter(({ status }) => status === 'accepted').at(-1).tags.includes('parser'), true, 'new details are kept');
+});

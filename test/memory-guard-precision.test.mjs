@@ -600,7 +600,7 @@ test('a command that only names a directory does not warn; files, edits, runs an
   const cited = [{ ...directory.evidence[0], ref: 'scripts/lib' }];
   assert.equal(outcome({ ...directory, evidence: cited }, { command: 'ls scripts/lib' }), 'warn', 'so does citing it');
 
-  for (const command of ['rm -rf scripts/lib', 'mv scripts/lib old', 'ls scripts/lib && rm -rf scripts/lib', 'ls x > scripts/lib', 'find scripts/lib -delete', 'git clean -fd scripts/lib']) {
+  for (const command of ['rm -rf scripts/lib', 'mv scripts/lib old', 'ls scripts/lib && rm -rf scripts/lib', 'ls x > scripts/lib', 'find scripts/lib -delete', 'git clean -fd scripts/lib', 'cd scripts/lib && rm -rf *', 'cd scripts/lib && git clean -fdx', 'ls scripts/lib | xargs rm -rf']) {
     assert.equal(outcome(directory, { command }), 'warn', command);
   }
   for (const command of ['find scripts/lib -name a.mjs', 'git log scripts/lib', 'cd scripts/lib && ls']) assert.equal(outcome(directory, { command }), 'allow', command);

@@ -317,3 +317,37 @@ test('new evidence of a correction is read where the correction is made', async 
   assert.equal(current.origin_branch, 'feat');
   assert.equal(current.origin_worktree, feat);
 });
+
+test('a rebased branch that adds and later deletes a file counts as merged', async (t) => {
+  const { root, feat } = await repo(t);
+  await commit(feat, { 'draft.txt': 'draft\n' }, 'add');
+  git(feat, 'rm', '-q', 'draft.txt');
+  git(feat, 'commit', '-q', '-m', 'drop');
+  await commit(feat, { 'b.txt': 'b\n' }, 'keep');
+  await commit(feat, { 'c.txt': 'c\n' }, 'keep too');
+  await commit(root, { 'd.txt': 'd\n' }, 'main work');
+  git(root, 'cherry-pick', 'feat~3', 'feat~2', 'feat~1', 'feat');
+  assert.equal(await mergedState(root), true);
+});
+
+test('a very large file or a pipe is not compared', async (t) => {
+  const { root } = await repo(t);
+  await commit(root, { 'big.md': 'x'.repeat(18 * 1024 * 1024) }, 'big');
+  assert.equal(await provenance.isUncommittedIn(root, 'big.md'), false);
+  await put(root, 'big.md', 'small now\n');
+  assert.equal(await provenance.isUncommittedIn(root, 'big.md'), true);
+  if (process.platform === 'win32') return;
+  execFileSync('mkfifo', [join(root, 'pipe')]);
+  assert.equal(await provenance.isUncommittedIn(root, 'pipe'), false);
+});
+
+test('a branch fact can be corrected from main with evidence that is only on its branch', async (t) => {
+  const { root, feat } = await repo(t, { memory: true });
+  await commit(feat, { 'only-here.md': 'limit is 12\nmax 13\n' }, 'one');
+  const first = await recordMemoryCandidate(root, { type: 'result', subject: 'limit', statement: 'the limit is 12', evidence: [{ kind: 'file', ref: 'only-here.md:1' }] }, { evidenceDir: feat });
+  assert.equal(first.ok, true, JSON.stringify(first.diagnostics));
+  const amended = await runCli(['amend', first.record.id, '--statement', 'the most is 13', '--evidence', 'file:only-here.md:2', '--reviewer', 'agent'], root);
+  assert.equal(amended.code, 0, amended.stderr);
+  const current = (await readMemoryLedger(root)).records.find((record) => record.supersedes?.includes(first.record.id));
+  assert.equal(current.origin_branch, 'feat');
+});
